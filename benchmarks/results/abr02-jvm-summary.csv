@@ -1,0 +1,11 @@
+variant,path_mode,n,median_total_ms,min_total_ms,max_total_ms,median_restore_ms,median_gradle_ms,median_edit_ms,sample_http_hits,all_identical_correct,all_edit_correct
+A,same-path,5,14071.54,13203.29,31537.73,0.0,14071.54,12797.78,0,True,True
+B,same-path,5,9389.79,9268.82,21998.36,0.0,9389.79,12634.32,5,True,True
+C,same-path,5,9355.84,9252.24,14795.99,63.48,9293.67,12488.17,5,True,True
+D,same-path,5,9055.15,8990.93,9598.72,64.17,8987.35,12413.96,0,True,True
+E,same-path,5,9096.4,9059.13,19986.68,67.44,9030.03,12353.16,0,True,True
+F,same-path,5,9079.28,8864.44,19769.73,0.0,9079.28,12333.82,0,True,True
+B,diff-path,5,9213.06,9077.96,9675.33,0.0,9213.06,12629.7,5,True,True
+C,diff-path,5,9268.52,9144.27,17561.01,65.26,9203.2,12453.07,5,True,True
+D,diff-path,5,9267.66,9159.33,14563.28,65.9,9202.75,12588.59,5,True,True
+E,diff-path,5,13621.55,13276.11,30924.45,68.28,13553.12,12466.33,0,True,True
