@@ -15,6 +15,10 @@ object GradleIntegrationProtocol {
     const val SESSION_ID_PROPERTY: String = "agentBuildReuse.sessionId"
     const val INVOCATION_ID_PROPERTY: String = "agentBuildReuse.invocationId"
     const val JOURNAL_DIR_PROPERTY: String = "agentBuildReuse.journalDir"
+    const val STAGING_CACHE_ENABLED_PROPERTY: String = "agentBuildReuse.stagingCache.enabled"
+    const val STAGING_CACHE_DIR_PROPERTY: String = "agentBuildReuse.stagingCache.dir"
+    const val UPSTREAM_CACHE_URL_PROPERTY: String = "agentBuildReuse.stagingCache.upstreamUrl"
+    const val RETAIN_UPSTREAM_PROPERTY: String = "agentBuildReuse.stagingCache.retainUpstreamLocally"
     const val SERVICE_NAME: String = "agentBuildReuseInvocationJournal"
 }
 
@@ -47,7 +51,45 @@ abstract class AgentBuildReuseSettingsPlugin @Inject constructor(
             spec.parameters.sessionId.set(sessionIdProvider)
             spec.parameters.buildIdentity.set(buildIdentity)
         }
-
         buildEventsListenerRegistry.onTaskCompletion(serviceProvider)
+
+        val stagingEnabled = settings.providers
+            .gradleProperty(GradleIntegrationProtocol.STAGING_CACHE_ENABLED_PROPERTY)
+            .map { it.equals("true", ignoreCase = true) }
+            .orElse(false)
+            .get()
+
+        if (stagingEnabled) {
+            val defaultStagingDir = settings.rootDir.resolve(".agent-build-reuse/staging-cache").absolutePath
+            val stagingDirValue = settings.providers
+                .gradleProperty(GradleIntegrationProtocol.STAGING_CACHE_DIR_PROPERTY)
+                .orElse(defaultStagingDir)
+                .get()
+            val upstreamUrlValue = settings.providers
+                .gradleProperty(GradleIntegrationProtocol.UPSTREAM_CACHE_URL_PROPERTY)
+                .orNull
+            val retainUpstreamValue = settings.providers
+                .gradleProperty(GradleIntegrationProtocol.RETAIN_UPSTREAM_PROPERTY)
+                .map { it.equals("true", ignoreCase = true) }
+                .orElse(false)
+                .get()
+            val journalDirValue = journalDirProvider.get()
+            val sessionIdValue = sessionIdProvider.get()
+
+            settings.buildCache.registerBuildCacheService(
+                StagingBuildCache::class.java,
+                StagingBuildCacheServiceFactory::class.java
+            )
+            // Disable Gradle's built-in local cache in staging mode to prevent unobserved hits
+            settings.buildCache.local.isEnabled = false
+            settings.buildCache.remote(StagingBuildCache::class.java) { cache ->
+                cache.isPush = true
+                cache.stagingDir = stagingDirValue
+                cache.journalDir = journalDirValue
+                cache.sessionId = sessionIdValue
+                cache.upstreamUrl = upstreamUrlValue
+                cache.retainUpstreamLocally = retainUpstreamValue
+            }
+        }
     }
 }
