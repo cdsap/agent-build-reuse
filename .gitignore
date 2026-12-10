@@ -1,0 +1,33 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local agent build reuse state and benchmark scratch
+.agent-build-reuse/
+.agent-test-reuse/
+benchmarks/results/raw-tmp/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+
+# Java
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
