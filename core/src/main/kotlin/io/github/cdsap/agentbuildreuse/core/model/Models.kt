@@ -14,7 +14,9 @@ data class AgentSession(
     val sessionId: String,
     val worktreeId: String,
     val baseCommitSha: String,
-    val createdAt: String
+    val sourceState: SourceState,
+    val createdAt: String,
+    val finishedAt: String? = null
 )
 
 @Serializable
