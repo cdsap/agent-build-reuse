@@ -1,5 +1,6 @@
 package io.github.cdsap.agentbuildreuse.cli
 
+import io.github.cdsap.agentbuildreuse.core.checkpoint.PromotionMode
 import io.github.cdsap.agentbuildreuse.core.digest.Digests
 import io.github.cdsap.agentbuildreuse.core.identity.WorkingTreeIdentityImpl
 import io.github.cdsap.agentbuildreuse.core.journal.FileInvocationJournalStore
@@ -7,7 +8,6 @@ import io.github.cdsap.agentbuildreuse.core.model.SchemaVersions
 import io.github.cdsap.agentbuildreuse.core.session.SessionJournal
 import io.github.cdsap.agentbuildreuse.core.storage.FileSessionStore
 import java.io.File
-import java.nio.file.Path
 import kotlin.system.exitProcess
 
 object CliMetadata {
@@ -39,6 +39,7 @@ fun executeCli(args: List<String>, workingDir: File): Int {
         }
         "session" -> handleSession(args.drop(1), workingDir, sessionJournal, journalStore)
         "run" -> handleRun(args.drop(1), workingDir, sessionJournal, journalStore)
+        "checkpoint" -> handleCheckpoint(args.drop(1), workingDir, sessionJournal)
         else -> {
             printUsage()
             1
@@ -131,6 +132,103 @@ private fun handleRun(
     return result.exitCode
 }
 
+private fun handleCheckpoint(
+    args: List<String>,
+    workingDir: File,
+    sessionJournal: SessionJournal
+): Int {
+    val sub = args.firstOrNull() ?: return 1
+    val rest = args.drop(1)
+    val repoId = workingDir.name.ifBlank { "local-repo" }
+    val coordinator = CheckpointCoordinator(workingDir)
+
+    val sessionId = optionValue(rest, "--session")
+        ?: sessionJournal.getLatestSession(repoId)?.takeIf { it.finishedAt == null }?.sessionId
+        ?: "default"
+    val namespace = optionValue(rest, "--namespace") ?: "default"
+    val requiredTasks = optionValues(rest, "--validate")
+    val staged = "--staged" in rest
+
+    return when (sub) {
+        "inspect", "create" -> {
+            val (state, res) = coordinator.inspectCandidate(sessionId, requiredTasks.toSet(), useStagedTree = staged)
+            println("Target tree: ${state.gitTreeSha}")
+            println("Eligible: ${res.eligible} (${res.detail})")
+            if (!res.eligible) {
+                println("Rejection: ${res.rejectionReason}")
+                return 1
+            }
+            println("Selected invocations: ${res.selectedInvocations.map { it.invocation.invocationId }}")
+            println("Staged entries: ${coordinator.stagingStore.listEntries().size}")
+            0
+        }
+        "promote" -> {
+            val targetUrl = optionValue(rest, "--target-cache")
+                ?: run {
+                    System.err.println("--target-cache <url> is required for checkpoint promote")
+                    return 1
+                }
+            val dryRun = "--dry-run" in rest
+            val mode = when (optionValue(rest, "--mode")) {
+                "session-all" -> PromotionMode.SESSION_ALL_EXPERIMENTAL
+                else -> PromotionMode.FINAL_VALIDATION
+            }
+            val report = coordinator.promoteWithFinalValidation(
+                sessionId = sessionId,
+                repositoryId = repoId,
+                namespace = namespace,
+                requiredTasks = requiredTasks,
+                targetScopedCacheUrl = targetUrl,
+                mode = mode,
+                dryRun = dryRun,
+                useStagedTree = staged
+            )
+            println(
+                "Promotion success=${report.success} dryRun=${report.dryRun} mode=${report.mode} " +
+                    "validationMs=${report.validationMs} uploadMs=${report.uploadMs} " +
+                    "selected=${report.selectedEntriesCount}/${report.totalStagedEntries} " +
+                    "bytes=${report.selectedBytes}/${report.totalStagedBytes} " +
+                    "checkpoint=${report.checkpoint?.checkpointId}"
+            )
+            if (report.success) 0 else 1
+        }
+        "publish" -> {
+            val checkpointId = optionValue(rest, "--checkpoint")
+                ?: run {
+                    System.err.println("--checkpoint <id> is required")
+                    return 1
+                }
+            val commitRef = optionValue(rest, "--commit") ?: "HEAD"
+            val binding = coordinator.bindCommit(repoId, namespace, checkpointId, commitRef)
+            println("Bound commit ${binding.commitSha} (tree=${binding.treeSha}) -> checkpoint ${binding.checkpointId}")
+            0
+        }
+        else -> {
+            System.err.println("Unknown checkpoint subcommand: $sub")
+            1
+        }
+    }
+}
+
+private fun optionValue(args: List<String>, flag: String): String? {
+    val idx = args.indexOf(flag)
+    return if (idx >= 0 && idx + 1 < args.size) args[idx + 1] else null
+}
+
+private fun optionValues(args: List<String>, flag: String): List<String> {
+    val values = mutableListOf<String>()
+    var i = 0
+    while (i < args.size) {
+        if (args[i] == flag && i + 1 < args.size) {
+            values += args[i + 1]
+            i += 2
+        } else {
+            i++
+        }
+    }
+    return values
+}
+
 private fun printUsage() {
     println(
         """
@@ -138,6 +236,7 @@ private fun printUsage() {
         Usage:
           agent-build-reuse session [start|status|end]
           agent-build-reuse run [--session <id>] -- ./gradlew ...
+          agent-build-reuse checkpoint [create|inspect|promote|publish] [options]
           agent-build-reuse version
         """.trimIndent()
     )
