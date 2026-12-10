@@ -1,0 +1,13 @@
+FROM eclipse-temurin:17-jdk-jammy
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git python3 curl unzip ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+COPY . /workspace
+
+ENV GRADLE_USER_HOME=/opt/gradle-home
+RUN mkdir -p /opt/gradle-home
+
+CMD ["python3", "benchmarks/scripts/run_abr02_spike.py", "--fixture", "jvm", "--repetitions", "5"]

@@ -1,0 +1,27 @@
+name: ABR-02 Benchmark Spike (Linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repetitions:
+        description: "Measured repetitions per scenario"
+        required: false
+        default: "5"
+
+jobs:
+  jvm-spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Run ABR-02 JVM multi-module spike
+        run: python3 benchmarks/scripts/run_abr02_spike.py --fixture jvm --repetitions "${{ inputs.repetitions || '5' }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abr02-jvm-results
+          path: benchmarks/results/
