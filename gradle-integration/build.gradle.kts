@@ -12,6 +12,7 @@ java {
 dependencies {
     implementation(project(":core"))
     testImplementation(project(":project-state"))
+    testImplementation(project(":cli"))
 
     testImplementation(gradleTestKit())
     testImplementation(platform(libs.junit.bom))
