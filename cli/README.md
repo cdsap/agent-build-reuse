@@ -1,0 +1,87 @@
+# Agent Build Reuse Go CLI & Cloud Run Server (`cli/`)
+
+Pure-Go (`go 1.24`, zero external dependencies) module providing two static binaries:
+
+1. **`agent-build-reuse`** (`./cmd/agent-build-reuse`) — fast native CLI for coding agents, Git hooks, and CI restoration.
+2. **`agent-build-reuse-server`** (`./cmd/agent-build-reuse-server`) — scale-to-zero HTTP server (designed for Cloud Run) serving scoped checkpoints, batched CAS blobs, and a scoped native Gradle HTTP Build Cache backed by GCS or local disk.
+
+## Build & Test
+
+```bash
+cd cli
+go vet ./...
+go test -race -v ./...
+
+# Build CLI binary
+go build -o ../build/bin/agent-build-reuse ./cmd/agent-build-reuse
+
+# Build Cloud Run server binary
+go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
+```
+
+---
+
+## 1. CLI Commands (`agent-build-reuse`)
+
+| Command | Purpose | Key Flags |
+|---|---|---|
+| `version` | Print CLI version and schema version (`v1`) | — |
+| `session [start\|status\|end]` | Manage local agent build sessions | `[<sessionId>]` |
+| `run` | Wrap a build command with pre/post Git tree snapshots, argument redaction & Gradle journal injection | `--session <id> -- <cmd...>` |
+| `checkpoint [inspect\|create\|promote\|publish]` | Select eligible invocations, promote native Gradle cache entries, and bind commits | `--staged`, `--validate <task>`, `--target-cache <url>`, `--mode [final-validation\|session-all\|key-attributed]`, `--dry-run`, `--checkpoint <id>`, `--commit <ref>` |
+| `project-state [capture\|inspect\|restore]` | Capture/restore allowlisted outputs (`outputs-only`, trimming `*/build/kotlin` by default) or same-path `incremental-experimental` history | `--profile`, `--path <rel>`, `--quiesce`, `--include-kotlin-ic`, `--remote <url>`, `--token <tok>`, `--signing-secret <sec>`, `--publish-checkpoint`, `--bind-commit <ref>`, `--repo <owner/repo>`, `--gradle-version`, `--java-major`, `--java-vendor`, `--os-family`, `--os-arch` |
+| `hooks [install\|uninstall\|pre-commit\|post-commit\|pre-push]` | Manage non-destructive Git hooks (preserves existing user hooks & `core.hooksPath`, recursion guard) | `--strict`, `--validate <task>` |
+| `agent-event` | Record Codex / Claude Code lifecycle events (`Stop` never marks a checkpoint final) | `--adapter [codex\|claude-code]`, `--event [SESSION_START\|POST_TOOL_USE\|STOP\|SESSION_END]` |
+| `restore` | Fail-open CI restore with synthetic PR merge protection, pre-download workspace-path check, and optional `SelectiveRestoreEstimator` cost gate | `--repo <owner/repo>`, `--namespace <ns>`, `--commit <sha>`, `--remote <url>`, `--token <tok>`, `--signing-secret <sec>`, `--profile`, `--allow-experimental-history`, `--expected-savings-ms <ms>`, `--min-net-gain-ms <ms>` |
+
+### Environment Variables (CLI)
+
+- `AGENT_BUILD_REUSE_PRODUCER_TOKEN`: Bearer token fallback for `project-state capture --remote`.
+- `AGENT_BUILD_REUSE_CI_TOKEN`: Read-only bearer token fallback for `restore --remote`.
+- `AGENT_BUILD_REUSE_SIGNING_SECRET`: Shared HMAC-SHA256 secret for `X-ABR-Signature` manifest signing/verification.
+- `AGENT_BUILD_REUSE_STRICT_HOOKS=true`: Fail Git hooks on declined candidates (default is best-effort).
+
+---
+
+## 2. Cloud Run HTTP Server (`agent-build-reuse-server`)
+
+### Configuration (Environment Variables / Flags)
+
+| Env Var | Flag | Default | Description |
+|---|---|---|---|
+| `PORT` | `--port` | `8080` | HTTP listen port |
+| `ABR_GCS_BUCKET` | `--gcs-bucket` | _(empty)_ | GCS bucket name (enables GCS JSON API backend via Cloud Run metadata server ADC or `GCP_ACCESS_TOKEN`) |
+| `ABR_GCS_PREFIX` | `--gcs-prefix` | `abr-v1` | Object key prefix inside GCS bucket |
+| `ABR_STORAGE_DIR` | `--storage-dir` | `/tmp/abr-server-data` | Local disk directory when `ABR_GCS_BUCKET` is unset |
+| `ABR_REPOSITORY_ID` | — | — | Single-repo mode: `owner/repo` scope |
+| `ABR_NAMESPACE` | — | `default` | Single-repo mode: logical namespace |
+| `ABR_PRODUCER_TOKEN` | — | — | Single-repo mode: bearer token granted `PRODUCER_WRITE`, `PROMOTER_BIND`, `CI_READ` |
+| `ABR_CI_READ_TOKEN` | — | — | Single-repo mode: read-only bearer token granted `CI_READ` only |
+| `ABR_SIGNING_SECRET` | `--signing-secret` | _(empty)_ | Optional HMAC-SHA256 signing/verification secret |
+| `ABR_TOKENS_JSON` | — | — | Multi-repo mode: JSON array of `ScopedToken` objects (`token`, `subject`, `repositoryId`, `namespace`, `roles`) |
+| `GCP_ACCESS_TOKEN` | — | _(empty)_ | Optional OAuth2 token override for local GCS testing (e.g. `gcloud auth print-access-token`); omitted on Cloud Run where metadata ADC is used automatically |
+
+### HTTP Routes & RBAC
+
+| Endpoint | Methods | Allowed Roles | Behavior |
+|---|---|---|---|
+| `/healthz` | `GET` | Unauthenticated | Cloud Run readiness/liveness probe (`{"status":"ok"}`) |
+| `/v1/repos/{repoKey}/{ns}/blobs/sha256/{hex}` | `PUT` / `GET` / `HEAD` | `PUT`: `PRODUCER_WRITE` or `PROMOTER_BIND`; `GET`/`HEAD`: any valid scoped token | Content-addressed SHA-256 verified blobs (`422` on corruption) |
+| `/v1/repos/{repoKey}/{ns}/cas/missing` | `POST` | Any valid scoped token | Single-round-trip batched existence check returning missing digests |
+| `/v1/repos/{repoKey}/{ns}/cas/blobs/sha256/{hex}` | `PUT` / `GET` / `HEAD` | Same as `/blobs/...` | Per-file CAS blob upload/download |
+| `/v1/repos/{repoKey}/{ns}/checkpoints/{id}` | `PUT` / `GET` | `PUT`: `PRODUCER_WRITE` or `PROMOTER_BIND`; `GET`: any valid scoped token | Immutable canonical checkpoint manifest; enforces complete-before-publish (`412` if any blob missing) and HMAC-SHA256 `X-ABR-Signature` |
+| `/v1/repos/{repoKey}/{ns}/bindings/commits/{sha}` | `PUT` / `GET` | `PUT`: `PROMOTER_BIND`; `GET`: any valid scoped token | Commit-to-checkpoint binding with `If-None-Match` / `If-Match` optimistic revision checks |
+| `/v1/repos/{repoKey}/{ns}/bindings/trees/{sha}` | `GET` | Any valid scoped token | Read-only tree-to-checkpoint lookup |
+| `/cache/{nativeKey}` & `/cache/{repoKey}/{ns}/{nativeKey}` | `PUT` / `GET` / `HEAD` | `PUT`: `PRODUCER_WRITE` or `PROMOTER_BIND`; `GET`/`HEAD`: any valid scoped token | Scoped native Gradle HTTP Build Cache stored under `gradle-cache/{repoKey}/{ns}/{nativeKey}` |
+
+### Storage Object Layout (GCS & Local Disk)
+
+```text
+<prefix>/
+  blobs/sha256/<2-hex>/<sha256>
+  manifests/v1/<repoKey>/<namespace>/checkpoints/<checkpointId>.json
+  manifests/v1/<repoKey>/<namespace>/checkpoints/<checkpointId>.sig
+  bindings/v1/<repoKey>/<namespace>/commits/<commitSha>.json
+  bindings/v1/<repoKey>/<namespace>/trees/<treeSha>.json
+  gradle-cache/<repoKey>/<namespace>/<nativeGradleCacheKey>
+```
