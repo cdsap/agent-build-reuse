@@ -1,0 +1,1485 @@
+{
+  "config": {
+    "type": "jvm",
+    "modules": 25,
+    "shape": "rhombus",
+    "layers": 4,
+    "classes_per_module": 15,
+    "di": "none",
+    "gradle_flag": "gradle_9_7_1",
+    "gradle_version": "9.7.1",
+    "tasks": [
+      "assemble"
+    ],
+    "repetitions": 3,
+    "producer_daemon": true,
+    "os_name": "Linux",
+    "os_arch": "x86_64",
+    "java_version": "openjdk version \"23.0.2\" 2025-01-21"
+  },
+  "http_seed": {
+    "get_hits": 0,
+    "get_misses": 136,
+    "get_bytes": 0,
+    "put_count": 136,
+    "put_bytes": 3190966,
+    "head_hits": 0,
+    "head_misses": 0,
+    "wall_ms": 56794.96
+  },
+  "producer": {
+    "iter1": {
+      "exit_code": 0,
+      "wall_ms": 23479.23,
+      "outcome_counts": {
+        "EXECUTED": 80,
+        "UP-TO-DATE": 25,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "task_count": 182,
+      "kotlin_report": null
+    },
+    "iter2_broken": {
+      "exit_code": 1,
+      "wall_ms": 2208.74,
+      "outcome_counts": {
+        "EXECUTED": 0,
+        "UP-TO-DATE": 49,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 37,
+        "SKIPPED": 26,
+        "FAILED": 1
+      },
+      "task_count": 113,
+      "kotlin_report": null
+    },
+    "iter3_final": {
+      "exit_code": 0,
+      "wall_ms": 2011.24,
+      "outcome_counts": {
+        "EXECUTED": 3,
+        "UP-TO-DATE": 102,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "task_count": 182,
+      "kotlin_report": null
+    },
+    "quiesce_ms": 504.67
+  },
+  "archives": {
+    "outputs_only_no_kotlin": {
+      "gradle_version": "9.7.1",
+      "workspace_path": "/tmp/abr13-pg-jvm-kpbkltuf/workspace-same",
+      "archive": "outputs-no-kt.tar.gz",
+      "digest": "sha256:1b22105c746a5273d9e9c05ea8a0807b49eae1e64c88a95bcb6a6e0290f89d58",
+      "file_count": 1026,
+      "uncompressed_bytes": 3415053,
+      "compressed_bytes": 1272005,
+      "kotlin_ic_bytes": 0,
+      "other_output_bytes": 3415053,
+      "history_bytes": 0,
+      "pack_ms": 191.87
+    },
+    "outputs_only_with_kotlin": {
+      "gradle_version": "9.7.1",
+      "workspace_path": "/tmp/abr13-pg-jvm-kpbkltuf/workspace-same",
+      "archive": "outputs-with-kt.tar.gz",
+      "digest": "sha256:499b173a3b93e650207dbc3ee6ee2bbc3f7b5f6916e23a83104f8a88610fbdd8",
+      "file_count": 3424,
+      "uncompressed_bytes": 16513967,
+      "compressed_bytes": 1745636,
+      "kotlin_ic_bytes": 13098914,
+      "other_output_bytes": 3415053,
+      "history_bytes": 0,
+      "pack_ms": 381.4
+    },
+    "outputs_and_history": {
+      "gradle_version": "9.7.1",
+      "workspace_path": "/tmp/abr13-pg-jvm-kpbkltuf/workspace-same",
+      "archive": "outputs-and-history.tar.gz",
+      "digest": "sha256:e04ecbb1c88859a664c59e60e5e32ad7f5fa4db9d8b3d9546e50b6eb97b6696e",
+      "file_count": 3439,
+      "uncompressed_bytes": 17787697,
+      "compressed_bytes": 2041307,
+      "kotlin_ic_bytes": 13098914,
+      "other_output_bytes": 3415053,
+      "history_bytes": 1273730,
+      "pack_ms": 411.78
+    }
+  },
+  "runs": {
+    "A": [
+      {
+        "rep": 1,
+        "restore_ms": 0.0,
+        "gradle_ms": 23563.46,
+        "total_ms": 23563.46,
+        "edit_ms": 13070.62,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 80,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.054 s|68.7 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.054 s",
+            "Task ':core:login:compileKotlin' finished in 0.043 s",
+            "Task ':core:push:compileKotlin' finished in 0.035 s",
+            "Task ':domain:notification:compileKotlin' finished in 0.034 s",
+            "Task ':core:profile:compileKotlin' finished in 0.032 s",
+            "Task ':core:identity:compileKotlin' finished in 0.030 s",
+            "Task ':core:contact:compileKotlin' finished in 0.029 s",
+            "Task ':feature:network:compileKotlin' finished in 0.029 s",
+            "Task ':feature:comment:compileKotlin' finished in 0.027 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.025 s",
+            "Task ':repository:analytics:compileKotlin' finished in 0.025 s",
+            "Task ':domain:account:compileKotlin' finished in 0.024 s",
+            "Task ':feature:search:compileKotlin' finished in 0.023 s",
+            "Task ':app:app:compileKotlin' finished in 0.023 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 0.0,
+        "gradle_ms": 22446.3,
+        "total_ms": 22446.3,
+        "edit_ms": 12574.99,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 80,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "3.926 s|68.9 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 3.926 s",
+            "Task ':core:login:compileKotlin' finished in 0.072 s",
+            "Task ':core:contact:compileKotlin' finished in 0.039 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.035 s",
+            "Task ':feature:network:compileKotlin' finished in 0.032 s",
+            "Task ':core:identity:compileKotlin' finished in 0.029 s",
+            "Task ':feature:search:compileKotlin' finished in 0.029 s",
+            "Task ':domain:message:compileKotlin' finished in 0.026 s",
+            "Task ':repository:analytics:compileKotlin' finished in 0.025 s",
+            "Task ':app:app:compileKotlin' finished in 0.025 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.024 s",
+            "Task ':domain:account:compileKotlin' finished in 0.024 s",
+            "Task ':domain:share:compileKotlin' finished in 0.024 s",
+            "Task ':domain:group:compileKotlin' finished in 0.024 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 3,
+        "restore_ms": 0.0,
+        "gradle_ms": 23747.38,
+        "total_ms": 23747.38,
+        "edit_ms": 13430.43,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 80,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.069 s|69.0 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.069 s",
+            "Task ':core:identity:compileKotlin' finished in 0.058 s",
+            "Task ':core:login:compileKotlin' finished in 0.039 s",
+            "Task ':core:push:compileKotlin' finished in 0.038 s",
+            "Task ':feature:network:compileKotlin' finished in 0.037 s",
+            "Task ':core:profile:compileKotlin' finished in 0.032 s",
+            "Task ':feature:comment:compileKotlin' finished in 0.032 s",
+            "Task ':feature:search:compileKotlin' finished in 0.031 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.029 s",
+            "Task ':domain:account:compileKotlin' finished in 0.027 s",
+            "Task ':domain:share:compileKotlin' finished in 0.025 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.024 s",
+            "Task ':feature:post:compileKotlin' finished in 0.023 s",
+            "Task ':domain:notification:compileKotlin' finished in 0.023 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "B": [
+      {
+        "rep": 1,
+        "restore_ms": 0.0,
+        "gradle_ms": 10059.67,
+        "total_ms": 10059.67,
+        "edit_ms": 13705.67,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.277 s|67.0 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.277 s",
+            "Task ':core:identity:compileKotlin' finished in 0.069 s",
+            "Task ':core:feed:compileKotlin' finished in 0.055 s",
+            "Task ':core:user:compileKotlin' finished in 0.046 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.039 s",
+            "Task ':core:contact:compileKotlin' finished in 0.039 s",
+            "Task ':core:login:compileKotlin' finished in 0.037 s",
+            "Task ':feature:network:compileKotlin' finished in 0.036 s",
+            "Task ':core:profile:compileKotlin' finished in 0.035 s",
+            "Task ':feature:search:compileKotlin' finished in 0.034 s",
+            "Task ':core:push:compileKotlin' finished in 0.030 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.029 s",
+            "Task ':domain:account:compileKotlin' finished in 0.029 s",
+            "Task ':domain:message:compileKotlin' finished in 0.029 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 0.0,
+        "gradle_ms": 10726.47,
+        "total_ms": 10726.47,
+        "edit_ms": 14505.99,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.423 s|68.1 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.423 s",
+            "Task ':feature:search:compileKotlin' finished in 0.074 s",
+            "Task ':feature:location:compileKotlin' finished in 0.063 s",
+            "Task ':core:identity:compileKotlin' finished in 0.056 s",
+            "Task ':repository:report:compileKotlin' finished in 0.048 s",
+            "Task ':core:login:compileKotlin' finished in 0.047 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.042 s",
+            "Task ':feature:network:compileKotlin' finished in 0.042 s",
+            "Task ':core:user:compileKotlin' finished in 0.036 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.035 s",
+            "Task ':core:feed:compileKotlin' finished in 0.034 s",
+            "Task ':core:push:compileKotlin' finished in 0.033 s",
+            "Task ':domain:account:compileKotlin' finished in 0.032 s",
+            "Task ':feature:comment:compileKotlin' finished in 0.032 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 3,
+        "restore_ms": 0.0,
+        "gradle_ms": 10529.04,
+        "total_ms": 10529.04,
+        "edit_ms": 13638.7,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.224 s|68.3 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.224 s",
+            "Task ':core:identity:compileKotlin' finished in 0.070 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.052 s",
+            "Task ':core:push:compileKotlin' finished in 0.046 s",
+            "Task ':core:profile:compileKotlin' finished in 0.042 s",
+            "Task ':core:user:compileKotlin' finished in 0.040 s",
+            "Task ':feature:network:compileKotlin' finished in 0.039 s",
+            "Task ':domain:account:compileKotlin' finished in 0.038 s",
+            "Task ':core:login:compileKotlin' finished in 0.037 s",
+            "Task ':feature:location:compileKotlin' finished in 0.035 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.034 s",
+            "Task ':core:feed:compileKotlin' finished in 0.034 s",
+            "Task ':feature:search:compileKotlin' finished in 0.032 s",
+            "Task ':domain:share:compileKotlin' finished in 0.030 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "C_no_kt": [
+      {
+        "rep": 1,
+        "restore_ms": 127.71,
+        "gradle_ms": 10174.85,
+        "total_ms": 10302.56,
+        "edit_ms": 13649.52,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.470 s|70.7 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.470 s",
+            "Task ':core:identity:compileKotlin' finished in 0.102 s",
+            "Task ':feature:search:compileKotlin' finished in 0.055 s",
+            "Task ':core:profile:compileKotlin' finished in 0.054 s",
+            "Task ':core:login:compileKotlin' finished in 0.050 s",
+            "Task ':feature:network:compileKotlin' finished in 0.043 s",
+            "Task ':repository:report:compileKotlin' finished in 0.039 s",
+            "Task ':feature:comment:compileKotlin' finished in 0.038 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.037 s",
+            "Task ':feature:post:compileKotlin' finished in 0.037 s",
+            "Task ':domain:share:compileKotlin' finished in 0.037 s",
+            "Task ':repository:analytics:compileKotlin' finished in 0.034 s",
+            "Task ':domain:group:compileKotlin' finished in 0.033 s",
+            "Task ':feature:location:compileKotlin' finished in 0.032 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 126.62,
+        "gradle_ms": 10094.87,
+        "total_ms": 10221.49,
+        "edit_ms": 12898.15,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.203 s|69.6 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.203 s",
+            "Task ':core:user:compileKotlin' finished in 0.088 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.068 s",
+            "Task ':feature:search:compileKotlin' finished in 0.066 s",
+            "Task ':core:login:compileKotlin' finished in 0.064 s",
+            "Task ':core:feed:compileKotlin' finished in 0.050 s",
+            "Task ':core:identity:compileKotlin' finished in 0.043 s",
+            "Task ':core:contact:compileKotlin' finished in 0.043 s",
+            "Task ':feature:network:compileKotlin' finished in 0.040 s",
+            "Task ':repository:report:compileKotlin' finished in 0.040 s",
+            "Task ':domain:setting:compileKotlin' finished in 0.038 s",
+            "Task ':core:profile:compileKotlin' finished in 0.037 s",
+            "Task ':domain:share:compileKotlin' finished in 0.035 s",
+            "Task ':core:push:compileKotlin' finished in 0.033 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 3,
+        "restore_ms": 127.54,
+        "gradle_ms": 10170.84,
+        "total_ms": 10298.38,
+        "edit_ms": 13527.07,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.407 s|68.5 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.407 s",
+            "Task ':repository:session:compileKotlin' finished in 0.063 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.055 s",
+            "Task ':repository:report:compileKotlin' finished in 0.053 s",
+            "Task ':core:feed:compileKotlin' finished in 0.051 s",
+            "Task ':core:profile:compileKotlin' finished in 0.049 s",
+            "Task ':core:push:compileKotlin' finished in 0.049 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.040 s",
+            "Task ':core:login:compileKotlin' finished in 0.039 s",
+            "Task ':feature:network:compileKotlin' finished in 0.037 s",
+            "Task ':core:user:compileKotlin' finished in 0.036 s",
+            "Task ':feature:location:compileKotlin' finished in 0.035 s",
+            "Task ':feature:post:compileKotlin' finished in 0.034 s",
+            "Task ':core:identity:compileKotlin' finished in 0.033 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "C_with_kt": [
+      {
+        "rep": 1,
+        "restore_ms": 412.55,
+        "gradle_ms": 9761.97,
+        "total_ms": 10174.52,
+        "edit_ms": 12655.6,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.074 s|69.5 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.074 s",
+            "Task ':core:identity:compileKotlin' finished in 0.094 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.042 s",
+            "Task ':feature:network:compileKotlin' finished in 0.042 s",
+            "Task ':feature:location:compileKotlin' finished in 0.040 s",
+            "Task ':feature:search:compileKotlin' finished in 0.037 s",
+            "Task ':feature:post:compileKotlin' finished in 0.036 s",
+            "Task ':core:profile:compileKotlin' finished in 0.033 s",
+            "Task ':domain:notification:compileKotlin' finished in 0.032 s",
+            "Task ':core:login:compileKotlin' finished in 0.031 s",
+            "Task ':domain:message:compileKotlin' finished in 0.031 s",
+            "Task ':core:feed:compileKotlin' finished in 0.030 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.030 s",
+            "Task ':domain:account:compileKotlin' finished in 0.029 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 421.21,
+        "gradle_ms": 9686.61,
+        "total_ms": 10107.82,
+        "edit_ms": 13585.23,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.226 s|68.5 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.226 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.062 s",
+            "Task ':core:login:compileKotlin' finished in 0.050 s",
+            "Task ':repository:report:compileKotlin' finished in 0.046 s",
+            "Task ':feature:location:compileKotlin' finished in 0.040 s",
+            "Task ':core:contact:compileKotlin' finished in 0.038 s",
+            "Task ':feature:network:compileKotlin' finished in 0.038 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.037 s",
+            "Task ':core:identity:compileKotlin' finished in 0.034 s",
+            "Task ':core:feed:compileKotlin' finished in 0.034 s",
+            "Task ':domain:setting:compileKotlin' finished in 0.033 s",
+            "Task ':domain:message:compileKotlin' finished in 0.032 s",
+            "Task ':core:push:compileKotlin' finished in 0.031 s",
+            "Task ':core:profile:compileKotlin' finished in 0.030 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 3,
+        "restore_ms": 416.38,
+        "gradle_ms": 9924.51,
+        "total_ms": 10340.89,
+        "edit_ms": 13094.12,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "3.974 s|66.2 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 3.974 s",
+            "Task ':core:profile:compileKotlin' finished in 0.050 s",
+            "Task ':feature:location:compileKotlin' finished in 0.050 s",
+            "Task ':core:identity:compileKotlin' finished in 0.046 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.042 s",
+            "Task ':core:login:compileKotlin' finished in 0.039 s",
+            "Task ':core:push:compileKotlin' finished in 0.037 s",
+            "Task ':feature:search:compileKotlin' finished in 0.037 s",
+            "Task ':domain:notification:compileKotlin' finished in 0.035 s",
+            "Task ':repository:session:compileKotlin' finished in 0.035 s",
+            "Task ':feature:network:compileKotlin' finished in 0.033 s",
+            "Task ':app:app:compileKotlin' finished in 0.031 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.030 s",
+            "Task ':domain:share:compileKotlin' finished in 0.030 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "D_same": [
+      {
+        "rep": 1,
+        "restore_ms": 419.23,
+        "gradle_ms": 8795.13,
+        "total_ms": 9214.36,
+        "edit_ms": 12610.4,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 105,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.060 s|69.4 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.060 s",
+            "Task ':core:push:compileKotlin' finished in 0.041 s",
+            "Task ':core:identity:compileKotlin' finished in 0.038 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.034 s",
+            "Task ':core:login:compileKotlin' finished in 0.033 s",
+            "Task ':feature:network:compileKotlin' finished in 0.030 s",
+            "Task ':feature:search:compileKotlin' finished in 0.029 s",
+            "Task ':repository:report:compileKotlin' finished in 0.025 s",
+            "Task ':feature:post:compileKotlin' finished in 0.022 s",
+            "Task ':core:contact:compileKotlin' finished in 0.021 s",
+            "Task ':feature:location:compileKotlin' finished in 0.021 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.020 s",
+            "Task ':core:user:compileKotlin' finished in 0.020 s",
+            "Task ':domain:account:compileKotlin' finished in 0.020 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 425.18,
+        "gradle_ms": 8609.9,
+        "total_ms": 9035.08,
+        "edit_ms": 12851.23,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 105,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "3.963 s|69.4 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 3.963 s",
+            "Task ':core:push:compileKotlin' finished in 0.045 s",
+            "Task ':core:feed:compileKotlin' finished in 0.041 s",
+            "Task ':core:login:compileKotlin' finished in 0.039 s",
+            "Task ':core:contact:compileKotlin' finished in 0.038 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.036 s",
+            "Task ':feature:location:compileKotlin' finished in 0.036 s",
+            "Task ':core:identity:compileKotlin' finished in 0.028 s",
+            "Task ':feature:network:compileKotlin' finished in 0.026 s",
+            "Task ':feature:search:compileKotlin' finished in 0.023 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.022 s",
+            "Task ':domain:account:compileKotlin' finished in 0.022 s",
+            "Task ':core:profile:compileKotlin' finished in 0.021 s",
+            "Task ':domain:share:compileKotlin' finished in 0.021 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 3,
+        "restore_ms": 429.0,
+        "gradle_ms": 8601.46,
+        "total_ms": 9030.46,
+        "edit_ms": 12992.61,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 105,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.070 s|68.9 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.070 s",
+            "Task ':core:login:compileKotlin' finished in 0.050 s",
+            "Task ':core:profile:compileKotlin' finished in 0.036 s",
+            "Task ':feature:location:compileKotlin' finished in 0.034 s",
+            "Task ':core:feed:compileKotlin' finished in 0.031 s",
+            "Task ':feature:network:compileKotlin' finished in 0.031 s",
+            "Task ':feature:post:compileKotlin' finished in 0.031 s",
+            "Task ':core:identity:compileKotlin' finished in 0.028 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.027 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.026 s",
+            "Task ':domain:share:compileKotlin' finished in 0.025 s",
+            "Task ':domain:group:compileKotlin' finished in 0.025 s",
+            "Task ':core:push:compileKotlin' finished in 0.022 s",
+            "Task ':feature:search:compileKotlin' finished in 0.022 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "E_same": [
+      {
+        "rep": 1,
+        "restore_ms": 435.12,
+        "gradle_ms": 8587.79,
+        "total_ms": 9022.91,
+        "edit_ms": 12607.87,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 105,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "3.889 s|68.0 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 3.889 s",
+            "Task ':core:login:compileKotlin' finished in 0.052 s",
+            "Task ':repository:analytics:compileKotlin' finished in 0.046 s",
+            "Task ':domain:group:compileKotlin' finished in 0.046 s",
+            "Task ':core:identity:compileKotlin' finished in 0.044 s",
+            "Task ':core:contact:compileKotlin' finished in 0.032 s",
+            "Task ':feature:network:compileKotlin' finished in 0.030 s",
+            "Task ':domain:account:compileKotlin' finished in 0.029 s",
+            "Task ':domain:setting:compileKotlin' finished in 0.026 s",
+            "Task ':core:profile:compileKotlin' finished in 0.023 s",
+            "Task ':feature:search:compileKotlin' finished in 0.023 s",
+            "Task ':app:app:compileKotlin' finished in 0.022 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.021 s",
+            "Task ':repository:report:compileKotlin' finished in 0.021 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 424.49,
+        "gradle_ms": 8694.97,
+        "total_ms": 9119.46,
+        "edit_ms": 12692.13,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 105,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "3.907 s|67.2 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 3.907 s",
+            "Task ':core:identity:compileKotlin' finished in 0.059 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.033 s",
+            "Task ':feature:network:compileKotlin' finished in 0.032 s",
+            "Task ':domain:notification:compileKotlin' finished in 0.031 s",
+            "Task ':core:login:compileKotlin' finished in 0.029 s",
+            "Task ':core:profile:compileKotlin' finished in 0.028 s",
+            "Task ':feature:location:compileKotlin' finished in 0.028 s",
+            "Task ':core:contact:compileKotlin' finished in 0.024 s",
+            "Task ':core:push:compileKotlin' finished in 0.023 s",
+            "Task ':core:user:compileKotlin' finished in 0.023 s",
+            "Task ':domain:account:compileKotlin' finished in 0.023 s",
+            "Task ':core:feed:compileKotlin' finished in 0.022 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.021 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 3,
+        "restore_ms": 428.84,
+        "gradle_ms": 8956.52,
+        "total_ms": 9385.36,
+        "edit_ms": 13304.03,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 105,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "3.978 s|66.2 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 3.978 s",
+            "Task ':core:user:compileKotlin' finished in 0.044 s",
+            "Task ':core:identity:compileKotlin' finished in 0.042 s",
+            "Task ':core:login:compileKotlin' finished in 0.039 s",
+            "Task ':core:profile:compileKotlin' finished in 0.034 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.034 s",
+            "Task ':feature:network:compileKotlin' finished in 0.033 s",
+            "Task ':domain:setting:compileKotlin' finished in 0.033 s",
+            "Task ':core:push:compileKotlin' finished in 0.032 s",
+            "Task ':repository:analytics:compileKotlin' finished in 0.026 s",
+            "Task ':feature:search:compileKotlin' finished in 0.024 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.021 s",
+            "Task ':domain:account:compileKotlin' finished in 0.021 s",
+            "Task ':feature:location:compileKotlin' finished in 0.020 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "D_diff": [
+      {
+        "rep": 1,
+        "restore_ms": 426.13,
+        "gradle_ms": 9437.71,
+        "total_ms": 9863.84,
+        "edit_ms": 12963.36,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.210 s|69.8 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.210 s",
+            "Task ':core:feed:compileKotlin' finished in 0.049 s",
+            "Task ':feature:location:compileKotlin' finished in 0.046 s",
+            "Task ':core:login:compileKotlin' finished in 0.040 s",
+            "Task ':feature:search:compileKotlin' finished in 0.038 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.037 s",
+            "Task ':core:identity:compileKotlin' finished in 0.035 s",
+            "Task ':feature:network:compileKotlin' finished in 0.034 s",
+            "Task ':core:contact:compileKotlin' finished in 0.033 s",
+            "Task ':core:user:compileKotlin' finished in 0.033 s",
+            "Task ':feature:comment:compileKotlin' finished in 0.033 s",
+            "Task ':app:app:compileKotlin' finished in 0.030 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.029 s",
+            "Task ':domain:group:compileKotlin' finished in 0.029 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 420.96,
+        "gradle_ms": 9642.06,
+        "total_ms": 10063.02,
+        "edit_ms": 13021.4,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "4.031 s|67.5 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 4.031 s",
+            "Task ':core:identity:compileKotlin' finished in 0.088 s",
+            "Task ':repository:report:compileKotlin' finished in 0.044 s",
+            "Task ':app:app:compileKotlin' finished in 0.044 s",
+            "Task ':core:contact:compileKotlin' finished in 0.043 s",
+            "Task ':core:login:compileKotlin' finished in 0.042 s",
+            "Task ':core:checkout:compileKotlin' finished in 0.032 s",
+            "Task ':core:feed:compileKotlin' finished in 0.032 s",
+            "Task ':feature:network:compileKotlin' finished in 0.031 s",
+            "Task ':feature:search:compileKotlin' finished in 0.030 s",
+            "Task ':domain:group:compileKotlin' finished in 0.030 s",
+            "Task ':core:profile:compileKotlin' finished in 0.029 s",
+            "Task ':core:user:compileKotlin' finished in 0.028 s",
+            "Task ':domain:account:compileKotlin' finished in 0.028 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 3,
+        "restore_ms": 427.09,
+        "gradle_ms": 9667.22,
+        "total_ms": 10094.31,
+        "edit_ms": 12793.94,
+        "http_hits": 26,
+        "outcome_counts": {
+          "EXECUTED": 54,
+          "UP-TO-DATE": 25,
+          "FROM-CACHE": 26,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 3,
+          "UP-TO-DATE": 102,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 51,
+          "SKIPPED": 26,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 26,
+          "compile_task_summary": [
+            "3.938 s|68.5 %          |:core:cart:compileKotlin",
+            "Task ':core:cart:compileKotlin' finished in 3.938 s",
+            "Task ':feature:search:compileKotlin' finished in 0.055 s",
+            "Task ':core:identity:compileKotlin' finished in 0.049 s",
+            "Task ':feature:sync:compileKotlin' finished in 0.047 s",
+            "Task ':core:login:compileKotlin' finished in 0.040 s",
+            "Task ':core:profile:compileKotlin' finished in 0.039 s",
+            "Task ':core:push:compileKotlin' finished in 0.038 s",
+            "Task ':core:user:compileKotlin' finished in 0.038 s",
+            "Task ':feature:network:compileKotlin' finished in 0.035 s",
+            "Task ':core:feed:compileKotlin' finished in 0.031 s",
+            "Task ':feature:comment:compileKotlin' finished in 0.029 s",
+            "Task ':domain:share:compileKotlin' finished in 0.029 s",
+            "Task ':repository:analytics:compileKotlin' finished in 0.028 s",
+            "Task ':feature:location:compileKotlin' finished in 0.027 s"
+          ]
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ]
+  },
+  "summary": {
+    "A": {
+      "path_mode": "same-path",
+      "n": 3,
+      "median_total_ms": 23563.46,
+      "min_total_ms": 22446.3,
+      "max_total_ms": 23747.38,
+      "median_restore_ms": 0.0,
+      "median_edit_ms": 13070.62,
+      "sample_http_hits": 0,
+      "sample_outcomes": {
+        "EXECUTED": 80,
+        "UP-TO-DATE": 25,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 26,
+        "compile_task_summary": [
+          "4.054 s|68.7 %          |:core:cart:compileKotlin",
+          "Task ':core:cart:compileKotlin' finished in 4.054 s",
+          "Task ':core:login:compileKotlin' finished in 0.043 s",
+          "Task ':core:push:compileKotlin' finished in 0.035 s",
+          "Task ':domain:notification:compileKotlin' finished in 0.034 s",
+          "Task ':core:profile:compileKotlin' finished in 0.032 s",
+          "Task ':core:identity:compileKotlin' finished in 0.030 s",
+          "Task ':core:contact:compileKotlin' finished in 0.029 s",
+          "Task ':feature:network:compileKotlin' finished in 0.029 s",
+          "Task ':feature:comment:compileKotlin' finished in 0.027 s",
+          "Task ':core:checkout:compileKotlin' finished in 0.025 s",
+          "Task ':repository:analytics:compileKotlin' finished in 0.025 s",
+          "Task ':domain:account:compileKotlin' finished in 0.024 s",
+          "Task ':feature:search:compileKotlin' finished in 0.023 s",
+          "Task ':app:app:compileKotlin' finished in 0.023 s"
+        ]
+      },
+      "all_correct": true
+    },
+    "B": {
+      "path_mode": "same-path",
+      "n": 3,
+      "median_total_ms": 10529.04,
+      "min_total_ms": 10059.67,
+      "max_total_ms": 10726.47,
+      "median_restore_ms": 0.0,
+      "median_edit_ms": 13705.67,
+      "sample_http_hits": 26,
+      "sample_outcomes": {
+        "EXECUTED": 54,
+        "UP-TO-DATE": 25,
+        "FROM-CACHE": 26,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 26,
+        "compile_task_summary": [
+          "4.277 s|67.0 %          |:core:cart:compileKotlin",
+          "Task ':core:cart:compileKotlin' finished in 4.277 s",
+          "Task ':core:identity:compileKotlin' finished in 0.069 s",
+          "Task ':core:feed:compileKotlin' finished in 0.055 s",
+          "Task ':core:user:compileKotlin' finished in 0.046 s",
+          "Task ':core:checkout:compileKotlin' finished in 0.039 s",
+          "Task ':core:contact:compileKotlin' finished in 0.039 s",
+          "Task ':core:login:compileKotlin' finished in 0.037 s",
+          "Task ':feature:network:compileKotlin' finished in 0.036 s",
+          "Task ':core:profile:compileKotlin' finished in 0.035 s",
+          "Task ':feature:search:compileKotlin' finished in 0.034 s",
+          "Task ':core:push:compileKotlin' finished in 0.030 s",
+          "Task ':feature:sync:compileKotlin' finished in 0.029 s",
+          "Task ':domain:account:compileKotlin' finished in 0.029 s",
+          "Task ':domain:message:compileKotlin' finished in 0.029 s"
+        ]
+      },
+      "all_correct": true
+    },
+    "C_no_kt": {
+      "path_mode": "same-path",
+      "n": 3,
+      "median_total_ms": 10298.38,
+      "min_total_ms": 10221.49,
+      "max_total_ms": 10302.56,
+      "median_restore_ms": 127.54,
+      "median_edit_ms": 13527.07,
+      "sample_http_hits": 26,
+      "sample_outcomes": {
+        "EXECUTED": 54,
+        "UP-TO-DATE": 25,
+        "FROM-CACHE": 26,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 26,
+        "compile_task_summary": [
+          "4.470 s|70.7 %          |:core:cart:compileKotlin",
+          "Task ':core:cart:compileKotlin' finished in 4.470 s",
+          "Task ':core:identity:compileKotlin' finished in 0.102 s",
+          "Task ':feature:search:compileKotlin' finished in 0.055 s",
+          "Task ':core:profile:compileKotlin' finished in 0.054 s",
+          "Task ':core:login:compileKotlin' finished in 0.050 s",
+          "Task ':feature:network:compileKotlin' finished in 0.043 s",
+          "Task ':repository:report:compileKotlin' finished in 0.039 s",
+          "Task ':feature:comment:compileKotlin' finished in 0.038 s",
+          "Task ':feature:sync:compileKotlin' finished in 0.037 s",
+          "Task ':feature:post:compileKotlin' finished in 0.037 s",
+          "Task ':domain:share:compileKotlin' finished in 0.037 s",
+          "Task ':repository:analytics:compileKotlin' finished in 0.034 s",
+          "Task ':domain:group:compileKotlin' finished in 0.033 s",
+          "Task ':feature:location:compileKotlin' finished in 0.032 s"
+        ]
+      },
+      "all_correct": true
+    },
+    "C_with_kt": {
+      "path_mode": "same-path",
+      "n": 3,
+      "median_total_ms": 10174.52,
+      "min_total_ms": 10107.82,
+      "max_total_ms": 10340.89,
+      "median_restore_ms": 416.38,
+      "median_edit_ms": 13094.12,
+      "sample_http_hits": 26,
+      "sample_outcomes": {
+        "EXECUTED": 54,
+        "UP-TO-DATE": 25,
+        "FROM-CACHE": 26,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 26,
+        "compile_task_summary": [
+          "4.074 s|69.5 %          |:core:cart:compileKotlin",
+          "Task ':core:cart:compileKotlin' finished in 4.074 s",
+          "Task ':core:identity:compileKotlin' finished in 0.094 s",
+          "Task ':core:checkout:compileKotlin' finished in 0.042 s",
+          "Task ':feature:network:compileKotlin' finished in 0.042 s",
+          "Task ':feature:location:compileKotlin' finished in 0.040 s",
+          "Task ':feature:search:compileKotlin' finished in 0.037 s",
+          "Task ':feature:post:compileKotlin' finished in 0.036 s",
+          "Task ':core:profile:compileKotlin' finished in 0.033 s",
+          "Task ':domain:notification:compileKotlin' finished in 0.032 s",
+          "Task ':core:login:compileKotlin' finished in 0.031 s",
+          "Task ':domain:message:compileKotlin' finished in 0.031 s",
+          "Task ':core:feed:compileKotlin' finished in 0.030 s",
+          "Task ':feature:sync:compileKotlin' finished in 0.030 s",
+          "Task ':domain:account:compileKotlin' finished in 0.029 s"
+        ]
+      },
+      "all_correct": true
+    },
+    "D_same": {
+      "path_mode": "same-path",
+      "n": 3,
+      "median_total_ms": 9035.08,
+      "min_total_ms": 9030.46,
+      "max_total_ms": 9214.36,
+      "median_restore_ms": 425.18,
+      "median_edit_ms": 12851.23,
+      "sample_http_hits": 0,
+      "sample_outcomes": {
+        "EXECUTED": 0,
+        "UP-TO-DATE": 105,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 26,
+        "compile_task_summary": [
+          "4.060 s|69.4 %          |:core:cart:compileKotlin",
+          "Task ':core:cart:compileKotlin' finished in 4.060 s",
+          "Task ':core:push:compileKotlin' finished in 0.041 s",
+          "Task ':core:identity:compileKotlin' finished in 0.038 s",
+          "Task ':core:checkout:compileKotlin' finished in 0.034 s",
+          "Task ':core:login:compileKotlin' finished in 0.033 s",
+          "Task ':feature:network:compileKotlin' finished in 0.030 s",
+          "Task ':feature:search:compileKotlin' finished in 0.029 s",
+          "Task ':repository:report:compileKotlin' finished in 0.025 s",
+          "Task ':feature:post:compileKotlin' finished in 0.022 s",
+          "Task ':core:contact:compileKotlin' finished in 0.021 s",
+          "Task ':feature:location:compileKotlin' finished in 0.021 s",
+          "Task ':feature:sync:compileKotlin' finished in 0.020 s",
+          "Task ':core:user:compileKotlin' finished in 0.020 s",
+          "Task ':domain:account:compileKotlin' finished in 0.020 s"
+        ]
+      },
+      "all_correct": true
+    },
+    "E_same": {
+      "path_mode": "same-path",
+      "n": 3,
+      "median_total_ms": 9119.46,
+      "min_total_ms": 9022.91,
+      "max_total_ms": 9385.36,
+      "median_restore_ms": 428.84,
+      "median_edit_ms": 12692.13,
+      "sample_http_hits": 0,
+      "sample_outcomes": {
+        "EXECUTED": 0,
+        "UP-TO-DATE": 105,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 26,
+        "compile_task_summary": [
+          "3.889 s|68.0 %          |:core:cart:compileKotlin",
+          "Task ':core:cart:compileKotlin' finished in 3.889 s",
+          "Task ':core:login:compileKotlin' finished in 0.052 s",
+          "Task ':repository:analytics:compileKotlin' finished in 0.046 s",
+          "Task ':domain:group:compileKotlin' finished in 0.046 s",
+          "Task ':core:identity:compileKotlin' finished in 0.044 s",
+          "Task ':core:contact:compileKotlin' finished in 0.032 s",
+          "Task ':feature:network:compileKotlin' finished in 0.030 s",
+          "Task ':domain:account:compileKotlin' finished in 0.029 s",
+          "Task ':domain:setting:compileKotlin' finished in 0.026 s",
+          "Task ':core:profile:compileKotlin' finished in 0.023 s",
+          "Task ':feature:search:compileKotlin' finished in 0.023 s",
+          "Task ':app:app:compileKotlin' finished in 0.022 s",
+          "Task ':feature:sync:compileKotlin' finished in 0.021 s",
+          "Task ':repository:report:compileKotlin' finished in 0.021 s"
+        ]
+      },
+      "all_correct": true
+    },
+    "D_diff": {
+      "path_mode": "diff-path",
+      "n": 3,
+      "median_total_ms": 10063.02,
+      "min_total_ms": 9863.84,
+      "max_total_ms": 10094.31,
+      "median_restore_ms": 426.13,
+      "median_edit_ms": 12963.36,
+      "sample_http_hits": 26,
+      "sample_outcomes": {
+        "EXECUTED": 54,
+        "UP-TO-DATE": 25,
+        "FROM-CACHE": 26,
+        "NO-SOURCE": 51,
+        "SKIPPED": 26,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 26,
+        "compile_task_summary": [
+          "4.210 s|69.8 %          |:core:cart:compileKotlin",
+          "Task ':core:cart:compileKotlin' finished in 4.210 s",
+          "Task ':core:feed:compileKotlin' finished in 0.049 s",
+          "Task ':feature:location:compileKotlin' finished in 0.046 s",
+          "Task ':core:login:compileKotlin' finished in 0.040 s",
+          "Task ':feature:search:compileKotlin' finished in 0.038 s",
+          "Task ':feature:sync:compileKotlin' finished in 0.037 s",
+          "Task ':core:identity:compileKotlin' finished in 0.035 s",
+          "Task ':feature:network:compileKotlin' finished in 0.034 s",
+          "Task ':core:contact:compileKotlin' finished in 0.033 s",
+          "Task ':core:user:compileKotlin' finished in 0.033 s",
+          "Task ':feature:comment:compileKotlin' finished in 0.033 s",
+          "Task ':app:app:compileKotlin' finished in 0.030 s",
+          "Task ':core:checkout:compileKotlin' finished in 0.029 s",
+          "Task ':domain:group:compileKotlin' finished in 0.029 s"
+        ]
+      },
+      "all_correct": true
+    }
+  }
+}

@@ -1,0 +1,799 @@
+{
+  "config": {
+    "type": "android",
+    "modules": 20,
+    "shape": "rhombus",
+    "layers": 4,
+    "classes_per_module": 10,
+    "di": "none",
+    "gradle_flag": "gradle_9_7_1",
+    "gradle_version": "9.7.1",
+    "tasks": [
+      ":app:app:assembleDebug"
+    ],
+    "repetitions": 2,
+    "producer_daemon": true,
+    "os_name": "Linux",
+    "os_arch": "x86_64",
+    "java_version": "openjdk version \"23.0.2\" 2025-01-21"
+  },
+  "http_seed": {
+    "get_hits": 33,
+    "get_misses": 795,
+    "get_bytes": 15367,
+    "put_count": 795,
+    "put_bytes": 36098818,
+    "head_hits": 0,
+    "head_misses": 0,
+    "wall_ms": 179183.34
+  },
+  "producer": {
+    "iter1": {
+      "exit_code": 0,
+      "wall_ms": 70721.67,
+      "outcome_counts": {
+        "EXECUTED": 348,
+        "UP-TO-DATE": 54,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "task_count": 440,
+      "kotlin_report": null
+    },
+    "iter2_broken": {
+      "exit_code": 1,
+      "wall_ms": 4811.46,
+      "outcome_counts": {
+        "EXECUTED": 0,
+        "UP-TO-DATE": 353,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 26,
+        "SKIPPED": 1,
+        "FAILED": 1
+      },
+      "task_count": 381,
+      "kotlin_report": null
+    },
+    "iter3_final": {
+      "exit_code": 0,
+      "wall_ms": 5551.76,
+      "outcome_counts": {
+        "EXECUTED": 6,
+        "UP-TO-DATE": 396,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "task_count": 440,
+      "kotlin_report": null
+    },
+    "quiesce_ms": 928.36
+  },
+  "archives": {
+    "outputs_only_no_kotlin": {
+      "gradle_version": "9.7.1",
+      "workspace_path": "/tmp/abr13-pg-android-9v_1sca8/workspace-same",
+      "archive": "outputs-no-kt.tar.gz",
+      "digest": "sha256:d133e0781ff70f84453234573d8367527afcfaa4b6d8e333ab342daed583a2b8",
+      "file_count": 2919,
+      "uncompressed_bytes": 87887949,
+      "compressed_bytes": 36075286,
+      "kotlin_ic_bytes": 0,
+      "other_output_bytes": 87887949,
+      "history_bytes": 0,
+      "pack_ms": 3053.8
+    },
+    "outputs_only_with_kotlin": {
+      "gradle_version": "9.7.1",
+      "workspace_path": "/tmp/abr13-pg-android-9v_1sca8/workspace-same",
+      "archive": "outputs-with-kt.tar.gz",
+      "digest": "sha256:7e381a46499f0c849d652fd7dc033cb7f9c772261b58b3553872b22223a276ad",
+      "file_count": 4793,
+      "uncompressed_bytes": 99098494,
+      "compressed_bytes": 36644058,
+      "kotlin_ic_bytes": 11210545,
+      "other_output_bytes": 87887949,
+      "history_bytes": 0,
+      "pack_ms": 3294.88
+    },
+    "outputs_and_history": {
+      "gradle_version": "9.7.1",
+      "workspace_path": "/tmp/abr13-pg-android-9v_1sca8/workspace-same",
+      "archive": "outputs-and-history.tar.gz",
+      "digest": "sha256:a6d3e4060126e83a08a7ae31f77804d1f6bfeae0f8fd223504f647985614b364",
+      "file_count": 4808,
+      "uncompressed_bytes": 102809687,
+      "compressed_bytes": 37387830,
+      "kotlin_ic_bytes": 11210545,
+      "other_output_bytes": 87887949,
+      "history_bytes": 3711193,
+      "pack_ms": 3364.69
+    }
+  },
+  "runs": {
+    "A": [
+      {
+        "rep": 1,
+        "restore_ms": 0.0,
+        "gradle_ms": 68967.09,
+        "total_ms": 68967.09,
+        "edit_ms": 30307.69,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 348,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 0.0,
+        "gradle_ms": 69815.63,
+        "total_ms": 69815.63,
+        "edit_ms": 29299.14,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 348,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "B": [
+      {
+        "rep": 1,
+        "restore_ms": 0.0,
+        "gradle_ms": 30326.75,
+        "total_ms": 30326.75,
+        "edit_ms": 28844.89,
+        "http_hits": 227,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 0.0,
+        "gradle_ms": 30254.47,
+        "total_ms": 30254.47,
+        "edit_ms": 29911.44,
+        "http_hits": 227,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "C_no_kt": [
+      {
+        "rep": 1,
+        "restore_ms": 1150.46,
+        "gradle_ms": 30176.83,
+        "total_ms": 31327.29,
+        "edit_ms": 29664.44,
+        "http_hits": 227,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 1135.91,
+        "gradle_ms": 30561.04,
+        "total_ms": 31696.95,
+        "edit_ms": 30028.85,
+        "http_hits": 227,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "C_with_kt": [
+      {
+        "rep": 1,
+        "restore_ms": 1444.3,
+        "gradle_ms": 31024.01,
+        "total_ms": 32468.31,
+        "edit_ms": 31116.77,
+        "http_hits": 227,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 1438.43,
+        "gradle_ms": 31156.69,
+        "total_ms": 32595.12,
+        "edit_ms": 30563.81,
+        "http_hits": 227,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "D_same": [
+      {
+        "rep": 1,
+        "restore_ms": 1461.68,
+        "gradle_ms": 19714.18,
+        "total_ms": 21175.86,
+        "edit_ms": 29811.62,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 402,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 1453.3,
+        "gradle_ms": 19618.26,
+        "total_ms": 21071.56,
+        "edit_ms": 30542.92,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 402,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "E_same": [
+      {
+        "rep": 1,
+        "restore_ms": 1465.19,
+        "gradle_ms": 19900.55,
+        "total_ms": 21365.74,
+        "edit_ms": 30319.51,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 402,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 1465.26,
+        "gradle_ms": 19831.1,
+        "total_ms": 21296.36,
+        "edit_ms": 29941.01,
+        "http_hits": 0,
+        "outcome_counts": {
+          "EXECUTED": 0,
+          "UP-TO-DATE": 402,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ],
+    "D_diff": [
+      {
+        "rep": 1,
+        "restore_ms": 1468.47,
+        "gradle_ms": 30216.99,
+        "total_ms": 31685.46,
+        "edit_ms": 30117.77,
+        "http_hits": 210,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      },
+      {
+        "rep": 2,
+        "restore_ms": 1446.88,
+        "gradle_ms": 30025.6,
+        "total_ms": 31472.48,
+        "edit_ms": 30034.48,
+        "http_hits": 210,
+        "outcome_counts": {
+          "EXECUTED": 138,
+          "UP-TO-DATE": 54,
+          "FROM-CACHE": 210,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_outcome_counts": {
+          "EXECUTED": 6,
+          "UP-TO-DATE": 396,
+          "FROM-CACHE": 0,
+          "NO-SOURCE": 37,
+          "SKIPPED": 1,
+          "FAILED": 0
+        },
+        "edit_kotlin_report": {
+          "report_files": 2,
+          "incremental_runs": 2,
+          "non_incremental_runs": 0,
+          "non_incremental_reasons": [],
+          "lines_analyzed": 84,
+          "compile_task_summary": []
+        },
+        "ident_correct": true,
+        "edit_correct": true
+      }
+    ]
+  },
+  "summary": {
+    "A": {
+      "path_mode": "same-path",
+      "n": 2,
+      "median_total_ms": 69391.36,
+      "min_total_ms": 68967.09,
+      "max_total_ms": 69815.63,
+      "median_restore_ms": 0.0,
+      "median_edit_ms": 29803.42,
+      "sample_http_hits": 0,
+      "sample_outcomes": {
+        "EXECUTED": 348,
+        "UP-TO-DATE": 54,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 84,
+        "compile_task_summary": []
+      },
+      "all_correct": true
+    },
+    "B": {
+      "path_mode": "same-path",
+      "n": 2,
+      "median_total_ms": 30290.61,
+      "min_total_ms": 30254.47,
+      "max_total_ms": 30326.75,
+      "median_restore_ms": 0.0,
+      "median_edit_ms": 29378.17,
+      "sample_http_hits": 227,
+      "sample_outcomes": {
+        "EXECUTED": 138,
+        "UP-TO-DATE": 54,
+        "FROM-CACHE": 210,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 84,
+        "compile_task_summary": []
+      },
+      "all_correct": true
+    },
+    "C_no_kt": {
+      "path_mode": "same-path",
+      "n": 2,
+      "median_total_ms": 31512.12,
+      "min_total_ms": 31327.29,
+      "max_total_ms": 31696.95,
+      "median_restore_ms": 1143.18,
+      "median_edit_ms": 29846.64,
+      "sample_http_hits": 227,
+      "sample_outcomes": {
+        "EXECUTED": 138,
+        "UP-TO-DATE": 54,
+        "FROM-CACHE": 210,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 84,
+        "compile_task_summary": []
+      },
+      "all_correct": true
+    },
+    "C_with_kt": {
+      "path_mode": "same-path",
+      "n": 2,
+      "median_total_ms": 32531.72,
+      "min_total_ms": 32468.31,
+      "max_total_ms": 32595.12,
+      "median_restore_ms": 1441.37,
+      "median_edit_ms": 30840.29,
+      "sample_http_hits": 227,
+      "sample_outcomes": {
+        "EXECUTED": 138,
+        "UP-TO-DATE": 54,
+        "FROM-CACHE": 210,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 84,
+        "compile_task_summary": []
+      },
+      "all_correct": true
+    },
+    "D_same": {
+      "path_mode": "same-path",
+      "n": 2,
+      "median_total_ms": 21123.71,
+      "min_total_ms": 21071.56,
+      "max_total_ms": 21175.86,
+      "median_restore_ms": 1457.49,
+      "median_edit_ms": 30177.27,
+      "sample_http_hits": 0,
+      "sample_outcomes": {
+        "EXECUTED": 0,
+        "UP-TO-DATE": 402,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 84,
+        "compile_task_summary": []
+      },
+      "all_correct": true
+    },
+    "E_same": {
+      "path_mode": "same-path",
+      "n": 2,
+      "median_total_ms": 21331.05,
+      "min_total_ms": 21296.36,
+      "max_total_ms": 21365.74,
+      "median_restore_ms": 1465.22,
+      "median_edit_ms": 30130.26,
+      "sample_http_hits": 0,
+      "sample_outcomes": {
+        "EXECUTED": 0,
+        "UP-TO-DATE": 402,
+        "FROM-CACHE": 0,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 84,
+        "compile_task_summary": []
+      },
+      "all_correct": true
+    },
+    "D_diff": {
+      "path_mode": "diff-path",
+      "n": 2,
+      "median_total_ms": 31578.97,
+      "min_total_ms": 31472.48,
+      "max_total_ms": 31685.46,
+      "median_restore_ms": 1457.68,
+      "median_edit_ms": 30076.12,
+      "sample_http_hits": 210,
+      "sample_outcomes": {
+        "EXECUTED": 138,
+        "UP-TO-DATE": 54,
+        "FROM-CACHE": 210,
+        "NO-SOURCE": 37,
+        "SKIPPED": 1,
+        "FAILED": 0
+      },
+      "sample_edit_kotlin_report": {
+        "report_files": 2,
+        "incremental_runs": 2,
+        "non_incremental_runs": 0,
+        "non_incremental_reasons": [],
+        "lines_analyzed": 84,
+        "compile_task_summary": []
+      },
+      "all_correct": true
+    }
+  }
+}
