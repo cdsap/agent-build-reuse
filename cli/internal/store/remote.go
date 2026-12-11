@@ -1,0 +1,402 @@
+package store
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+)
+
+// HttpRemoteCheckpointStore talks to ScopedHttpCheckpointServer over HTTP/1.1 with
+// scoped bearer auth, SHA-256 verification, batched CAS queries, and HMAC-SHA256 signatures.
+type HttpRemoteCheckpointStore struct {
+	BaseURL                string
+	RepositoryID           string
+	Namespace              string
+	BearerToken            string
+	SigningSecret          string
+	RequireSignedManifests bool
+	Client                 *http.Client
+	repoKey                string
+}
+
+func NewHttpRemoteCheckpointStore(baseURL, repositoryID, namespace, bearerToken, signingSecret string) (*HttpRemoteCheckpointStore, error) {
+	if namespace == "" {
+		namespace = "default"
+	}
+	if err := model.RequireValidNamespace(namespace); err != nil {
+		return nil, err
+	}
+	rk, err := model.RepoKey(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	return &HttpRemoteCheckpointStore{
+		BaseURL:                strings.TrimRight(baseURL, "/"),
+		RepositoryID:           repositoryID,
+		Namespace:              namespace,
+		BearerToken:            bearerToken,
+		SigningSecret:          signingSecret,
+		RequireSignedManifests: signingSecret != "",
+		Client:                 &http.Client{Timeout: 20 * time.Second},
+		repoKey:                rk,
+	}, nil
+}
+
+func (r *HttpRemoteCheckpointStore) Put(data []byte) (model.BlobRef, error) {
+	digest := model.SHA256Bytes(data)
+	hexPart, err := model.SHA256Hex(digest)
+	if err != nil {
+		return model.BlobRef{}, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
+	req, err := r.newRequest(http.MethodPut, url, bytes.NewReader(data))
+	if err != nil {
+		return model.BlobRef{}, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("X-ABR-Digest", digest)
+
+	resp, body, err := r.do(req)
+	if err != nil {
+		return model.BlobRef{}, err
+	}
+	switch resp.StatusCode {
+	case 200, 201, 204:
+		return model.BlobRef{Digest: digest, SizeBytes: int64(len(data))}, nil
+	case 401, 403:
+		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	case 409:
+		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrConflict, resp.StatusCode, string(body))
+	default:
+		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) Get(digest string) ([]byte, error) {
+	hexPart, err := model.SHA256Hex(digest)
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
+	req, err := r.newRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, body, err := r.do(req)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		actual := model.SHA256Bytes(body)
+		if actual != digest {
+			return nil, fmt.Errorf("%w: downloaded blob %s failed integrity check (actual %s)", model.ErrCorruptedBlob, digest, actual)
+		}
+		return body, nil
+	case 404:
+		return nil, nil
+	case 401, 403:
+		return nil, fmt.Errorf("%w: blob GET (%d)", model.ErrUnauthorized, resp.StatusCode)
+	case 422:
+		return nil, fmt.Errorf("%w: remote reported corrupted blob %s", model.ErrCorruptedBlob, digest)
+	default:
+		return nil, fmt.Errorf("%w: blob GET (%d)", model.ErrStorage, resp.StatusCode)
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) Exists(digest string) (bool, error) {
+	hexPart, err := model.SHA256Hex(digest)
+	if err != nil {
+		return false, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
+	req, err := r.newRequest(http.MethodHead, url, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, _, err := r.do(req)
+	if err != nil {
+		return false, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		return true, nil
+	case 404:
+		return false, nil
+	case 401, 403:
+		return false, fmt.Errorf("%w: blob HEAD (%d)", model.ErrUnauthorized, resp.StatusCode)
+	default:
+		return false, fmt.Errorf("%w: blob HEAD (%d)", model.ErrStorage, resp.StatusCode)
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) FindMissing(digests []string) (map[string]bool, error) {
+	seen := make(map[string]struct{}, len(digests))
+	unique := make([]string, 0, len(digests))
+	for _, d := range digests {
+		if err := model.RequireValidSHA256(d); err != nil {
+			return nil, err
+		}
+		if _, ok := seen[d]; !ok {
+			seen[d] = struct{}{}
+			unique = append(unique, d)
+		}
+	}
+	if len(unique) == 0 {
+		return map[string]bool{}, nil
+	}
+	sort.Strings(unique)
+	payload, err := model.CanonicalMarshal(model.BatchMissingRequest{
+		SchemaVersion: model.SchemaVersionV1,
+		Digests:       unique,
+	})
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/cas/missing", r.BaseURL, r.repoKey, r.Namespace)
+	req, err := r.newRequest(http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, body, err := r.do(req)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		parsed, err := model.DecodeVersioned[model.BatchMissingResponse](body, model.SchemaVersionV1)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]bool, len(parsed.MissingDigests))
+		for _, m := range parsed.MissingDigests {
+			out[m] = true
+		}
+		return out, nil
+	case 401, 403:
+		return nil, fmt.Errorf("%w: CAS missing (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	default:
+		return nil, fmt.Errorf("%w: CAS missing (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) PublishCheckpoint(cp model.Checkpoint) (string, error) {
+	if cp.SchemaVersion == 0 {
+		cp.SchemaVersion = model.SchemaVersionV1
+	}
+	rk, err := model.RepoKey(cp.RepositoryID)
+	if err != nil {
+		return "", err
+	}
+	if err := model.RequireValidNamespace(cp.Namespace); err != nil {
+		return "", err
+	}
+	if err := model.RequireValidID("checkpointId", cp.CheckpointID); err != nil {
+		return "", err
+	}
+	payload, err := model.CanonicalMarshal(cp)
+	if err != nil {
+		return "", err
+	}
+	digest := model.SHA256Bytes(payload)
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/checkpoints/%s", r.BaseURL, rk, cp.Namespace, cp.CheckpointID)
+	req, err := r.newRequest(http.MethodPut, url, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if r.SigningSecret != "" {
+		req.Header.Set(model.SignatureHeader, model.SignManifest(r.SigningSecret, cp.RepositoryID, cp.Namespace, payload))
+	}
+	resp, body, err := r.do(req)
+	if err != nil {
+		return "", err
+	}
+	switch resp.StatusCode {
+	case 200, 201:
+		return digest, nil
+	case 401, 403:
+		return "", fmt.Errorf("%w: checkpoint publish (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	case 409:
+		return "", fmt.Errorf("%w: checkpoint %s: %s", model.ErrConflict, cp.CheckpointID, string(body))
+	case 412:
+		return "", fmt.Errorf("%w: missing blobs: %s", model.ErrIncomplete, string(body))
+	default:
+		return "", fmt.Errorf("%w: checkpoint publish (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) ReadCheckpoint(repositoryID, namespace, checkpointID string) (*model.Checkpoint, error) {
+	rk, err := model.RepoKey(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := model.RequireValidNamespace(namespace); err != nil {
+		return nil, err
+	}
+	if err := model.RequireValidID("checkpointId", checkpointID); err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/checkpoints/%s", r.BaseURL, rk, namespace, checkpointID)
+	req, err := r.newRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, body, err := r.do(req)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		if r.RequireSignedManifests {
+			sig := resp.Header.Get(model.SignatureHeader)
+			if r.SigningSecret == "" || !model.VerifyManifest(r.SigningSecret, repositoryID, namespace, body, sig) {
+				return nil, fmt.Errorf("%w: invalid or missing manifest signature for %s", model.ErrUntrusted, checkpointID)
+			}
+		}
+		cp, err := model.DecodeVersioned[model.Checkpoint](body, model.SchemaVersionV1)
+		if err != nil {
+			return nil, err
+		}
+		if cp.RepositoryID != repositoryID || cp.Namespace != namespace || cp.CheckpointID != checkpointID {
+			return nil, fmt.Errorf("%w: checkpoint repository/namespace/id mismatch", model.ErrUntrusted)
+		}
+		return &cp, nil
+	case 404:
+		return nil, nil
+	case 401, 403:
+		return nil, fmt.Errorf("%w: checkpoint read (%d)", model.ErrUnauthorized, resp.StatusCode)
+	default:
+		return nil, fmt.Errorf("%w: checkpoint read (%d)", model.ErrStorage, resp.StatusCode)
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) CheckpointDigest(repositoryID, namespace, checkpointID string) (string, error) {
+	cp, err := r.ReadCheckpoint(repositoryID, namespace, checkpointID)
+	if err != nil || cp == nil {
+		return "", err
+	}
+	return model.ManifestDigest(*cp)
+}
+
+func (r *HttpRemoteCheckpointStore) BindCommit(binding model.CommitBinding, expectedPreviousRevision *int64) (model.CommitBinding, error) {
+	if binding.SchemaVersion == 0 {
+		binding.SchemaVersion = model.SchemaVersionV1
+	}
+	rk, err := model.RepoKey(binding.RepositoryID)
+	if err != nil {
+		return model.CommitBinding{}, err
+	}
+	payload, err := model.CanonicalMarshal(binding)
+	if err != nil {
+		return model.CommitBinding{}, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/bindings/commits/%s", r.BaseURL, rk, binding.Namespace, binding.CommitSHA)
+	req, err := r.newRequest(http.MethodPut, url, bytes.NewReader(payload))
+	if err != nil {
+		return model.CommitBinding{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if expectedPreviousRevision != nil {
+		req.Header.Set("If-Match", strconv.FormatInt(*expectedPreviousRevision, 10))
+	} else {
+		req.Header.Set("If-None-Match", "*")
+	}
+	resp, body, err := r.do(req)
+	if err != nil {
+		return model.CommitBinding{}, err
+	}
+	switch resp.StatusCode {
+	case 200, 201:
+		return binding, nil
+	case 401, 403:
+		return model.CommitBinding{}, fmt.Errorf("%w: bind commit (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	case 409:
+		return model.CommitBinding{}, fmt.Errorf("%w: bind commit: %s", model.ErrConflict, string(body))
+	case 412:
+		return model.CommitBinding{}, fmt.Errorf("%w: bind precondition failed: %s", model.ErrIncomplete, string(body))
+	default:
+		return model.CommitBinding{}, fmt.Errorf("%w: bind commit (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) FindByCommit(repositoryID, namespace, commitSHA string) (*model.CommitBinding, error) {
+	rk, err := model.RepoKey(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := model.RequireValidGitObjectID("commitSha", commitSHA); err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/bindings/commits/%s", r.BaseURL, rk, namespace, commitSHA)
+	return r.fetchBinding(url)
+}
+
+func (r *HttpRemoteCheckpointStore) FindByTree(repositoryID, namespace, treeSHA string) (*model.CommitBinding, error) {
+	rk, err := model.RepoKey(repositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := model.RequireValidGitObjectID("treeSha", treeSHA); err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/bindings/trees/%s", r.BaseURL, rk, namespace, treeSHA)
+	return r.fetchBinding(url)
+}
+
+func (r *HttpRemoteCheckpointStore) fetchBinding(url string) (*model.CommitBinding, error) {
+	req, err := r.newRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, body, err := r.do(req)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		b, err := model.DecodeVersioned[model.CommitBinding](body, model.SchemaVersionV1)
+		if err != nil {
+			return nil, err
+		}
+		return &b, nil
+	case 404:
+		return nil, nil
+	case 401, 403:
+		return nil, fmt.Errorf("%w: binding lookup (%d)", model.ErrUnauthorized, resp.StatusCode)
+	default:
+		return nil, fmt.Errorf("%w: binding lookup (%d)", model.ErrStorage, resp.StatusCode)
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) newRequest(method, url string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	if r.BearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+r.BearerToken)
+	}
+	return req, nil
+}
+
+func (r *HttpRemoteCheckpointStore) do(req *http.Request) (*http.Response, []byte, error) {
+	resp, err := r.Client.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: remote checkpoint store unreachable: %v", model.ErrStorage, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: failed reading response: %v", model.ErrStorage, err)
+	}
+	return resp, body, nil
+}

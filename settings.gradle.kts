@@ -19,7 +19,6 @@ rootProject.name = "agent-build-reuse"
 
 include(
     ":core",
-    ":cli",
     ":gradle-integration",
     ":project-state",
     ":test-evidence",

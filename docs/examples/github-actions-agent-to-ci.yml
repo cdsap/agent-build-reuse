@@ -25,14 +25,19 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Set up Go (for native agent-build-reuse CLI)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
       - name: Restore verified checkpoint before Gradle starts (fail-open)
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           AGENT_BUILD_REUSE_CI_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
           AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ secrets.ABR_SIGNING_SECRET }}
         run: |
-          ./gradlew :cli:installDist --no-daemon
-          ./cli/build/install/agent-build-reuse/bin/agent-build-reuse restore \
+          (cd cli && go build -o ../agent-build-reuse ./cmd/agent-build-reuse)
+          ./agent-build-reuse restore \
             --repo "${{ github.repository }}" \
             --namespace "default" \
             --commit "${{ github.sha }}" \
@@ -64,14 +69,19 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Set up Go (for native agent-build-reuse CLI)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
       - name: Restore same-path incremental history checkpoint (fail-open, zero downloads on path mismatch)
         working-directory: /workspace/${{ github.event.repository.name }}
         env:
           AGENT_BUILD_REUSE_CI_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
           AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ secrets.ABR_SIGNING_SECRET }}
         run: |
-          ./gradlew :cli:installDist --no-daemon
-          ./cli/build/install/agent-build-reuse/bin/agent-build-reuse restore \
+          (cd cli && go build -o ../agent-build-reuse ./cmd/agent-build-reuse)
+          ./agent-build-reuse restore \
             --repo "${{ github.repository }}" \
             --namespace "default" \
             --commit "${{ github.sha }}" \
