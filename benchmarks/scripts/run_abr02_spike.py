@@ -112,26 +112,28 @@ def summarize_outcomes(outcomes: dict[str, str]) -> dict[str, int]:
 
 
 def parse_kotlin_reports(project_dir: Path) -> list[str]:
-    report_file = project_dir / "build" / "kotlin-build-report.txt"
-    if not report_file.is_file():
+    reports_dir = project_dir / "build" / "abr02-kotlin-reports"
+    if not reports_dir.is_dir():
         return []
     summaries = []
-    text = report_file.read_text(encoding="utf-8", errors="replace")
-    for line in text.splitlines():
-        stripped = line.strip()
-        if any(
-            k in stripped
-            for k in (
-                "Task '",
-                "Execution strategy:",
-                "Non-incremental",
-                "Incremental compilation",
-                "Compiled",
-                "Time metrics:",
-                "Total time:",
-            )
-        ):
-            summaries.append(stripped)
+    for report_file in sorted(reports_dir.glob("*.txt")):
+        text = report_file.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            stripped = line.strip()
+            if any(
+                k in stripped
+                for k in (
+                    "Task '",
+                    "Execution strategy:",
+                    "Non-incremental",
+                    "Incremental compilation",
+                    "Number of lines analyzed:",
+                    "Compiled",
+                    "Time metrics:",
+                    "Total time:",
+                )
+            ):
+                summaries.append(stripped)
     return summaries
 
 
@@ -143,9 +145,10 @@ def run_gradle(
     extra_args: list[str] | None = None,
     allow_failure: bool = False,
 ) -> dict:
-    report_file = project_dir / "build" / "kotlin-build-report.txt"
-    if report_file.exists():
-        report_file.unlink()
+    reports_dir = project_dir / "build" / "abr02-kotlin-reports"
+    if reports_dir.exists():
+        shutil.rmtree(reports_dir)
+    reports_dir.mkdir(parents=True, exist_ok=True)
 
     env = os.environ.copy()
     env["GRADLE_USER_HOME"] = str(gradle_user_home)
@@ -157,8 +160,8 @@ def run_gradle(
         "--no-daemon",
         "--no-configuration-cache",
         "--console=plain",
-        "-Pkotlin.build.report.output=SINGLE_FILE",
-        f"-Pkotlin.build.report.single_file={report_file}",
+        "-Pkotlin.build.report.output=FILE",
+        f"-Pkotlin.build.report.file.output_dir={reports_dir}",
     ]
     if extra_args:
         cmd.extend(extra_args)
