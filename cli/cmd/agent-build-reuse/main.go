@@ -285,12 +285,48 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 	}
 	sub := args[0]
 	rest := args[1:]
-	repoID := repoIDFromDir(workingDir)
+	repoID := optionValueOr(rest, "--repo", repoIDFromDir(workingDir))
 	namespace := optionValueOr(rest, "--namespace", "default")
+	remoteURL := optionValue(rest, "--remote")
+	token := optionValue(rest, "--token")
+	if token == "" {
+		token = os.Getenv("AGENT_BUILD_REUSE_PRODUCER_TOKEN")
+	}
+	signingSecret := optionValue(rest, "--signing-secret")
+	if signingSecret == "" {
+		signingSecret = os.Getenv("AGENT_BUILD_REUSE_SIGNING_SECRET")
+	}
 	storeDir := optionValueOr(rest, "--store-dir", filepath.Join(stateDir, "store"))
-	localStore := store.NewLocalFileStore(storeDir)
-	adapter := projectstate.NewArchiveProjectStateAdapter(localStore)
+
+	var blobStore store.BlobStore
+	var manifestStore store.ManifestStore
+	if strings.TrimSpace(remoteURL) != "" {
+		remote, err := store.NewHttpRemoteCheckpointStore(remoteURL, repoID, namespace, token, signingSecret)
+		if err != nil {
+			fmt.Fprintln(stderr, "Invalid remote store config:", err)
+			return 1
+		}
+		blobStore = remote
+		manifestStore = remote
+	} else {
+		localStore := store.NewLocalFileStore(storeDir)
+		blobStore = localStore
+		manifestStore = localStore
+	}
+	adapter := projectstate.NewArchiveProjectStateAdapter(blobStore)
 	compat := currentCompatibility(optionValueOr(rest, "--gradle-version", "9.7.1"))
+	if v := optionValue(rest, "--java-major"); v != "" {
+		compat.JavaMajorVersion = v
+	}
+	if v := optionValue(rest, "--java-vendor"); v != "" {
+		compat.JavaVendor = v
+	}
+	if v := optionValue(rest, "--os-family"); v != "" {
+		compat.OSFamily = v
+	}
+	if v := optionValue(rest, "--os-arch"); v != "" {
+		compat.OSArch = v
+	}
 
 	switch sub {
 	case "capture":
@@ -324,6 +360,71 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		if len(rep.SkippedPaths) > 0 {
 			fmt.Fprintf(stdout, "Skipped paths: %v\n", rep.SkippedPaths)
 		}
+		if hasFlag(rest, "--publish-checkpoint") {
+			id := gitid.NewWorkingTreeIdentity(workingDir)
+			srcState, err := id.ComputeSourceState(nil)
+			if err != nil || srcState.GitTreeSHA == nil {
+				fmt.Fprintln(stderr, "Failed computing source state for checkpoint publish:", err)
+				return 1
+			}
+			cpID := optionValueOr(rest, "--checkpoint", "cp-"+(*srcState.GitTreeSHA)[:16])
+			cp := model.Checkpoint{
+				SchemaVersion:         model.SchemaVersionV1,
+				CheckpointID:          cpID,
+				RepositoryID:          repoID,
+				Namespace:             namespace,
+				SourceState:           srcState,
+				SelectedInvocationIDs: []string{"cli-capture"},
+				RequestedTaskCoverage: optionValues(rest, "--validate"),
+				CacheEntries:          []model.CacheEntry{},
+				StateArtifacts:        rep.Artifacts,
+				TrustPolicy: model.TrustPolicy{
+					ProducerType:            "trusted-agent",
+					ProducerIdentity:        optionValueOr(rest, "--producer-identity", "remote-dev-agent"),
+					AllowIncrementalHistory: profile == projectstate.ProfileIncrementalExperimental,
+				},
+				CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			cpDigest, err := manifestStore.PublishCheckpoint(cp)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed publishing checkpoint:", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Published checkpoint %s (digest=%s)\n", cpID, cpDigest)
+
+			if bindRef := optionValue(rest, "--bind-commit"); bindRef != "" {
+				commitSHA, err := id.RevParse(bindRef)
+				if err != nil {
+					fmt.Fprintln(stderr, "Failed resolving --bind-commit:", err)
+					return 1
+				}
+				commitTree, err := id.ComputeCommitTreeSHA(bindRef)
+				if err != nil {
+					fmt.Fprintln(stderr, "Failed resolving commit tree:", err)
+					return 1
+				}
+				if commitTree != *srcState.GitTreeSHA {
+					fmt.Fprintf(stderr, "Refusing to bind commit %s: commit tree %s != working tree %s (commit changes first)\n", commitSHA, commitTree, *srcState.GitTreeSHA)
+					return 1
+				}
+				binding, err := manifestStore.BindCommit(model.CommitBinding{
+					SchemaVersion:    model.SchemaVersionV1,
+					RepositoryID:     repoID,
+					Namespace:        namespace,
+					CommitSHA:        commitSHA,
+					TreeSHA:          commitTree,
+					CheckpointID:     cpID,
+					CheckpointDigest: cpDigest,
+					Revision:         1,
+					PublishedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+				}, nil)
+				if err != nil {
+					fmt.Fprintln(stderr, "Failed binding commit:", err)
+					return 1
+				}
+				fmt.Fprintf(stdout, "Bound commit %s (tree=%s) -> checkpoint %s\n", binding.CommitSHA, binding.TreeSHA, binding.CheckpointID)
+			}
+		}
 		return 0
 
 	case "inspect":
@@ -331,7 +432,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		if cpID == "" {
 			return 1
 		}
-		cp, err := localStore.ReadCheckpoint(repoID, namespace, cpID)
+		cp, err := manifestStore.ReadCheckpoint(repoID, namespace, cpID)
 		if err != nil || cp == nil {
 			fmt.Fprintf(stderr, "Checkpoint not found: %s\n", cpID)
 			return 1
@@ -347,7 +448,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		if cpID == "" {
 			return 1
 		}
-		cp, err := localStore.ReadCheckpoint(repoID, namespace, cpID)
+		cp, err := manifestStore.ReadCheckpoint(repoID, namespace, cpID)
 		if err != nil || cp == nil {
 			fmt.Fprintf(stderr, "Checkpoint not found: %s\n", cpID)
 			return 1

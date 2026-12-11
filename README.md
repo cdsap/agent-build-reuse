@@ -55,7 +55,9 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --remote https:
 - [ABR-11 Selective Transfer & CAS Spike Report](docs/benchmarks/abr-11-selective-transfer-spike.md)
 - [ABR-13 ProjectGenerator Scale Benchmarks (JVM & Android)](docs/benchmarks/abr-13-projectgenerator-scale-benchmarks.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
+- [Ephemeral GCP Deployment Guide (Cloud Run + GCS + Terraform)](docs/gcp-ephemeral-deployment.md)
 - [Sample GitHub Actions Agent-to-CI Workflow](docs/examples/github-actions-agent-to-ci.yml)
+- [Sample GitHub Actions GCP Cloud Run Workflow](docs/examples/github-actions-gcp-cloudrun.yml)
 
 ## Development
 
