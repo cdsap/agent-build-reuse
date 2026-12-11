@@ -35,6 +35,17 @@ DETERMINISTIC_OUTPUTS_JVM = [
     "app/build/libs/app-1.0.0.jar",
 ]
 
+DETERMINISTIC_OUTPUTS_ANDROID = [
+    "feature/build/generated/abr02/android-feature-manifest.txt",
+    "feature/build/generated/abr02/android-index-report.txt",
+]
+
+OUTPUT_ALLOWLIST_ANDROID = [
+    "core/build",
+    "feature/build",
+    "app/build",
+]
+
 OUTPUT_ALLOWLIST_JVM = [
     "core-java/build/classes",
     "core-java/build/generated",
@@ -707,13 +718,137 @@ def run_jvm_spike(repetitions: int, out_dir: Path):
         shutil.rmtree(work_root, ignore_errors=True)
 
 
+def apply_android_feature_edit(project_dir: Path, version_tag: str, syntax_error: bool = False):
+    target = project_dir / "feature/src/main/java/com/example/abr02/android/feature/AndroidFeatureService.kt"
+    if syntax_error:
+        target.write_text(
+            "package com.example.abr02.android.feature\nobject AndroidFeatureService { fun broken( = }\n",
+            encoding="utf-8",
+        )
+    else:
+        target.write_text(
+            f"""package com.example.abr02.android.feature
+
+import com.example.abr02.android.core.AndroidCoreModel
+
+object AndroidFeatureService {{
+    const val VERSION: String = "{version_tag}"
+
+    fun banner(label: String): String = "$VERSION::${{AndroidCoreModel.describe(label, 1)}}"
+}}
+""",
+            encoding="utf-8",
+        )
+
+
+def run_android_spike(repetitions: int, out_dir: Path, gradle_cmd: str):
+    fixture_src = REPO_ROOT / "benchmarks" / "fixtures" / "android-multi-module"
+    gradlew = Path(gradle_cmd)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_root = Path(tempfile.mkdtemp(prefix="abr02-android-"))
+    cache_storage = work_root / "http-cache"
+    server, cache_state = http_cache_server.start_server(cache_storage, "127.0.0.1", 0)
+    cache_url = f"http://127.0.0.1:{server.server_address[1]}/cache/"
+    shared_gradle_home = Path(os.environ.get("GRADLE_USER_HOME", str(Path.home() / ".gradle")))
+    tasks = [":app:assembleDebug"]
+
+    try:
+        warmup_dir = work_root / "warmup"
+        copy_clean_fixture(fixture_src, warmup_dir)
+        apply_android_feature_edit(warmup_dir, "v1-final")
+        run_gradle(
+            warmup_dir,
+            gradlew,
+            tasks,
+            shared_gradle_home,
+            ["-Pabr02.localCache=false", f"-Pabr02.remoteCacheUrl={cache_url}", "-Pabr02.remoteCachePush=true"],
+        )
+        gradle_ver = detect_gradle_version_dir(warmup_dir)
+        shutil.rmtree(warmup_dir)
+
+        java_ver_proc = subprocess.run(["java", "-version"], capture_output=True, text=True)
+        env_meta = {
+            "gradle_version": gradle_ver,
+            "java_version": (java_ver_proc.stderr or java_ver_proc.stdout).splitlines()[0],
+            "os_name": platform.system(),
+            "os_arch": platform.machine(),
+        }
+
+        same_ws = work_root / "android-same"
+        diff_ws = work_root / "android-diff-checkout"
+        copy_clean_fixture(fixture_src, same_ws)
+        apply_android_feature_edit(same_ws, "v1-iter1")
+        run_gradle(same_ws, gradlew, tasks, shared_gradle_home, ["-Pabr02.localCache=false"])
+        apply_android_feature_edit(same_ws, "v1-broken", syntax_error=True)
+        failed = run_gradle(same_ws, gradlew, tasks, shared_gradle_home, ["-Pabr02.localCache=false"], allow_failure=True)
+        assert failed["exit_code"] != 0
+        apply_android_feature_edit(same_ws, "v1-final")
+        run_gradle(same_ws, gradlew, tasks, shared_gradle_home, ["-Pabr02.localCache=false"])
+        baseline = hash_outputs(same_ws, DETERMINISTIC_OUTPUTS_ANDROID)
+
+        archives_dir = work_root / "archives"
+        history_paths = [
+            f".gradle/{gradle_ver}/executionHistory",
+            f".gradle/{gradle_ver}/fileHashes",
+            f".gradle/{gradle_ver}/fileChanges",
+            f".gradle/{gradle_ver}/checksums",
+            ".gradle/buildOutputCleanup",
+        ]
+        meta_full = archive_allowlist(
+            same_ws,
+            OUTPUT_ALLOWLIST_ANDROID + history_paths,
+            archives_dir / "android-outputs-and-history.tar.gz",
+            {**env_meta, "profile": "outputs-and-history", "workspace_path": str(same_ws)},
+            include_quiesced_lock_headers=True,
+        )
+        shutil.rmtree(same_ws)
+
+        rows = []
+        for variant, path_mode in [("A", "same-path"), ("B", "same-path"), ("D", "same-path"), ("D", "diff-path")]:
+            for rep in range(1, repetitions + 1):
+                ws = same_ws if path_mode == "same-path" else diff_ws
+                copy_clean_fixture(fixture_src, ws)
+                apply_android_feature_edit(ws, "v1-final")
+                restore_ms = 0.0
+                if variant == "D":
+                    ok, restore_ms, status = restore_archive_safe(
+                        archives_dir / "android-outputs-and-history.tar.gz", meta_full, ws, env_meta
+                    )
+                    assert ok, f"Restore failed: {status}"
+                extra = ["-Pabr02.localCache=false"]
+                if variant in ("B", "D"):
+                    extra.extend([f"-Pabr02.remoteCacheUrl={cache_url}", "-Pabr02.remoteCachePush=false"])
+                res = run_gradle(ws, gradlew, tasks, shared_gradle_home, extra)
+                rows.append({
+                    "variant": variant,
+                    "path_mode": path_mode,
+                    "repetition": rep,
+                    "restore_ms": restore_ms,
+                    "total_ms": round(restore_ms + res["wall_ms"], 2),
+                    "outcomes": res["outcome_counts"],
+                    "correct": hash_outputs(ws, DETERMINISTIC_OUTPUTS_ANDROID) == baseline,
+                })
+                shutil.rmtree(ws)
+
+        out_json = out_dir / "abr02-android-raw.json"
+        out_json.write_text(json.dumps({"environment": env_meta, "archive": meta_full, "rows": rows}, indent=2), encoding="utf-8")
+        print(f"Wrote Android ABR-02 results to {out_json}", flush=True)
+    finally:
+        server.shutdown()
+        shutil.rmtree(work_root, ignore_errors=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run ABR-02 incremental project-state transfer spike")
-    parser.add_argument("--fixture", choices=["jvm"], default="jvm")
+    parser.add_argument("--fixture", choices=["jvm", "android"], default="jvm")
     parser.add_argument("--repetitions", type=int, default=5)
+    parser.add_argument("--gradle-cmd", default=str(REPO_ROOT / "gradlew"))
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "benchmarks" / "results")
     args = parser.parse_args()
-    run_jvm_spike(args.repetitions, args.output_dir)
+    if args.fixture == "android":
+        run_android_spike(args.repetitions, args.output_dir, args.gradle_cmd)
+    else:
+        run_jvm_spike(args.repetitions, args.output_dir)
 
 
 if __name__ == "__main__":
