@@ -73,14 +73,12 @@ class WorkingTreeIdentityImpl(
     private fun computeWorkingTreeSha(gitDir: Path): String {
         val tempIndex = Files.createTempFile("abr-git-index-", ".idx")
         try {
-            val realIndex = gitDir.resolve("index")
             val env = mapOf("GIT_INDEX_FILE" to tempIndex.toAbsolutePath().toString())
-            if (Files.isRegularFile(realIndex)) {
-                Files.copy(realIndex, tempIndex, StandardCopyOption.REPLACE_EXISTING)
-            } else {
-                Files.deleteIfExists(tempIndex)
-                runGit(listOf("read-tree", "HEAD"), env)
-            }
+            // Seed temporary index via `read-tree` of the current staged tree so every entry has
+            // zeroed stat metadata — making `git add -u` 100% immune to same-second, same-size racy-git edits.
+            val stagedTree = runGit(listOf("write-tree")).trim()
+            Files.deleteIfExists(tempIndex)
+            runGit(listOf("read-tree", stagedTree), env)
 
             when (untrackedPolicy) {
                 UntrackedPolicy.EXCLUDE -> {
