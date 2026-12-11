@@ -7,6 +7,8 @@ import io.github.cdsap.agentbuildreuse.core.json.CanonicalJson
 import io.github.cdsap.agentbuildreuse.core.model.Checkpoint
 import io.github.cdsap.agentbuildreuse.core.model.CommitBinding
 import io.github.cdsap.agentbuildreuse.core.model.SchemaVersions
+import io.github.cdsap.agentbuildreuse.core.storage.BatchMissingRequest
+import io.github.cdsap.agentbuildreuse.core.storage.BatchMissingResponse
 import io.github.cdsap.agentbuildreuse.core.storage.LocalFileStore
 import io.github.cdsap.agentbuildreuse.core.validation.ArtifactConflictException
 import io.github.cdsap.agentbuildreuse.core.validation.CorruptedBlobException
@@ -93,6 +95,7 @@ class ScopedHttpCheckpointServer(
         try {
             when (segments[2]) {
                 "blobs" -> handleBlob(exchange, token, segments)
+                "cas" -> handleCas(exchange, token, segments)
                 "checkpoints" -> handleCheckpoint(exchange, token, segments)
                 "bindings" -> handleBinding(exchange, token, segments)
                 else -> respond(exchange, token.subject, 404, "Unknown resource")
@@ -143,6 +146,34 @@ class ScopedHttpCheckpointServer(
             }
             else -> respond(exchange, token.subject, 405, "Method not allowed")
         }
+    }
+
+    private fun handleCas(exchange: HttpExchange, token: ScopedToken, segments: List<String>) {
+        // POST /v1/repos/{repoKey}/{ns}/cas/missing
+        if (segments.size == 4 && segments[3] == "missing") {
+            if (exchange.requestMethod != "POST") {
+                respond(exchange, token.subject, 405, "Method not allowed")
+                return
+            }
+            val body = String(exchange.requestBody.readAllBytes(), StandardCharsets.UTF_8)
+            val req = CanonicalJson.decodeVersioned(BatchMissingRequest.serializer(), body, SchemaVersions.V1)
+            val missing = req.digests.distinct().filter { digest ->
+                Digests.requireValidSha256(digest)
+                !localStore.exists(digest)
+            }.sorted()
+            val respBytes = CanonicalJson.encodeCanonical(
+                BatchMissingResponse.serializer(),
+                BatchMissingResponse(missingDigests = missing)
+            ).toByteArray(StandardCharsets.UTF_8)
+            respondBytes(exchange, token.subject, 200, respBytes, "application/json")
+            return
+        }
+        // PUT/GET/HEAD /v1/repos/{repoKey}/{ns}/cas/blobs/sha256/{hex}
+        if (segments.size == 6 && segments[3] == "blobs" && segments[4] == "sha256") {
+            handleBlob(exchange, token, listOf(segments[0], segments[1], "blobs", "sha256", segments[5]))
+            return
+        }
+        respond(exchange, token.subject, 404, "Invalid CAS path")
     }
 
     private fun handleCheckpoint(exchange: HttpExchange, token: ScopedToken, segments: List<String>) {

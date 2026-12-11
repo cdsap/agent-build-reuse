@@ -3,6 +3,7 @@ package io.github.cdsap.agentbuildreuse.projectstate
 import io.github.cdsap.agentbuildreuse.core.digest.Digests
 import io.github.cdsap.agentbuildreuse.core.json.CanonicalJson
 import io.github.cdsap.agentbuildreuse.core.model.SchemaVersions
+import io.github.cdsap.agentbuildreuse.core.storage.BatchBlobPresenceStore
 import io.github.cdsap.agentbuildreuse.core.storage.BlobStore
 import io.github.cdsap.agentbuildreuse.core.validation.Identifiers
 import kotlinx.serialization.Serializable
@@ -68,6 +69,7 @@ class ContentAddressedProjectStateAdapter(
 
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             val allPaths = Files.walk(target).use { s -> s.sorted().toList() }
+            val pendingFiles = mutableListOf<Triple<String, String, ByteArray>>()
             for (path in allPaths) {
                 if (path.isSymbolicLink()) continue
                 val rel = path.relativeTo(ws).toString().replace('\\', '/')
@@ -77,18 +79,35 @@ class ContentAddressedProjectStateAdapter(
                 } else if (path.isRegularFile(LinkOption.NOFOLLOW_LINKS)) {
                     val bytes = Files.readAllBytes(path)
                     val digest = Digests.sha256(bytes)
-                    val alreadyExists = blobStore.exists(digest)
-                    if (alreadyExists) {
-                        dedupObjects++
-                        dedupBytes += bytes.size
-                    } else {
-                        blobStore.put(bytes)
-                        newObjects++
-                        newBytes += bytes.size
-                    }
-                    totalBytes += bytes.size
-                    entries += CasFileEntry(rel, digest, bytes.size.toLong())
+                    pendingFiles += Triple(rel, digest, bytes)
                 }
+            }
+
+            // Use single-round-trip batched missing query when backed by BatchBlobPresenceStore (ABR-17)
+            val missingDigests: Set<String>? = if (blobStore is BatchBlobPresenceStore && pendingFiles.isNotEmpty()) {
+                blobStore.findMissing(pendingFiles.map { it.second })
+            } else {
+                null
+            }
+            val uploadedInBatch = mutableSetOf<String>()
+
+            for ((rel, digest, bytes) in pendingFiles) {
+                val alreadyExists = if (missingDigests != null) {
+                    digest !in missingDigests || digest in uploadedInBatch
+                } else {
+                    blobStore.exists(digest)
+                }
+                if (alreadyExists) {
+                    dedupObjects++
+                    dedupBytes += bytes.size
+                } else {
+                    blobStore.put(bytes)
+                    uploadedInBatch += digest
+                    newObjects++
+                    newBytes += bytes.size
+                }
+                totalBytes += bytes.size
+                entries += CasFileEntry(rel, digest, bytes.size.toLong())
             }
         }
 

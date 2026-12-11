@@ -3,9 +3,12 @@ package io.github.cdsap.agentbuildreuse.cli
 import io.github.cdsap.agentbuildreuse.core.cache.StagingCacheStore
 import io.github.cdsap.agentbuildreuse.core.checkpoint.CandidateSelectionResult
 import io.github.cdsap.agentbuildreuse.core.checkpoint.CheckpointSelector
+import io.github.cdsap.agentbuildreuse.core.checkpoint.FileTaskKeyObservationStore
 import io.github.cdsap.agentbuildreuse.core.checkpoint.HttpCachePromoter
+import io.github.cdsap.agentbuildreuse.core.checkpoint.OptimizedSelectionStatus
 import io.github.cdsap.agentbuildreuse.core.checkpoint.PromotionMode
 import io.github.cdsap.agentbuildreuse.core.checkpoint.PromotionReport
+import io.github.cdsap.agentbuildreuse.core.checkpoint.VersionGatedKeyAttributionSelector
 import io.github.cdsap.agentbuildreuse.core.identity.WorkingTreeIdentityImpl
 import io.github.cdsap.agentbuildreuse.core.journal.ActiveInvocationPointer
 import io.github.cdsap.agentbuildreuse.core.journal.FileInvocationJournalStore
@@ -27,9 +30,11 @@ class CheckpointCoordinator(
     private val stateDir: Path = repoDir.toPath().resolve(".agent-build-reuse")
 ) {
     val journalStore: FileInvocationJournalStore = FileInvocationJournalStore(stateDir.resolve("journal"))
+    val keyObservationStore: FileTaskKeyObservationStore = FileTaskKeyObservationStore(stateDir.resolve("journal"))
     val stagingStore: StagingCacheStore = StagingCacheStore(stateDir.resolve("staging-cache"))
     val checkpointStore: LocalFileStore = LocalFileStore(stateDir.resolve("store"))
     private val selector = CheckpointSelector()
+    private val keyAttributionSelector = VersionGatedKeyAttributionSelector()
 
     fun inspectCandidate(
         sessionId: String,
@@ -126,6 +131,77 @@ class CheckpointCoordinator(
             requiredTasks = requiredTasks,
             producerIdentity = producerIdentity,
             validationMs = validationMs,
+            dryRun = dryRun,
+            authHeader = authHeader
+        )
+    }
+
+    /**
+     * Opt-in ABR-11 / ABR-17 optimization: attempts to promote verified attributed local keys using
+     * [VersionGatedKeyAttributionSelector] (skipping the fresh-workspace validation build when every
+     * required task has a verified key observation on a supported Gradle version).
+     *
+     * Automatically falls back to [promoteWithFinalValidation] whenever Gradle version is unsupported
+     * or attribution coverage is incomplete.
+     */
+    fun promoteWithAttributedKeysOrFallback(
+        sessionId: String,
+        repositoryId: String,
+        namespace: String,
+        gradleVersion: String,
+        requiredTasks: List<String>,
+        targetScopedCacheUrl: String,
+        producerIdentity: String = "trusted-agent",
+        dryRun: Boolean = false,
+        externalInputs: Map<String, String> = emptyMap(),
+        useStagedTree: Boolean = false,
+        hasIncludedBuildsOrTransformsWithoutTelemetry: Boolean = false,
+        upstreamReadCacheUrl: String? = null,
+        authHeader: String? = null,
+        validationRunner: ((freshWorkspace: Path, validationSessionId: String, validationInvocationId: String) -> Int)? = null
+    ): PromotionReport {
+        val (targetState, selection) = inspectCandidate(sessionId, requiredTasks.toSet(), externalInputs, useStagedTree)
+        if (!selection.eligible) {
+            throw IllegalStateException("No eligible checkpoint candidate: ${selection.rejectionReason} — ${selection.detail}")
+        }
+
+        val observations = keyObservationStore.readObservations(sessionId)
+        val decision = keyAttributionSelector.selectKeysOrFallback(
+            gradleVersion = gradleVersion,
+            requiredTasks = requiredTasks.toSet(),
+            observations = observations,
+            hasIncludedBuildsOrTransformsWithoutTelemetry = hasIncludedBuildsOrTransformsWithoutTelemetry
+        )
+        if (decision.status != OptimizedSelectionStatus.COMPLETE_KEY_COVERAGE) {
+            return promoteWithFinalValidation(
+                sessionId = sessionId,
+                repositoryId = repositoryId,
+                namespace = namespace,
+                requiredTasks = requiredTasks,
+                targetScopedCacheUrl = targetScopedCacheUrl,
+                producerIdentity = producerIdentity,
+                mode = PromotionMode.FINAL_VALIDATION,
+                dryRun = dryRun,
+                externalInputs = externalInputs,
+                useStagedTree = useStagedTree,
+                upstreamReadCacheUrl = upstreamReadCacheUrl,
+                authHeader = authHeader,
+                validationRunner = validationRunner
+            )
+        }
+
+        val promoter = HttpCachePromoter(stagingStore, checkpointStore)
+        val plan = promoter.planPromotionForAttributedKeys(decision.selectedKeys)
+        return promoter.promote(
+            plan = plan,
+            targetScopedCacheUrl = targetScopedCacheUrl,
+            repositoryId = repositoryId,
+            namespace = namespace,
+            sourceState = targetState,
+            selectedInvocationIds = selection.selectedInvocations.map { it.invocation.invocationId },
+            requiredTasks = requiredTasks,
+            producerIdentity = producerIdentity,
+            validationMs = 0L,
             dryRun = dryRun,
             authHeader = authHeader
         )

@@ -1,8 +1,14 @@
 package io.github.cdsap.agentbuildreuse.core.checkpoint
 
+import io.github.cdsap.agentbuildreuse.core.json.CanonicalJson
 import io.github.cdsap.agentbuildreuse.core.model.CacheOrigin
 import io.github.cdsap.agentbuildreuse.core.model.SchemaVersions
+import io.github.cdsap.agentbuildreuse.core.validation.Identifiers
 import kotlinx.serialization.Serializable
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 
 @Serializable
 data class TaskKeyObservation(
@@ -87,4 +93,40 @@ class VersionGatedKeyAttributionSelector(
             reason = "ATTRIBUTED_${requiredTasks.size}_TASKS_${keys.size}_LOCAL_KEYS"
         )
     }
+}
+
+/**
+ * Append-only JSONL persistence store for verified [TaskKeyObservation] records captured by the
+ * version-gated Gradle build-operation listener (ABR-17).
+ */
+class FileTaskKeyObservationStore(
+    private val journalRoot: Path
+) {
+    fun appendObservation(sessionId: String, observation: TaskKeyObservation) {
+        val safeSession = Identifiers.requireValidId("sessionId", sessionId)
+        val file = observationsFile(safeSession)
+        Files.createDirectories(file.parent)
+        val line = CanonicalJson.encodeCanonical(TaskKeyObservation.serializer(), observation) + "\n"
+        synchronized(this) {
+            Files.writeString(
+                file,
+                line,
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND
+            )
+        }
+    }
+
+    fun readObservations(sessionId: String): List<TaskKeyObservation> {
+        val safeSession = Identifiers.requireValidId("sessionId", sessionId)
+        val file = observationsFile(safeSession)
+        if (!Files.isRegularFile(file)) return emptyList()
+        return Files.readAllLines(file, StandardCharsets.UTF_8)
+            .filter { it.isNotBlank() }
+            .map { CanonicalJson.decodeVersioned(TaskKeyObservation.serializer(), it, SchemaVersions.V1) }
+    }
+
+    private fun observationsFile(sessionId: String): Path =
+        journalRoot.resolve("sessions").resolve(sessionId).resolve("key-observations.jsonl")
 }

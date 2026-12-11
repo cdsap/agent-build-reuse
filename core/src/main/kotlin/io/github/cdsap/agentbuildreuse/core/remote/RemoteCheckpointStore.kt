@@ -5,6 +5,9 @@ import io.github.cdsap.agentbuildreuse.core.json.CanonicalJson
 import io.github.cdsap.agentbuildreuse.core.model.Checkpoint
 import io.github.cdsap.agentbuildreuse.core.model.CommitBinding
 import io.github.cdsap.agentbuildreuse.core.model.SchemaVersions
+import io.github.cdsap.agentbuildreuse.core.storage.BatchBlobPresenceStore
+import io.github.cdsap.agentbuildreuse.core.storage.BatchMissingRequest
+import io.github.cdsap.agentbuildreuse.core.storage.BatchMissingResponse
 import io.github.cdsap.agentbuildreuse.core.storage.BlobRef
 import io.github.cdsap.agentbuildreuse.core.storage.BlobStore
 import io.github.cdsap.agentbuildreuse.core.storage.CheckpointLookup
@@ -76,7 +79,7 @@ class HttpRemoteCheckpointStore(
     private val signingSecret: String? = null,
     private val requireSignedManifests: Boolean = signingSecret != null,
     private val timeout: Duration = Duration.ofSeconds(20)
-) : BlobStore, ManifestStore, CheckpointLookup {
+) : BatchBlobPresenceStore, ManifestStore, CheckpointLookup {
 
     private val normalizedBase: String = baseUrl.trimEnd('/')
     private val repoKey: String = Digests.sha256(Identifiers.requireValidRepositoryId(repositoryId))
@@ -150,6 +153,31 @@ class HttpRemoteCheckpointStore(
     }
 
     override fun verify(digest: String): Boolean = get(digest) != null
+
+    override fun findMissing(digests: Collection<String>): Set<String> {
+        val unique = digests.distinct().sorted()
+        if (unique.isEmpty()) return emptySet()
+        unique.forEach { Digests.requireValidSha256(it) }
+        val payload = CanonicalJson.encodeCanonical(
+            BatchMissingRequest.serializer(),
+            BatchMissingRequest(digests = unique)
+        ).toByteArray(StandardCharsets.UTF_8)
+        val uri = URI.create("$normalizedBase/v1/repos/$repoKey/$namespace/cas/missing")
+        val req = baseRequest(uri)
+            .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
+            .header("Content-Type", "application/json")
+            .build()
+        val resp = send(req, HttpResponse.BodyHandlers.ofString())
+        return when (resp.statusCode()) {
+            200 -> CanonicalJson.decodeVersioned(
+                BatchMissingResponse.serializer(),
+                resp.body(),
+                SchemaVersions.V1
+            ).missingDigests.toSet()
+            401, 403 -> throw UnauthorizedStoreAccessException("Unauthorized CAS missing check (${resp.statusCode()}): ${resp.body()}")
+            else -> throw StorageException("CAS missing check failed (${resp.statusCode()}): ${resp.body()}")
+        }
+    }
 
     override fun publishCheckpoint(checkpoint: Checkpoint): String {
         Identifiers.requireValidRepositoryId(checkpoint.repositoryId)

@@ -20,7 +20,8 @@ import java.time.Instant
 
 enum class PromotionMode {
     FINAL_VALIDATION,
-    SESSION_ALL_EXPERIMENTAL
+    SESSION_ALL_EXPERIMENTAL,
+    KEY_ATTRIBUTED_OPT_IN
 }
 
 data class PromotionPlan(
@@ -65,6 +66,42 @@ class HttpCachePromoter(
         .connectTimeout(httpTimeout)
         .followRedirects(HttpClient.Redirect.NORMAL)
         .build()
+
+    /**
+     * Plans promotion directly from a verified set of attributed local native keys (ABR-11 / ABR-17),
+     * excluding obsolete and upstream-originated keys without requiring a fresh validation build.
+     */
+    fun planPromotionForAttributedKeys(attributedKeys: Set<String>): PromotionPlan {
+        val allStaged = stagingStore.listEntries()
+        val stagedByKey = allStaged.associateBy { it.nativeKey }
+        val totalStagedBytes = allStaged.sumOf { it.sizeBytes }
+
+        val selected = mutableListOf<StagedEntryMetadata>()
+        val excludedUpstream = mutableListOf<String>()
+
+        for (key in attributedKeys.sorted()) {
+            val meta = stagedByKey[key] ?: continue
+            if (meta.origin == CacheOrigin.UPSTREAM_REMOTE) {
+                excludedUpstream += key
+            } else {
+                selected += meta
+            }
+        }
+        val selectedKeySet = selected.map { it.nativeKey }.toSet()
+        val excludedObsolete = allStaged
+            .filter { it.nativeKey !in selectedKeySet && it.origin != CacheOrigin.UPSTREAM_REMOTE }
+            .map { it.nativeKey }
+            .sorted()
+
+        return PromotionPlan(
+            mode = PromotionMode.KEY_ATTRIBUTED_OPT_IN,
+            totalStagedEntries = allStaged.size,
+            totalStagedBytes = totalStagedBytes,
+            selectedEntries = selected,
+            excludedObsoleteKeys = excludedObsolete,
+            excludedUpstreamKeys = excludedUpstream.distinct().sorted()
+        )
+    }
 
     /**
      * Computes which staged entries should be promoted based on observed events during final validation

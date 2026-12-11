@@ -19,6 +19,7 @@ object GradleIntegrationProtocol {
     const val STAGING_CACHE_DIR_PROPERTY: String = "agentBuildReuse.stagingCache.dir"
     const val UPSTREAM_CACHE_URL_PROPERTY: String = "agentBuildReuse.stagingCache.upstreamUrl"
     const val RETAIN_UPSTREAM_PROPERTY: String = "agentBuildReuse.stagingCache.retainUpstreamLocally"
+    const val KEY_ATTRIBUTION_ENABLED_PROPERTY: String = "agentBuildReuse.keyAttribution.enabled"
     const val SERVICE_NAME: String = "agentBuildReuseInvocationJournal"
 }
 
@@ -52,6 +53,19 @@ abstract class AgentBuildReuseSettingsPlugin @Inject constructor(
             spec.parameters.buildIdentity.set(buildIdentity)
         }
         buildEventsListenerRegistry.onTaskCompletion(serviceProvider)
+
+        val keyAttributionEnabled = settings.providers
+            .gradleProperty(GradleIntegrationProtocol.KEY_ATTRIBUTION_ENABLED_PROPERTY)
+            .map { it.equals("true", ignoreCase = true) }
+            .orElse(false)
+            .get()
+        if (keyAttributionEnabled) {
+            VersionGatedBuildOpKeyAttribution.tryRegister(
+                settings = settings,
+                journalDir = java.nio.file.Path.of(journalDirProvider.get()),
+                sessionId = sessionIdProvider.get()
+            )
+        }
 
         val stagingEnabled = settings.providers
             .gradleProperty(GradleIntegrationProtocol.STAGING_CACHE_ENABLED_PROPERTY)
