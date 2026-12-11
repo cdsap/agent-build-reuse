@@ -4,9 +4,15 @@ import io.github.cdsap.agentbuildreuse.core.checkpoint.PromotionMode
 import io.github.cdsap.agentbuildreuse.core.digest.Digests
 import io.github.cdsap.agentbuildreuse.core.identity.WorkingTreeIdentityImpl
 import io.github.cdsap.agentbuildreuse.core.journal.FileInvocationJournalStore
+import io.github.cdsap.agentbuildreuse.core.model.CompatibilityRequirements
 import io.github.cdsap.agentbuildreuse.core.model.SchemaVersions
 import io.github.cdsap.agentbuildreuse.core.session.SessionJournal
 import io.github.cdsap.agentbuildreuse.core.storage.FileSessionStore
+import io.github.cdsap.agentbuildreuse.core.storage.LocalFileStore
+import io.github.cdsap.agentbuildreuse.projectstate.ArchiveProjectStateAdapter
+import io.github.cdsap.agentbuildreuse.projectstate.CaptureRequest
+import io.github.cdsap.agentbuildreuse.projectstate.ProjectStateProfile
+import io.github.cdsap.agentbuildreuse.projectstate.RestoreRequest
 import java.io.File
 import kotlin.system.exitProcess
 
@@ -40,6 +46,7 @@ fun executeCli(args: List<String>, workingDir: File): Int {
         "session" -> handleSession(args.drop(1), workingDir, sessionJournal, journalStore)
         "run" -> handleRun(args.drop(1), workingDir, sessionJournal, journalStore)
         "checkpoint" -> handleCheckpoint(args.drop(1), workingDir, sessionJournal)
+        "project-state" -> handleProjectState(args.drop(1), workingDir)
         else -> {
             printUsage()
             1
@@ -210,6 +217,100 @@ private fun handleCheckpoint(
     }
 }
 
+private fun handleProjectState(
+    args: List<String>,
+    workingDir: File
+): Int {
+    val sub = args.firstOrNull() ?: return 1
+    val rest = args.drop(1)
+    val repoId = workingDir.name.ifBlank { "local-repo" }
+    val namespace = optionValue(rest, "--namespace") ?: "default"
+    val storeDir = optionValue(rest, "--store-dir")?.let { File(it).toPath() }
+        ?: workingDir.resolve(".agent-build-reuse/store").toPath()
+    val store = LocalFileStore(storeDir)
+    val adapter = ArchiveProjectStateAdapter(store)
+    val compat = currentCompatibility(optionValue(rest, "--gradle-version") ?: "9.7.1")
+
+    return when (sub) {
+        "capture" -> {
+            val profile = when (optionValue(rest, "--profile")) {
+                "incremental-experimental" -> ProjectStateProfile.INCREMENTAL_EXPERIMENTAL
+                else -> ProjectStateProfile.OUTPUTS_ONLY
+            }
+            val paths = optionValues(rest, "--path")
+            if (paths.isEmpty()) {
+                System.err.println("At least one --path <relative-path> is required")
+                return 1
+            }
+            val report = adapter.captureWithReport(
+                CaptureRequest(
+                    workspaceDir = workingDir.toPath(),
+                    profile = profile,
+                    compatibility = compat,
+                    allowedLogicalPaths = paths
+                )
+            )
+            println(
+                "Captured ${report.artifacts.size} artifact(s) profile=${profile.id} " +
+                    "files=${report.totalFiles} uncompressed=${report.totalUncompressedBytes}B " +
+                    "compressed=${report.totalCompressedBytes}B durationMs=${report.durationMs}"
+            )
+            if (report.skippedPaths.isNotEmpty()) {
+                println("Skipped paths: ${report.skippedPaths}")
+            }
+            0
+        }
+        "inspect" -> {
+            val cpId = optionValue(rest, "--checkpoint") ?: return 1
+            val cp = store.readCheckpoint(repoId, namespace, cpId) ?: run {
+                System.err.println("Checkpoint not found: $cpId")
+                return 1
+            }
+            println("Checkpoint ${cp.checkpointId}: ${cp.stateArtifacts.size} state artifact(s)")
+            cp.stateArtifacts.forEach { art ->
+                println("  ${art.logicalPath} kind=${art.kind} profile=${art.profile} size=${art.sizeBytes}B digest=${art.blobDigest}")
+            }
+            0
+        }
+        "restore" -> {
+            val cpId = optionValue(rest, "--checkpoint") ?: return 1
+            val allowExperimental = "--allow-experimental-history" in rest
+            val cp = store.readCheckpoint(repoId, namespace, cpId) ?: run {
+                System.err.println("Checkpoint not found: $cpId")
+                return 1
+            }
+            val report = adapter.restoreWithReport(
+                RestoreRequest(
+                    workspaceDir = workingDir.toPath(),
+                    artifacts = cp.stateArtifacts,
+                    currentCompatibility = compat,
+                    allowExperimentalHistory = allowExperimental
+                )
+            )
+            println(
+                "Restored ${report.outcome.restoredArtifacts.size}/${cp.stateArtifacts.size} artifact(s) " +
+                    "files=${report.restoredFiles} bytes=${report.restoredBytes}B durationMs=${report.durationMs}"
+            )
+            if (report.outcome.declinedReasons.isNotEmpty()) {
+                println("Declined: ${report.outcome.declinedReasons}")
+            }
+            0
+        }
+        else -> {
+            System.err.println("Unknown project-state subcommand: $sub")
+            1
+        }
+    }
+}
+
+private fun currentCompatibility(gradleVersion: String): CompatibilityRequirements = CompatibilityRequirements(
+    gradleVersion = gradleVersion,
+    javaMajorVersion = System.getProperty("java.version", "17").substringBefore('.'),
+    javaVendor = System.getProperty("java.vendor", "unknown"),
+    osFamily = System.getProperty("os.name", "unknown").substringBefore(' ').lowercase(),
+    osArch = System.getProperty("os.arch", "unknown")
+)
+
 private fun optionValue(args: List<String>, flag: String): String? {
     val idx = args.indexOf(flag)
     return if (idx >= 0 && idx + 1 < args.size) args[idx + 1] else null
@@ -237,6 +338,7 @@ private fun printUsage() {
           agent-build-reuse session [start|status|end]
           agent-build-reuse run [--session <id>] -- ./gradlew ...
           agent-build-reuse checkpoint [create|inspect|promote|publish] [options]
+          agent-build-reuse project-state [capture|inspect|restore] [options]
           agent-build-reuse version
         """.trimIndent()
     )
