@@ -47,6 +47,8 @@ fun executeCli(args: List<String>, workingDir: File): Int {
         "run" -> handleRun(args.drop(1), workingDir, sessionJournal, journalStore)
         "checkpoint" -> handleCheckpoint(args.drop(1), workingDir, sessionJournal)
         "project-state" -> handleProjectState(args.drop(1), workingDir)
+        "hooks" -> handleHooks(args.drop(1), workingDir, sessionJournal)
+        "agent-event" -> handleAgentEvent(args.drop(1), workingDir, sessionJournal)
         else -> {
             printUsage()
             1
@@ -303,6 +305,89 @@ private fun handleProjectState(
     }
 }
 
+private fun handleHooks(
+    args: List<String>,
+    workingDir: File,
+    sessionJournal: SessionJournal
+): Int {
+    val sub = args.firstOrNull() ?: return 1
+    val rest = args.drop(1)
+    val repoId = workingDir.name.ifBlank { "local-repo" }
+    val namespace = optionValue(rest, "--namespace") ?: "default"
+    val strict = "--strict" in rest
+    val policy = if (strict) HookPolicy.STRICT else HookPolicy.BEST_EFFORT
+    val manager = GitHooksManager(workingDir)
+    val handlers = GitHookHandlers(workingDir)
+
+    val sessionId = optionValue(rest, "--session")
+        ?: sessionJournal.getLatestSession(repoId)?.takeIf { it.finishedAt == null }?.sessionId
+        ?: "default"
+
+    return when (sub) {
+        "install" -> {
+            val installed = manager.install()
+            println("Installed Git hooks in ${manager.resolveHooksDir()}: ${installed.joinToString(", ")}")
+            0
+        }
+        "uninstall" -> {
+            val removed = manager.uninstall()
+            println("Uninstalled Git hooks: ${removed.joinToString(", ")}")
+            0
+        }
+        "pre-commit" -> {
+            val required = optionValues(rest, "--validate").toSet()
+            val res = handlers.handlePreCommit(sessionId, repoId, namespace, required, policy)
+            println("pre-commit: ${res.status}")
+            res.exitCode
+        }
+        "post-commit" -> {
+            val res = handlers.handlePostCommit(policy)
+            println("post-commit: ${res.status}")
+            res.exitCode
+        }
+        "pre-push" -> {
+            val stdinLines = if (System.`in`.available() > 0) {
+                System.`in`.bufferedReader().readLines()
+            } else {
+                emptyList()
+            }
+            val updates = PushRefUpdate.parseStdinLines(stdinLines)
+            val res = handlers.handlePrePush(repoId, namespace, updates, policy)
+            println("pre-push: ${res.status} bound=${res.boundCommits.size} declined=${res.declinedRefs}")
+            res.exitCode
+        }
+        else -> {
+            System.err.println("Unknown hooks subcommand: $sub")
+            1
+        }
+    }
+}
+
+private fun handleAgentEvent(
+    args: List<String>,
+    workingDir: File,
+    sessionJournal: SessionJournal
+): Int {
+    val runtime = when (optionValue(args, "--adapter")?.lowercase()) {
+        "claude-code", "claude" -> AgentRuntime.CLAUDE_CODE
+        else -> AgentRuntime.CODEX
+    }
+    val eventType = when (optionValue(args, "--event")?.uppercase()) {
+        "SESSION_START" -> AgentLifecycleEventType.SESSION_START
+        "POST_TOOL_USE" -> AgentLifecycleEventType.POST_TOOL_USE
+        "SESSION_END" -> AgentLifecycleEventType.SESSION_END
+        else -> AgentLifecycleEventType.STOP
+    }
+    val repoId = workingDir.name.ifBlank { "local-repo" }
+    val sessionId = optionValue(args, "--session")
+        ?: sessionJournal.getLatestSession(repoId)?.takeIf { it.finishedAt == null }?.sessionId
+        ?: "default"
+
+    val record = AgentLifecycleAdapter(workingDir).handleEvent(runtime, eventType, sessionId)
+    println("Recorded agent event runtime=${record.runtime} event=${record.eventType} isFinal=${record.isFinal} tree=${record.treeSha}")
+    return 0
+}
+
 private fun currentCompatibility(gradleVersion: String): CompatibilityRequirements = CompatibilityRequirements(
     gradleVersion = gradleVersion,
     javaMajorVersion = System.getProperty("java.version", "17").substringBefore('.'),
@@ -339,6 +424,8 @@ private fun printUsage() {
           agent-build-reuse run [--session <id>] -- ./gradlew ...
           agent-build-reuse checkpoint [create|inspect|promote|publish] [options]
           agent-build-reuse project-state [capture|inspect|restore] [options]
+          agent-build-reuse hooks [install|uninstall|pre-commit|post-commit|pre-push] [options]
+          agent-build-reuse agent-event --adapter [codex|claude-code] --event [STOP|...]
           agent-build-reuse version
         """.trimIndent()
     )
