@@ -8,20 +8,38 @@ Reference implementation for test-class attestation reuse: [`cdsap/agent-test-re
 
 ```text
 agent-build-reuse/
-  cli/                  # Native Go CLI (zero external dependencies): session, run, checkpoint, project-state, hooks, agent-event, restore
-  core/                 # Kotlin/JVM versioned contracts, canonical JSON, digests, working-tree identity, journal, staging store, checkpoint promoter, local & remote HTTP server
+  cli/                  # Native Go CLI & GCS-backed Cloud Run HTTP server (zero external Go deps)
+  core/                 # Kotlin/JVM versioned contracts, canonical JSON, digests, working-tree identity, journal, staging store, checkpoint promoter & reference HTTP server
   gradle-integration/   # Gradle settings plugin: BuildEventsListenerRegistry task journal, StagingBuildCacheService & version-gated build-op key attribution
   project-state/        # Safe transactional capture & restore adapters (OUTPUTS_ONLY + opt-in INCREMENTAL_EXPERIMENTAL with daemon quiescence guard)
   test-evidence/        # Separate optional adapter for agent-test-reuse (M4)
   benchmarks/           # Reproducible JVM & Android benchmark fixtures, ProjectGenerator scale runner, HTTP cache fixture & Dockerfiles
-  docs/                 # ADRs, trust/storage contract, ABR-02/ABR-11/ABR-13 benchmark reports, CI example, release gate & security checklist
+  infra/terraform/gcp/  # Dynamic ephemeral GCP stack (GCS bucket + Cloud Run v2 + Secret Manager + Artifact Registry + optional GitHub WIF)
+  scripts/              # One-command GCP deploy (`deploy-gcp.sh`) & teardown (`teardown-gcp.sh`)
+  docs/                 # ADRs, trust/storage contract, benchmark reports, GCP deployment guide, CI examples & security release gate
 ```
 
-## Build the Native Go CLI
+## Storage & Deployment Model
+
+- **Local agent staging:** `.agent-build-reuse/staging-cache/` (native Gradle entries) and `.agent-build-reuse/store/` (content-addressed SHA-256 ZIP/CAS blobs, manifests, and commit bindings).
+- **Remote GCP deployment (Cloud Run + GCS):** [`agent-build-reuse-server`](cli/README.md) runs as a scale-to-zero Cloud Run service backed by an ephemeral GCS bucket (7-day auto-expiry, `force_destroy = true`), serving both scoped checkpoints/CAS (`/v1/repos/...`) and a scoped native Gradle HTTP Build Cache (`/cache/...`) with separate producer-write vs. CI-read-only bearer tokens and HMAC-SHA256 `X-ABR-Signature` verification.
+- **Dynamic bring-up & teardown:** Provision and destroy the entire GCP stack with [`scripts/deploy-gcp.sh`](scripts/deploy-gcp.sh) and [`scripts/teardown-gcp.sh`](scripts/teardown-gcp.sh) (details in [`docs/gcp-ephemeral-deployment.md`](docs/gcp-ephemeral-deployment.md)).
+
+## Measured Benchmark Highlights ([ABR-13](docs/benchmarks/abr-13-projectgenerator-scale-benchmarks.md))
+
+Measured with [`cdsap/ProjectGenerator`](https://github.com/cdsap/ProjectGenerator) `v0.7.3` on GitHub Actions Linux (`ubuntu-latest`) runners (`--no-daemon --no-configuration-cache`):
+
+| Project | Cold (`A`) | Warm HTTP Cache (`B`) | Same-Path History (`D_same`) | Speedup vs Cold | Speedup vs `B` | Outcomes (`D_same`) |
+|---|---:|---:|---:|---:|---:|---|
+| **Linux JVM 25-module** (`assemble`, 105 tasks) | 23.6 s | 10.5 s | **9.0 s** | **+61.7%** | **+14.2%** | `0 EX / 105 UTD` |
+| **Linux Android 20-module** (`:app:app:assembleDebug`, 402 tasks, AGP 9.5.3 + Compose) | 69.4 s | 30.3 s | **21.1 s** | **+69.6%** | **+30.3%** | **`0 EX / 402 UTD`** |
+
+## Build the Native Go Binaries
 
 ```bash
 cd cli
 go build -o ../build/bin/agent-build-reuse ./cmd/agent-build-reuse
+go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
 ```
 
 ## CLI Quickstart
@@ -32,38 +50,45 @@ agent-build-reuse session start
 agent-build-reuse run -- ./gradlew :app:assemble --build-cache -PagentBuildReuse.stagingCache.enabled=true
 agent-build-reuse session status
 
-# 2. After staging final changes: inspect, promote relevant native cache entries, capture outputs & bind commit
-agent-build-reuse checkpoint inspect --staged --validate :app:assemble
-agent-build-reuse checkpoint promote --staged --validate :app:assemble --target-cache https://cache.internal/repo/
-agent-build-reuse project-state capture --profile outputs-only --path app/build/libs
+# 2. Capture, upload to Cloud Run + GCS, sign/publish checkpoint & bind HEAD commit
 git commit -m "Implement feature"
-agent-build-reuse checkpoint publish --checkpoint <id> --commit HEAD
+agent-build-reuse project-state capture \
+  --repo org/repo --profile incremental-experimental --quiesce \
+  --path app/build --path .gradle/9.7.1/executionHistory --path .gradle/9.7.1/fileHashes \
+  --path .gradle/9.7.1/fileChanges --path .gradle/9.7.1/checksums --path .gradle/buildOutputCleanup \
+  --remote "$ABR_SERVER_URL" --token "$ABR_PRODUCER_TOKEN" --signing-secret "$ABR_SIGNING_SECRET" \
+  --publish-checkpoint --bind-commit HEAD
 
 # Optional: install Git hooks (preserves existing hooks & core.hooksPath; best-effort by default)
 agent-build-reuse hooks install
 
 # 3. Fresh CI checkout, before Gradle starts (read-only token, fail-open on missing/mismatch/outage)
-agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --remote https://checkpoints.internal --profile outputs-only
+agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --remote "$ABR_SERVER_URL" --profile incremental-experimental --allow-experimental-history
 ./gradlew :app:assemble --build-cache
 ```
 
 ## Documentation
 
+- [CLI & Cloud Run Server Reference (`cli/`)](cli/README.md)
+- [Ephemeral GCP Deployment Guide (Cloud Run + GCS + Terraform)](docs/gcp-ephemeral-deployment.md)
+- [GCP Terraform Module Reference (`infra/terraform/gcp/`)](infra/terraform/gcp/README.md)
+- [Sample GitHub Actions GCP Cloud Run Workflow](docs/examples/github-actions-gcp-cloudrun.yml)
+- [Sample GitHub Actions Generic Agent-to-CI Workflow](docs/examples/github-actions-agent-to-ci.yml)
 - [ADR-0001: Bootstrap & MVP Scope](docs/adr/0001-bootstrap-and-mvp-scope.md)
 - [Trust & Storage Contract (v1)](docs/trust-and-storage-contract.md)
 - [ABR-02 Incremental Transfer Spike Report](docs/benchmarks/abr-02-incremental-transfer-spike.md)
 - [ABR-11 Selective Transfer & CAS Spike Report](docs/benchmarks/abr-11-selective-transfer-spike.md)
 - [ABR-13 ProjectGenerator Scale Benchmarks (JVM & Android)](docs/benchmarks/abr-13-projectgenerator-scale-benchmarks.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
-- [Ephemeral GCP Deployment Guide (Cloud Run + GCS + Terraform)](docs/gcp-ephemeral-deployment.md)
-- [Sample GitHub Actions Agent-to-CI Workflow](docs/examples/github-actions-agent-to-ci.yml)
-- [Sample GitHub Actions GCP Cloud Run Workflow](docs/examples/github-actions-gcp-cloudrun.yml)
 
-## Development
+## Development & Validation
 
 ```bash
-# Test and build the native Go CLI
-(cd cli && go vet ./... && go test -race ./... && go build ./cmd/agent-build-reuse)
+# Test and build the native Go CLI & Cloud Run server
+(cd cli && go vet ./... && go test -race ./... && go build ./cmd/agent-build-reuse && go build ./cmd/agent-build-reuse-server)
+
+# Validate Terraform formatting & configuration
+(cd infra/terraform/gcp && terraform fmt -check -recursive && terraform init -backend=false && terraform validate)
 
 # Validate all Kotlin/Gradle modules and Go-CLI-to-Kotlin-server interop
 ./gradlew check --no-daemon --stacktrace
