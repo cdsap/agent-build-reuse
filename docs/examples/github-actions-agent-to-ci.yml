@@ -7,6 +7,8 @@ on:
   pull_request:
 
 jobs:
+  # Primary MVP path: native Gradle Build Cache + fail-open outputs-only restore.
+  # Works identically across any checkout path.
   ci-build:
     runs-on: ubuntu-latest
     # Never expose write tokens to untrusted fork PRs; CI only ever receives read-only scoped tokens.
@@ -21,7 +23,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
       - name: Restore verified checkpoint before Gradle starts (fail-open)
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
@@ -38,4 +40,45 @@ jobs:
             --profile outputs-only
 
       - name: Run normal Gradle build with scoped HTTP build cache
+        run: ./gradlew assemble test --build-cache --no-daemon
+
+  # Opt-in same-path incremental history path (ABR-02 / ABR-15):
+  # Gradle execution history keys snapshots by absolute workspace path, so producer agent containers
+  # and CI runners MUST mount/checkout at the exact same directory (e.g. /workspace/<repo>).
+  # If paths ever diverge, `agent-build-reuse restore` skips blob downloads before any HTTP GETs
+  # and falls back cleanly to the native HTTP Build Cache.
+  ci-build-same-path-experimental:
+    if: false # Enable explicitly when producer and CI share a deterministic checkout path
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout into deterministic shared workspace path
+        uses: actions/checkout@v4
+        with:
+          path: /workspace/${{ github.event.repository.name }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Restore same-path incremental history checkpoint (fail-open, zero downloads on path mismatch)
+        working-directory: /workspace/${{ github.event.repository.name }}
+        env:
+          AGENT_BUILD_REUSE_CI_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
+          AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ secrets.ABR_SIGNING_SECRET }}
+        run: |
+          ./gradlew :cli:installDist --no-daemon
+          ./cli/build/install/agent-build-reuse/bin/agent-build-reuse restore \
+            --repo "${{ github.repository }}" \
+            --namespace "default" \
+            --commit "${{ github.sha }}" \
+            --remote "${{ vars.ABR_REMOTE_CHECKPOINT_URL }}" \
+            --profile incremental-experimental \
+            --allow-experimental-history
+
+      - name: Run Gradle build (UP-TO-DATE on matching path; HTTP Build Cache fallback otherwise)
+        working-directory: /workspace/${{ github.event.repository.name }}
         run: ./gradlew assemble test --build-cache --no-daemon
