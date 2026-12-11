@@ -177,6 +177,58 @@ class ArchiveProjectStateAdapterTest {
         assertEquals("original-source", Files.readString(ws.resolve("src/Keep.kt")))
     }
 
+    @Test
+    fun `excludes kotlin incremental caches in outputs-only by default to cut bloat, with explicit opt-in`(@TempDir temp: Path) {
+        val store = LocalFileStore(temp.resolve("store"))
+        val adapter = ArchiveProjectStateAdapter(store)
+        val ws = temp.resolve("producer")
+
+        Files.createDirectories(ws.resolve("app/build/libs"))
+        Files.createDirectories(ws.resolve("app/build/kotlin/compileKotlin/caches"))
+        Files.writeString(ws.resolve("app/build/libs/app.jar"), "jar-bytes")
+        // Simulate bulky Kotlin IC lookup caches (73%+ of archive in ABR-13)
+        Files.write(ws.resolve("app/build/kotlin/compileKotlin/caches/lookups.bin"), ByteArray(64 * 1024) { 7 })
+
+        // 1. Default OUTPUTS_ONLY trims app/build/kotlin when capturing app/build or explicitly naming app/build/kotlin
+        val trimmed = adapter.captureWithReport(
+            CaptureRequest(
+                workspaceDir = ws,
+                profile = ProjectStateProfile.OUTPUTS_ONLY,
+                compatibility = baseCompat(),
+                allowedLogicalPaths = listOf("app/build", "app/build/kotlin")
+            )
+        )
+        assertEquals(1, trimmed.artifacts.size)
+        assertEquals("KOTLIN_IC_EXCLUDED_IN_OUTPUTS_ONLY", trimmed.skippedPaths["app/build/kotlin"])
+        assertEquals(1, trimmed.totalFiles)
+        assertTrue(trimmed.totalUncompressedBytes < 1024L, "Kotlin IC cache should be trimmed by default")
+
+        // 2. Explicit opt-in includes Kotlin IC in OUTPUTS_ONLY
+        val optedIn = adapter.captureWithReport(
+            CaptureRequest(
+                workspaceDir = ws,
+                profile = ProjectStateProfile.OUTPUTS_ONLY,
+                compatibility = baseCompat(),
+                allowedLogicalPaths = listOf("app/build"),
+                includeKotlinIncrementalCachesInOutputsOnly = true
+            )
+        )
+        assertEquals(2, optedIn.totalFiles)
+        assertTrue(optedIn.totalUncompressedBytes > 64 * 1024L)
+
+        // 3. INCREMENTAL_EXPERIMENTAL always retains Kotlin IC
+        val exp = adapter.captureWithReport(
+            CaptureRequest(
+                workspaceDir = ws,
+                profile = ProjectStateProfile.INCREMENTAL_EXPERIMENTAL,
+                compatibility = baseCompat(),
+                allowedLogicalPaths = listOf("app/build")
+            )
+        )
+        assertEquals(2, exp.totalFiles)
+        assertTrue(exp.totalUncompressedBytes > 64 * 1024L)
+    }
+
     private fun zipBytes(entries: Map<String, ByteArray>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

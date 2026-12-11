@@ -256,7 +256,8 @@ private fun handleProjectState(
                     profile = profile,
                     compatibility = compat,
                     allowedLogicalPaths = paths,
-                    requireQuiescedHistory = "--skip-quiescence-check" !in rest
+                    requireQuiescedHistory = "--skip-quiescence-check" !in rest,
+                    includeKotlinIncrementalCachesInOutputsOnly = "--include-kotlin-ic" in rest
                 )
             )
             println(
@@ -412,6 +413,11 @@ private fun handleCiRestore(
     }
     val gradleVer = optionValue(args, "--gradle-version") ?: "9.7.1"
     val compat = currentCompatibility(gradleVer)
+    val expectedSavingsMs = optionValue(args, "--expected-savings-ms")?.toLongOrNull()
+    val minNetGainMs = optionValue(args, "--min-net-gain-ms")?.toLongOrNull() ?: 500L
+    val costPolicy = expectedSavingsMs?.let {
+        RestoreCostPolicy(measuredCriticalPathAvoidedMs = it, minNetGainMs = minNetGainMs)
+    }
 
     val coordinator = if (!remoteUrl.isNullOrBlank()) {
         CiRestoreCoordinator.forRemote(workingDir, remoteUrl, repoId, namespace, token, signingSecret)
@@ -426,7 +432,8 @@ private fun handleCiRestore(
         commitRef = commitRef,
         profile = profile,
         compatibility = compat,
-        allowExperimentalHistory = allowExperimental
+        allowExperimentalHistory = allowExperimental,
+        costPolicy = costPolicy
     )
     println(
         "CI restore: restored=${result.restored} checkpoint=${result.checkpointId} " +

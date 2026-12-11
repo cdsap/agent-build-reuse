@@ -12,10 +12,21 @@ import io.github.cdsap.agentbuildreuse.core.storage.CheckpointLookup
 import io.github.cdsap.agentbuildreuse.core.storage.ManifestStore
 import io.github.cdsap.agentbuildreuse.core.validation.CorruptedBlobException
 import io.github.cdsap.agentbuildreuse.projectstate.ArchiveProjectStateAdapter
+import io.github.cdsap.agentbuildreuse.projectstate.CostBenefitEstimate
 import io.github.cdsap.agentbuildreuse.projectstate.ProjectStateProfile
+import io.github.cdsap.agentbuildreuse.projectstate.RestoreRecommendation
 import io.github.cdsap.agentbuildreuse.projectstate.RestoreRequest
+import io.github.cdsap.agentbuildreuse.projectstate.SelectiveRestoreEstimator
 import java.io.File
 import java.util.concurrent.TimeUnit
+
+data class RestoreCostPolicy(
+    val effectiveThroughputBytesPerSec: Long = 20L * 1024L * 1024L,
+    val verifyAndUnpackMsPerMb: Long = 80L,
+    val measuredCriticalPathAvoidedMs: Long,
+    val dependencyClosureCoherent: Boolean = true,
+    val minNetGainMs: Long = 500L
+)
 
 data class CiRestoreResult(
     val restored: Boolean,
@@ -24,6 +35,7 @@ data class CiRestoreResult(
     val restoredArtifactsCount: Int = 0,
     val declinedArtifacts: Map<String, String> = emptyMap(),
     val skippedBeforeDownload: Map<String, String> = emptyMap(),
+    val costEstimate: CostBenefitEstimate? = null,
     val reason: String
 )
 
@@ -46,7 +58,8 @@ class CiRestoreCoordinator(
         compatibility: CompatibilityRequirements,
         externalInputs: Map<String, String> = emptyMap(),
         allowExperimentalHistory: Boolean = false,
-        fallbackToOutputsOnlyOnPathMismatch: Boolean = false
+        fallbackToOutputsOnlyOnPathMismatch: Boolean = false,
+        costPolicy: RestoreCostPolicy? = null
     ): CiRestoreResult {
         val identity = WorkingTreeIdentityImpl(workspaceDir)
         val checkedOutCommit = try {
@@ -165,6 +178,38 @@ class CiRestoreCoordinator(
             )
         }
 
+        // ABR-16: Optional critical-path cost/benefit gate evaluated BEFORE downloading any blobs.
+        val costEstimate = if (costPolicy != null && compatibleArtifacts.isNotEmpty()) {
+            val totalTransferBytes = compatibleArtifacts.sumOf { it.sizeBytes }
+            val mbUnits = ((totalTransferBytes + (1024L * 1024L - 1L)) / (1024L * 1024L)).coerceAtLeast(1L)
+            val estimate = SelectiveRestoreEstimator.evaluate(
+                transferBytes = totalTransferBytes,
+                effectiveThroughputBytesPerSec = costPolicy.effectiveThroughputBytesPerSec,
+                verifyAndUnpackMs = mbUnits * costPolicy.verifyAndUnpackMsPerMb,
+                measuredCriticalPathAvoidedMs = costPolicy.measuredCriticalPathAvoidedMs,
+                dependencyClosureCoherent = costPolicy.dependencyClosureCoherent,
+                minNetGainMs = costPolicy.minNetGainMs
+            )
+            if (estimate.recommendation == RestoreRecommendation.SKIP_RESTORE_USE_NORMAL_BUILD) {
+                compatibleArtifacts.forEach { art ->
+                    skippedBeforeDownload[art.logicalPath] = "COST_BENEFIT_SKIPPED: ${estimate.reason}"
+                }
+                return CiRestoreResult(
+                    restored = false,
+                    fallbackToNormalBuild = true,
+                    checkpointId = checkpoint.checkpointId,
+                    restoredArtifactsCount = 0,
+                    declinedArtifacts = skippedBeforeDownload,
+                    skippedBeforeDownload = skippedBeforeDownload,
+                    costEstimate = estimate,
+                    reason = "COST_BENEFIT_SKIPPED: ${estimate.reason}"
+                )
+            }
+            estimate
+        } else {
+            null
+        }
+
         val report = adapter.restoreWithReport(
             RestoreRequest(
                 workspaceDir = workspaceDir.toPath(),
@@ -186,6 +231,7 @@ class CiRestoreCoordinator(
             restoredArtifactsCount = report.outcome.restoredArtifacts.size,
             declinedArtifacts = allDeclined,
             skippedBeforeDownload = skippedBeforeDownload,
+            costEstimate = costEstimate,
             reason = if (restoredAny) "RESTORED_OK" else "ALL_ARTIFACTS_DECLINED"
         )
     }

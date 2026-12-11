@@ -14,7 +14,8 @@ data class CaptureRequest(
     val profile: ProjectStateProfile,
     val compatibility: CompatibilityRequirements,
     val allowedLogicalPaths: List<String>,
-    val requireQuiescedHistory: Boolean = true
+    val requireQuiescedHistory: Boolean = true,
+    val includeKotlinIncrementalCachesInOutputsOnly: Boolean = false
 )
 
 data class RestoreRequest(
