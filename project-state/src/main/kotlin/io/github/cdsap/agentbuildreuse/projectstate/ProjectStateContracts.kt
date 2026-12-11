@@ -13,7 +13,8 @@ data class CaptureRequest(
     val workspaceDir: Path,
     val profile: ProjectStateProfile,
     val compatibility: CompatibilityRequirements,
-    val allowedLogicalPaths: List<String>
+    val allowedLogicalPaths: List<String>,
+    val requireQuiescedHistory: Boolean = true
 )
 
 data class RestoreRequest(

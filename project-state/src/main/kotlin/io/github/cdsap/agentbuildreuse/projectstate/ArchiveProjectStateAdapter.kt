@@ -84,10 +84,17 @@ class ArchiveProjectStateAdapter(
                 continue
             }
 
-            val isHistoryRoot = logicalPath == ".gradle" || logicalPath.startsWith(".gradle/")
+            val isHistoryRoot = isGradleHistoryPath(logicalPath)
             if (isHistoryRoot && request.profile != ProjectStateProfile.INCREMENTAL_EXPERIMENTAL) {
                 skipped[logicalPath] = "HISTORY_REQUIRES_INCREMENTAL_EXPERIMENTAL_PROFILE"
                 continue
+            }
+            if (isHistoryRoot && request.requireQuiescedHistory) {
+                val quiescence = GradleQuiescenceValidator.validateHistoryRoot(targetPath)
+                if (!quiescence.isQuiesced) {
+                    skipped[logicalPath] = "${quiescence.status.name}: ${quiescence.detail}"
+                    continue
+                }
             }
 
             val (zipBytes, fileCount, uncompressedBytes) = packPathToZip(workspaceRoot, targetPath, isHistoryRoot)
@@ -391,11 +398,16 @@ class ArchiveProjectStateAdapter(
         }
     }
 
+    private fun isGradleHistoryPath(logicalPath: String): Boolean {
+        val segments = logicalPath.split('/')
+        return segments.any { it == ".gradle" }
+    }
+
     private fun isForbiddenRoot(logicalPath: String, profile: ProjectStateProfile): Boolean {
         if (isProtectedSourceRoot(logicalPath)) return true
-        if (logicalPath.startsWith(".gradle/configuration-cache")) return true
+        if (logicalPath.contains(".gradle/configuration-cache")) return true
         if (logicalPath.startsWith(".agent-build-reuse")) return true
-        if (profile == ProjectStateProfile.OUTPUTS_ONLY && (logicalPath == ".gradle" || logicalPath.startsWith(".gradle/"))) {
+        if (profile == ProjectStateProfile.OUTPUTS_ONLY && isGradleHistoryPath(logicalPath)) {
             return true
         }
         return false

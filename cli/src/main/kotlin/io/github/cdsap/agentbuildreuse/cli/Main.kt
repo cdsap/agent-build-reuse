@@ -11,6 +11,7 @@ import io.github.cdsap.agentbuildreuse.core.storage.FileSessionStore
 import io.github.cdsap.agentbuildreuse.core.storage.LocalFileStore
 import io.github.cdsap.agentbuildreuse.projectstate.ArchiveProjectStateAdapter
 import io.github.cdsap.agentbuildreuse.projectstate.CaptureRequest
+import io.github.cdsap.agentbuildreuse.projectstate.GradleQuiescenceValidator
 import io.github.cdsap.agentbuildreuse.projectstate.ProjectStateProfile
 import io.github.cdsap.agentbuildreuse.projectstate.RestoreRequest
 import java.io.File
@@ -245,12 +246,17 @@ private fun handleProjectState(
                 System.err.println("At least one --path <relative-path> is required")
                 return 1
             }
+            if ("--quiesce" in rest && profile == ProjectStateProfile.INCREMENTAL_EXPERIMENTAL) {
+                val stopped = GradleQuiescenceValidator.quiesceGradleDaemons(workingDir.toPath())
+                println("Quiesced Gradle daemons before capture: stopped=$stopped")
+            }
             val report = adapter.captureWithReport(
                 CaptureRequest(
                     workspaceDir = workingDir.toPath(),
                     profile = profile,
                     compatibility = compat,
-                    allowedLogicalPaths = paths
+                    allowedLogicalPaths = paths,
+                    requireQuiescedHistory = "--skip-quiescence-check" !in rest
                 )
             )
             println(
