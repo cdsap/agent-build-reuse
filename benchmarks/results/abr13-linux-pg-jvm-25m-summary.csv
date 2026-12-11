@@ -1,0 +1,8 @@
+variant,path_mode,n,median_total_ms,min_total_ms,max_total_ms,median_restore_ms,median_edit_ms,http_hits,executed,up_to_date,from_cache,kotlin_inc_runs,kotlin_non_inc_runs,kotlin_lines_analyzed,all_correct
+A,same-path,3,23563.46,22446.3,23747.38,0.0,13070.62,0,80,25,0,2,0,26,True
+B,same-path,3,10529.04,10059.67,10726.47,0.0,13705.67,26,54,25,26,2,0,26,True
+C_no_kt,same-path,3,10298.38,10221.49,10302.56,127.54,13527.07,26,54,25,26,2,0,26,True
+C_with_kt,same-path,3,10174.52,10107.82,10340.89,416.38,13094.12,26,54,25,26,2,0,26,True
+D_same,same-path,3,9035.08,9030.46,9214.36,425.18,12851.23,0,0,105,0,2,0,26,True
+E_same,same-path,3,9119.46,9022.91,9385.36,428.84,12692.13,0,0,105,0,2,0,26,True
+D_diff,diff-path,3,10063.02,9863.84,10094.31,426.13,12963.36,26,54,25,26,2,0,26,True

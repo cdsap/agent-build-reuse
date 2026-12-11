@@ -31,6 +31,10 @@ class BenchmarkFixturesTest {
         assertTrue(Files.isRegularFile(benchmarksRoot.resolve("results/abr13-pg-jvm-25m-raw.json")))
         assertTrue(Files.isRegularFile(benchmarksRoot.resolve("results/abr13-pg-jvm-25m-summary.csv")))
         assertTrue(Files.isRegularFile(benchmarksRoot.resolve("results/abr13-pg-jvm-25m-report.md")))
+        assertTrue(Files.isRegularFile(benchmarksRoot.resolve("results/abr13-linux-pg-jvm-25m-raw.json")))
+        assertTrue(Files.isRegularFile(benchmarksRoot.resolve("results/abr13-linux-pg-jvm-25m-summary.csv")))
+        assertTrue(Files.isRegularFile(benchmarksRoot.resolve("results/abr13-linux-pg-android-20m-raw.json")))
+        assertTrue(Files.isRegularFile(benchmarksRoot.resolve("results/abr13-linux-pg-android-20m-summary.csv")))
         assertTrue(Files.isRegularFile(repoRoot.resolve("docs/benchmarks/abr-02-incremental-transfer-spike.md")))
         assertTrue(Files.isRegularFile(repoRoot.resolve("docs/benchmarks/abr-13-projectgenerator-scale-benchmarks.md")))
 
