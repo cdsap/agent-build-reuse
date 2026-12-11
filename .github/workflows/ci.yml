@@ -27,12 +27,26 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: cli/go.mod
 
-      - name: Test and build Go CLI
+      - name: Test and build Go CLI & Cloud Run server
         working-directory: cli
         run: |
           go vet ./...
           go test -race -v ./...
           go build -o ../build/bin/agent-build-reuse ./cmd/agent-build-reuse
+          go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Validate GCP Terraform stack
+        working-directory: infra/terraform/gcp
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false
+          terraform validate
 
       - name: Set up Java
         uses: actions/setup-java@v4

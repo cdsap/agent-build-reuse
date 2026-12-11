@@ -1,0 +1,54 @@
+name: Agent Build Reuse — Remote Dev Agent to GitHub Actions (GCP Cloud Run + GCS)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  # Same-path incremental history + scoped Gradle HTTP Build Cache backed by ephemeral Cloud Run + GCS.
+  # Both the remote dev agent and this CI job execute from /workspace/<repo-name> on Linux x86_64.
+  ci-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Bind deterministic shared workspace path (/workspace/<repo>)
+        run: |
+          sudo mkdir -p /workspace
+          sudo ln -sfn "$GITHUB_WORKSPACE" "/workspace/${{ github.event.repository.name }}"
+
+      - name: Set up Java (must match remote dev agent JDK major/vendor for incremental history)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Restore verified checkpoint from Cloud Run + GCS (read-only token, fail-open)
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        working-directory: /workspace/${{ github.event.repository.name }}
+        env:
+          AGENT_BUILD_REUSE_CI_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
+          AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ secrets.ABR_SIGNING_SECRET }}
+        run: |
+          agent-build-reuse restore \
+            --repo "${{ github.repository }}" \
+            --namespace "default" \
+            --commit "${{ github.sha }}" \
+            --remote "${{ vars.ABR_SERVER_URL }}" \
+            --profile incremental-experimental \
+            --allow-experimental-history \
+            --gradle-version "9.7.1" \
+            --java-major "21" \
+            --java-vendor "Temurin" \
+            --os-family "linux" \
+            --os-arch "amd64"
+
+      - name: Run Gradle build (UP-TO-DATE on matching path; scoped Cloud Run HTTP cache fallback otherwise)
+        working-directory: /workspace/${{ github.event.repository.name }}
+        run: ./gradlew assemble test --build-cache --no-daemon

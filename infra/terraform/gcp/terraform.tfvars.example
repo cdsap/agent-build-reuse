@@ -1,0 +1,9 @@
+project_id        = "my-gcp-project-id"
+region            = "us-central1"
+environment_name  = "demo"
+github_repository = "cdsap/my-target-repo"
+namespace         = "default"
+bucket_ttl_days   = 7
+
+# Keep true for ephemeral test environments so `terraform destroy` deletes bucket contents cleanly
+force_destroy_bucket = true
