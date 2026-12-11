@@ -211,6 +211,89 @@ class CiRestoreCoordinatorTest {
         }
     }
 
+    @Test
+    fun `skips remote restore before downloading when SelectiveRestoreEstimator predicts negative net gain`(@TempDir temp: Path) {
+        val repoId = "cdsap/cost-gate-demo"
+        val signingSecret = "cost-secret"
+        val prodToken = ScopedToken("prod", "agent", repoId, "default", setOf(TokenRole.PRODUCER_WRITE, TokenRole.PROMOTER_BIND))
+        val ciToken = ScopedToken("ci", "gha-runner", repoId, "default", setOf(TokenRole.CI_READ))
+
+        val producerDir = temp.resolve("producer-cost").toFile()
+        initGitRepo(producerDir, "v1")
+        Files.createDirectories(producerDir.toPath().resolve("app/build/libs"))
+        Files.write(producerDir.toPath().resolve("app/build/libs/app.jar"), ByteArray(256 * 1024) { it.toByte() })
+
+        val server = ScopedHttpCheckpointServer(temp.resolve("remote-cost-data"), listOf(prodToken, ciToken), signingSecret)
+        try {
+            val remoteProd = HttpRemoteCheckpointStore(server.baseUrl, repoId, "default", prodToken.token, signingSecret)
+            val sourceState = WorkingTreeIdentityImpl(producerDir).computeSourceState()
+            val commitSha = runGit(producerDir, "rev-parse", "HEAD").trim()
+
+            val artifacts = ArchiveProjectStateAdapter(remoteProd).capture(
+                CaptureRequest(producerDir.toPath(), ProjectStateProfile.OUTPUTS_ONLY, compat(), listOf("app/build/libs"))
+            )
+            val cp = Checkpoint(
+                checkpointId = "cp-cost-1",
+                repositoryId = repoId,
+                namespace = "default",
+                sourceState = sourceState,
+                selectedInvocationIds = listOf("inv-1"),
+                requestedTaskCoverage = listOf(":app:assemble"),
+                stateArtifacts = artifacts,
+                trustPolicy = TrustPolicy(producerIdentity = "agent"),
+                createdAt = Instant.now().toString()
+            )
+            val cpDigest = remoteProd.publishCheckpoint(cp)
+            remoteProd.bindCommit(
+                CommitBinding(
+                    repositoryId = repoId,
+                    namespace = "default",
+                    commitSha = commitSha,
+                    treeSha = sourceState.gitTreeSha!!,
+                    checkpointId = cp.checkpointId,
+                    checkpointDigest = cpDigest,
+                    revision = 1,
+                    publishedAt = Instant.now().toString()
+                )
+            )
+
+            val ciDir = temp.resolve("ci-cost").toFile()
+            runGit(temp.toFile(), "clone", producerDir.absolutePath, ciDir.absolutePath)
+            val ciCoord = CiRestoreCoordinator.forRemote(ciDir, server.baseUrl, repoId, "default", ciToken.token, signingSecret)
+
+            // 1. Small expected savings (200ms) < threshold (500ms) -> skipped BEFORE any blob GETs!
+            val skipped = ciCoord.restoreForCheckedOutCommit(
+                repositoryId = repoId,
+                commitRef = "HEAD",
+                profile = ProjectStateProfile.OUTPUTS_ONLY,
+                compatibility = compat(),
+                costPolicy = RestoreCostPolicy(measuredCriticalPathAvoidedMs = 200L, minNetGainMs = 500L)
+            )
+            assertFalse(skipped.restored)
+            assertTrue(skipped.fallbackToNormalBuild)
+            assertTrue(skipped.reason.startsWith("COST_BENEFIT_SKIPPED"))
+            assertTrue(skipped.costEstimate != null)
+            assertTrue(
+                server.auditLog.none { it.method == "GET" && it.path.contains("/blobs/") },
+                "Zero blob GETs expected when cost/benefit estimator skips restore"
+            )
+
+            // 2. Large expected critical-path savings (10s) -> proceeds and restores cleanly
+            val restored = ciCoord.restoreForCheckedOutCommit(
+                repositoryId = repoId,
+                commitRef = "HEAD",
+                profile = ProjectStateProfile.OUTPUTS_ONLY,
+                compatibility = compat(),
+                costPolicy = RestoreCostPolicy(measuredCriticalPathAvoidedMs = 10_000L, minNetGainMs = 500L)
+            )
+            assertTrue(restored.restored)
+            assertEquals(1, restored.restoredArtifactsCount)
+            assertTrue(restored.costEstimate != null && restored.costEstimate.netGainMs >= 500L)
+        } finally {
+            server.close()
+        }
+    }
+
     private fun initGitRepo(repo: File, content: String) {
         repo.mkdirs()
         runGit(repo, "init")

@@ -97,7 +97,19 @@ class ArchiveProjectStateAdapter(
                 }
             }
 
-            val (zipBytes, fileCount, uncompressedBytes) = packPathToZip(workspaceRoot, targetPath, isHistoryRoot)
+            val excludeKotlinIc = request.profile == ProjectStateProfile.OUTPUTS_ONLY &&
+                !request.includeKotlinIncrementalCachesInOutputsOnly
+            if (excludeKotlinIc && isKotlinIncrementalCachePath(logicalPath)) {
+                skipped[logicalPath] = "KOTLIN_IC_EXCLUDED_IN_OUTPUTS_ONLY"
+                continue
+            }
+
+            val (zipBytes, fileCount, uncompressedBytes) = packPathToZip(
+                workspaceRoot = workspaceRoot,
+                targetPath = targetPath,
+                isHistoryRoot = isHistoryRoot,
+                excludeKotlinIc = excludeKotlinIc
+            )
             val blobRef = blobStore.put(zipBytes)
 
             val kind = when {
@@ -251,7 +263,8 @@ class ArchiveProjectStateAdapter(
     private fun packPathToZip(
         workspaceRoot: Path,
         targetPath: Path,
-        isHistoryRoot: Boolean
+        isHistoryRoot: Boolean,
+        excludeKotlinIc: Boolean = false
     ): Triple<ByteArray, Int, Long> {
         val baos = ByteArrayOutputStream()
         var files = 0
@@ -269,7 +282,7 @@ class ArchiveProjectStateAdapter(
             for (path in paths) {
                 if (path.isSymbolicLink()) continue
                 val rel = path.relativeTo(workspaceRoot).toString().replace('\\', '/')
-                if (isExcludedFile(rel, isHistoryRoot)) continue
+                if (isExcludedFile(rel, isHistoryRoot, excludeKotlinIc)) continue
 
                 if (path.isDirectory(LinkOption.NOFOLLOW_LINKS)) {
                     val dirEntry = ZipEntry("$rel/").apply { time = 0L }
@@ -422,11 +435,23 @@ class ArchiveProjectStateAdapter(
         return false
     }
 
-    private fun isExcludedFile(relativePath: String, isHistoryRoot: Boolean): Boolean {
+    private fun isKotlinIncrementalCachePath(relativePath: String): Boolean {
+        return relativePath == "build/kotlin" ||
+            relativePath.startsWith("build/kotlin/") ||
+            relativePath.endsWith("/build/kotlin") ||
+            relativePath.contains("/build/kotlin/")
+    }
+
+    private fun isExcludedFile(
+        relativePath: String,
+        isHistoryRoot: Boolean,
+        excludeKotlinIc: Boolean = false
+    ): Boolean {
         val fileName = relativePath.substringAfterLast('/')
         if (fileName == "gc.properties" || fileName == "credentials.json") return true
         if (fileName.endsWith(".pem") || fileName.endsWith(".key") || fileName.startsWith(".env")) return true
-        if (relativePath.startsWith(".gradle/configuration-cache")) return true
+        if (relativePath.contains(".gradle/configuration-cache")) return true
+        if (excludeKotlinIc && !isHistoryRoot && isKotlinIncrementalCachePath(relativePath)) return true
         if (!isHistoryRoot && fileName.endsWith(".lock")) return true
         return false
     }
