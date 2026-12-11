@@ -209,7 +209,7 @@ class ArchiveProjectStateAdapter(
         )
     }
 
-    private fun checkCompatibility(
+    fun checkCompatibility(
         artifact: StateArtifact,
         current: CompatibilityRequirements,
         currentWorkspaceDigest: String,

@@ -127,6 +127,90 @@ class CiRestoreCoordinatorTest {
         }
     }
 
+    @Test
+    fun `skips all remote blob downloads before HTTP GET when experimental history workspace path mismatches`(@TempDir temp: Path) {
+        val repoId = "cdsap/path-guard-demo"
+        val signingSecret = "path-secret"
+        val prodToken = ScopedToken("prod", "agent", repoId, "default", setOf(TokenRole.PRODUCER_WRITE, TokenRole.PROMOTER_BIND))
+        val ciToken = ScopedToken("ci", "gha-runner", repoId, "default", setOf(TokenRole.CI_READ))
+
+        val producerDir = temp.resolve("producer-same-path").toFile()
+        initGitRepo(producerDir, "v1")
+        Files.createDirectories(producerDir.toPath().resolve("app/build/libs"))
+        Files.writeString(producerDir.toPath().resolve("app/build/libs/app.jar"), "jar-bytes")
+        val histDir = producerDir.toPath().resolve(".gradle/9.7.1/executionHistory")
+        Files.createDirectories(histDir)
+        Files.writeString(histDir.resolve("executionHistory.bin"), "hist-bytes")
+        Files.write(histDir.resolve("executionHistory.lock"), ByteArray(17) { 1 })
+
+        val server = ScopedHttpCheckpointServer(temp.resolve("remote-data"), listOf(prodToken, ciToken), signingSecret)
+        try {
+            val remoteProd = HttpRemoteCheckpointStore(server.baseUrl, repoId, "default", prodToken.token, signingSecret)
+            val sourceState = WorkingTreeIdentityImpl(producerDir).computeSourceState()
+            val commitSha = runGit(producerDir, "rev-parse", "HEAD").trim()
+
+            val artifacts = ArchiveProjectStateAdapter(remoteProd).capture(
+                CaptureRequest(
+                    workspaceDir = producerDir.toPath(),
+                    profile = ProjectStateProfile.INCREMENTAL_EXPERIMENTAL,
+                    compatibility = compat(),
+                    allowedLogicalPaths = listOf("app/build/libs", ".gradle/9.7.1/executionHistory")
+                )
+            )
+            assertEquals(2, artifacts.size)
+
+            val cp = Checkpoint(
+                checkpointId = "cp-path-1",
+                repositoryId = repoId,
+                namespace = "default",
+                sourceState = sourceState,
+                selectedInvocationIds = listOf("inv-1"),
+                requestedTaskCoverage = listOf(":app:assemble"),
+                stateArtifacts = artifacts,
+                trustPolicy = TrustPolicy(producerIdentity = "agent"),
+                createdAt = Instant.now().toString()
+            )
+            val cpDigest = remoteProd.publishCheckpoint(cp)
+            remoteProd.bindCommit(
+                CommitBinding(
+                    repositoryId = repoId,
+                    namespace = "default",
+                    commitSha = commitSha,
+                    treeSha = sourceState.gitTreeSha!!,
+                    checkpointId = cp.checkpointId,
+                    checkpointDigest = cpDigest,
+                    revision = 1,
+                    publishedAt = Instant.now().toString()
+                )
+            )
+
+            // Clone into a DIFFERENT workspace path
+            val diffCiDir = temp.resolve("ci-different-checkout-path").toFile()
+            runGit(temp.toFile(), "clone", producerDir.absolutePath, diffCiDir.absolutePath)
+
+            val ciCoord = CiRestoreCoordinator.forRemote(diffCiDir, server.baseUrl, repoId, "default", ciToken.token, signingSecret)
+            val res = ciCoord.restoreForCheckedOutCommit(
+                repositoryId = repoId,
+                commitRef = "HEAD",
+                profile = ProjectStateProfile.INCREMENTAL_EXPERIMENTAL,
+                compatibility = compat(),
+                allowExperimentalHistory = true
+            )
+
+            assertFalse(res.restored)
+            assertTrue(res.fallbackToNormalBuild)
+            assertEquals("WORKSPACE_PATH_MISMATCH_SKIPPED_BEFORE_DOWNLOAD", res.reason)
+            assertEquals("INCOMPATIBLE_WORKSPACE_PATH", res.skippedBeforeDownload[".gradle/9.7.1/executionHistory"])
+            assertEquals("SKIPPED_DUE_TO_HISTORY_WORKSPACE_PATH_MISMATCH", res.skippedBeforeDownload["app/build/libs"])
+
+            // Crucial ABR-15 assertion: ZERO GET /v1/blobs/ requests were sent by CI!
+            val blobGets = server.auditLog.filter { it.method == "GET" && it.path.contains("/blobs/") }
+            assertTrue(blobGets.isEmpty(), "Expected zero remote blob downloads on workspace path mismatch, got: $blobGets")
+        } finally {
+            server.close()
+        }
+    }
+
     private fun initGitRepo(repo: File, content: String) {
         repo.mkdirs()
         runGit(repo, "init")

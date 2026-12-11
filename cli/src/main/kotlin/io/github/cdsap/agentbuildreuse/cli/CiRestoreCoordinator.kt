@@ -1,7 +1,9 @@
 package io.github.cdsap.agentbuildreuse.cli
 
+import io.github.cdsap.agentbuildreuse.core.digest.Digests
 import io.github.cdsap.agentbuildreuse.core.identity.WorkingTreeIdentityImpl
 import io.github.cdsap.agentbuildreuse.core.model.CompatibilityRequirements
+import io.github.cdsap.agentbuildreuse.core.model.StateArtifactKind
 import io.github.cdsap.agentbuildreuse.core.remote.HttpRemoteCheckpointStore
 import io.github.cdsap.agentbuildreuse.core.remote.UnauthorizedStoreAccessException
 import io.github.cdsap.agentbuildreuse.core.remote.UntrustedManifestException
@@ -21,6 +23,7 @@ data class CiRestoreResult(
     val checkpointId: String? = null,
     val restoredArtifactsCount: Int = 0,
     val declinedArtifacts: Map<String, String> = emptyMap(),
+    val skippedBeforeDownload: Map<String, String> = emptyMap(),
     val reason: String
 )
 
@@ -42,7 +45,8 @@ class CiRestoreCoordinator(
         profile: ProjectStateProfile = ProjectStateProfile.OUTPUTS_ONLY,
         compatibility: CompatibilityRequirements,
         externalInputs: Map<String, String> = emptyMap(),
-        allowExperimentalHistory: Boolean = false
+        allowExperimentalHistory: Boolean = false,
+        fallbackToOutputsOnlyOnPathMismatch: Boolean = false
     ): CiRestoreResult {
         val identity = WorkingTreeIdentityImpl(workspaceDir)
         val checkedOutCommit = try {
@@ -105,22 +109,83 @@ class CiRestoreCoordinator(
             }
         }
         val adapter = ArchiveProjectStateAdapter(blobStore)
+        val effectiveAllowExperimental = allowExperimentalHistory && profile == ProjectStateProfile.INCREMENTAL_EXPERIMENTAL
+        val currentWorkspaceDigest = Digests.sha256(workspaceDir.toPath().toAbsolutePath().normalize().toString())
+
+        // Pre-download compatibility & workspace-path check (ABR-15): never download blobs that will be rejected.
+        val skippedBeforeDownload = linkedMapOf<String, String>()
+        val compatibleArtifacts = mutableListOf<io.github.cdsap.agentbuildreuse.core.model.StateArtifact>()
+        var historyPathMismatch = false
+
+        for (artifact in eligibleArtifacts) {
+            val compatFailure = adapter.checkCompatibility(
+                artifact = artifact,
+                current = compatibility,
+                currentWorkspaceDigest = currentWorkspaceDigest,
+                allowExperimentalHistory = effectiveAllowExperimental
+            )
+            if (compatFailure != null) {
+                skippedBeforeDownload[artifact.logicalPath] = compatFailure
+                if (compatFailure == "INCOMPATIBLE_WORKSPACE_PATH" &&
+                    artifact.kind == StateArtifactKind.INCREMENTAL_HISTORY_ARCHIVE
+                ) {
+                    historyPathMismatch = true
+                }
+            } else {
+                compatibleArtifacts += artifact
+            }
+        }
+
+        // In INCREMENTAL_EXPERIMENTAL mode, ABR-02/ABR-13 showed diff-path restore regresses wall time (-10.7%).
+        // Skip all blob downloads cleanly and let Gradle use native HTTP Build Cache instead.
+        if (historyPathMismatch && !fallbackToOutputsOnlyOnPathMismatch) {
+            compatibleArtifacts.forEach { art ->
+                skippedBeforeDownload[art.logicalPath] = "SKIPPED_DUE_TO_HISTORY_WORKSPACE_PATH_MISMATCH"
+            }
+            return CiRestoreResult(
+                restored = false,
+                fallbackToNormalBuild = true,
+                checkpointId = checkpoint.checkpointId,
+                restoredArtifactsCount = 0,
+                declinedArtifacts = skippedBeforeDownload,
+                skippedBeforeDownload = skippedBeforeDownload,
+                reason = "WORKSPACE_PATH_MISMATCH_SKIPPED_BEFORE_DOWNLOAD"
+            )
+        }
+
+        if (compatibleArtifacts.isEmpty() && eligibleArtifacts.isNotEmpty()) {
+            return CiRestoreResult(
+                restored = false,
+                fallbackToNormalBuild = true,
+                checkpointId = checkpoint.checkpointId,
+                restoredArtifactsCount = 0,
+                declinedArtifacts = skippedBeforeDownload,
+                skippedBeforeDownload = skippedBeforeDownload,
+                reason = "ALL_ARTIFACTS_INCOMPATIBLE_BEFORE_DOWNLOAD"
+            )
+        }
+
         val report = adapter.restoreWithReport(
             RestoreRequest(
                 workspaceDir = workspaceDir.toPath(),
-                artifacts = eligibleArtifacts,
+                artifacts = compatibleArtifacts,
                 currentCompatibility = compatibility,
-                allowExperimentalHistory = allowExperimentalHistory && profile == ProjectStateProfile.INCREMENTAL_EXPERIMENTAL
+                allowExperimentalHistory = effectiveAllowExperimental
             )
         )
 
+        val allDeclined = linkedMapOf<String, String>().apply {
+            putAll(skippedBeforeDownload)
+            putAll(report.outcome.declinedReasons)
+        }
         val restoredAny = report.outcome.restoredArtifacts.isNotEmpty() || eligibleArtifacts.isEmpty()
         return CiRestoreResult(
             restored = restoredAny,
             fallbackToNormalBuild = !restoredAny,
             checkpointId = checkpoint.checkpointId,
             restoredArtifactsCount = report.outcome.restoredArtifacts.size,
-            declinedArtifacts = report.outcome.declinedReasons,
+            declinedArtifacts = allDeclined,
+            skippedBeforeDownload = skippedBeforeDownload,
             reason = if (restoredAny) "RESTORED_OK" else "ALL_ARTIFACTS_DECLINED"
         )
     }
