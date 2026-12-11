@@ -1,0 +1,146 @@
+package io.github.cdsap.agentbuildreuse.cli
+
+import io.github.cdsap.agentbuildreuse.core.identity.WorkingTreeIdentityImpl
+import io.github.cdsap.agentbuildreuse.core.model.Checkpoint
+import io.github.cdsap.agentbuildreuse.core.model.CommitBinding
+import io.github.cdsap.agentbuildreuse.core.model.CompatibilityRequirements
+import io.github.cdsap.agentbuildreuse.core.model.TrustPolicy
+import io.github.cdsap.agentbuildreuse.core.remote.HttpRemoteCheckpointStore
+import io.github.cdsap.agentbuildreuse.core.remote.ScopedHttpCheckpointServer
+import io.github.cdsap.agentbuildreuse.core.remote.ScopedToken
+import io.github.cdsap.agentbuildreuse.core.remote.TokenRole
+import io.github.cdsap.agentbuildreuse.projectstate.ArchiveProjectStateAdapter
+import io.github.cdsap.agentbuildreuse.projectstate.CaptureRequest
+import io.github.cdsap.agentbuildreuse.projectstate.ProjectStateProfile
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
+
+class CiRestoreCoordinatorTest {
+
+    private fun compat() = CompatibilityRequirements(
+        gradleVersion = "9.7.1",
+        javaMajorVersion = "17",
+        javaVendor = "Temurin",
+        osFamily = "linux",
+        osArch = "amd64"
+    )
+
+    @Test
+    fun `restores signed checkpoint in fresh CI checkout, rejects synthetic merge tree mismatch, and fails open on network loss`(@TempDir temp: Path) {
+        val repoId = "cdsap/ci-demo"
+        val signingSecret = "ci-secret"
+        val prodToken = ScopedToken("prod", "agent", repoId, "default", setOf(TokenRole.PRODUCER_WRITE, TokenRole.PROMOTER_BIND))
+        val ciToken = ScopedToken("ci", "gha-runner", repoId, "default", setOf(TokenRole.CI_READ))
+
+        val producerDir = temp.resolve("producer-repo").toFile()
+        initGitRepo(producerDir, "v1")
+        Files.createDirectories(producerDir.toPath().resolve("app/build/libs"))
+        Files.writeString(producerDir.toPath().resolve("app/build/libs/app.jar"), "trusted-jar-bytes")
+
+        val server = ScopedHttpCheckpointServer(temp.resolve("remote-data"), listOf(prodToken, ciToken), signingSecret)
+        val remoteUrl = server.baseUrl
+        try {
+            val remoteProd = HttpRemoteCheckpointStore(remoteUrl, repoId, "default", prodToken.token, signingSecret)
+            val sourceState = WorkingTreeIdentityImpl(producerDir).computeSourceState()
+            val commitSha = runGit(producerDir, "rev-parse", "HEAD").trim()
+
+            // Producer captures outputs-only artifacts directly into remote blob store and publishes signed checkpoint
+            val artifacts = ArchiveProjectStateAdapter(remoteProd).capture(
+                CaptureRequest(producerDir.toPath(), ProjectStateProfile.OUTPUTS_ONLY, compat(), listOf("app/build/libs"))
+            )
+            val cp = Checkpoint(
+                checkpointId = "cp-ci-1",
+                repositoryId = repoId,
+                namespace = "default",
+                sourceState = sourceState,
+                selectedInvocationIds = listOf("inv-1"),
+                requestedTaskCoverage = listOf(":app:assemble"),
+                stateArtifacts = artifacts,
+                trustPolicy = TrustPolicy(producerIdentity = "agent"),
+                createdAt = Instant.now().toString()
+            )
+            val cpDigest = remoteProd.publishCheckpoint(cp)
+            remoteProd.bindCommit(
+                CommitBinding(
+                    repositoryId = repoId,
+                    namespace = "default",
+                    commitSha = commitSha,
+                    treeSha = sourceState.gitTreeSha!!,
+                    checkpointId = cp.checkpointId,
+                    checkpointDigest = cpDigest,
+                    revision = 1,
+                    publishedAt = Instant.now().toString()
+                )
+            )
+
+            // 1. Fresh CI checkout with matching tree restores cleanly using read-only CI token!
+            val ciDir = temp.resolve("ci-checkout").toFile()
+            runGit(temp.toFile(), "clone", producerDir.absolutePath, ciDir.absolutePath)
+            val ciCoord = CiRestoreCoordinator.forRemote(ciDir, remoteUrl, repoId, "default", ciToken.token, signingSecret)
+            val ok = ciCoord.restoreForCheckedOutCommit(
+                repositoryId = repoId,
+                commitRef = "HEAD",
+                profile = ProjectStateProfile.OUTPUTS_ONLY,
+                compatibility = compat()
+            )
+            assertTrue(ok.restored)
+            assertFalse(ok.fallbackToNormalBuild)
+            assertEquals(1, ok.restoredArtifactsCount)
+            assertEquals("trusted-jar-bytes", Files.readString(ciDir.toPath().resolve("app/build/libs/app.jar")))
+
+            // 2. Synthetic PR merge commit with a different tree falls back cleanly to normal CI!
+            File(ciDir, "Extra.txt").writeText("merge-change\n")
+            runGit(ciDir, "add", "Extra.txt")
+            runGit(ciDir, "config", "user.email", "ci@example.com")
+            runGit(ciDir, "config", "user.name", "CI")
+            runGit(ciDir, "commit", "-m", "synthetic merge")
+            val mergeRes = ciCoord.restoreForCheckedOutCommit(
+                repositoryId = repoId,
+                commitRef = "HEAD",
+                profile = ProjectStateProfile.OUTPUTS_ONLY,
+                compatibility = compat()
+            )
+            assertFalse(mergeRes.restored)
+            assertTrue(mergeRes.fallbackToNormalBuild)
+            assertEquals("NO_CHECKPOINT_BINDING", mergeRes.reason)
+
+            // 3. Stop server -> network loss fails open cleanly to normal CI!
+            server.close()
+            val offlineRes = ciCoord.restoreForCheckedOutCommit(
+                repositoryId = repoId,
+                commitRef = commitSha,
+                profile = ProjectStateProfile.OUTPUTS_ONLY,
+                compatibility = compat()
+            )
+            assertFalse(offlineRes.restored)
+            assertTrue(offlineRes.fallbackToNormalBuild)
+            assertTrue(offlineRes.reason.startsWith("REMOTE_STORE_UNAVAILABLE"))
+        } finally {
+            server.close()
+        }
+    }
+
+    private fun initGitRepo(repo: File, content: String) {
+        repo.mkdirs()
+        runGit(repo, "init")
+        runGit(repo, "config", "user.email", "test@example.com")
+        runGit(repo, "config", "user.name", "Test")
+        File(repo, "App.txt").writeText(content)
+        runGit(repo, "add", "App.txt")
+        runGit(repo, "commit", "-m", "init")
+    }
+
+    private fun runGit(dir: File, vararg args: String): String {
+        val p = ProcessBuilder(listOf("git") + args).directory(dir).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        assertEquals(0, p.waitFor(), "git ${args.joinToString(" ")} failed: $out")
+        return out
+    }
+}

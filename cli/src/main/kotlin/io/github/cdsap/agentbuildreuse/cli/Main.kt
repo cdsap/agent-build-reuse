@@ -49,6 +49,7 @@ fun executeCli(args: List<String>, workingDir: File): Int {
         "project-state" -> handleProjectState(args.drop(1), workingDir)
         "hooks" -> handleHooks(args.drop(1), workingDir, sessionJournal)
         "agent-event" -> handleAgentEvent(args.drop(1), workingDir, sessionJournal)
+        "restore" -> handleCiRestore(args.drop(1), workingDir)
         else -> {
             printUsage()
             1
@@ -388,6 +389,48 @@ private fun handleAgentEvent(
     return 0
 }
 
+private fun handleCiRestore(
+    args: List<String>,
+    workingDir: File
+): Int {
+    val repoId = optionValue(args, "--repo") ?: workingDir.name.ifBlank { "local-repo" }
+    val namespace = optionValue(args, "--namespace") ?: "default"
+    val commitRef = optionValue(args, "--commit") ?: "HEAD"
+    val remoteUrl = optionValue(args, "--remote")
+    val token = optionValue(args, "--token") ?: System.getenv("AGENT_BUILD_REUSE_CI_TOKEN") ?: ""
+    val signingSecret = optionValue(args, "--signing-secret") ?: System.getenv("AGENT_BUILD_REUSE_SIGNING_SECRET")
+    val allowExperimental = "--allow-experimental-history" in args
+    val profile = when (optionValue(args, "--profile")) {
+        "incremental-experimental" -> ProjectStateProfile.INCREMENTAL_EXPERIMENTAL
+        else -> ProjectStateProfile.OUTPUTS_ONLY
+    }
+    val gradleVer = optionValue(args, "--gradle-version") ?: "9.7.1"
+    val compat = currentCompatibility(gradleVer)
+
+    val coordinator = if (!remoteUrl.isNullOrBlank()) {
+        CiRestoreCoordinator.forRemote(workingDir, remoteUrl, repoId, namespace, token, signingSecret)
+    } else {
+        val localStore = LocalFileStore(workingDir.resolve(".agent-build-reuse/store").toPath())
+        CiRestoreCoordinator(workingDir, localStore, localStore, localStore)
+    }
+
+    val result = coordinator.restoreForCheckedOutCommit(
+        repositoryId = repoId,
+        namespace = namespace,
+        commitRef = commitRef,
+        profile = profile,
+        compatibility = compat,
+        allowExperimentalHistory = allowExperimental
+    )
+    println(
+        "CI restore: restored=${result.restored} checkpoint=${result.checkpointId} " +
+            "artifacts=${result.restoredArtifactsCount} reason=${result.reason} " +
+            "fallback=${result.fallbackToNormalBuild}"
+    )
+    // Fail-open in CI: missing/unavailable remote checkpoint falls back cleanly to normal Gradle build
+    return 0
+}
+
 private fun currentCompatibility(gradleVersion: String): CompatibilityRequirements = CompatibilityRequirements(
     gradleVersion = gradleVersion,
     javaMajorVersion = System.getProperty("java.version", "17").substringBefore('.'),
@@ -426,6 +469,7 @@ private fun printUsage() {
           agent-build-reuse project-state [capture|inspect|restore] [options]
           agent-build-reuse hooks [install|uninstall|pre-commit|post-commit|pre-push] [options]
           agent-build-reuse agent-event --adapter [codex|claude-code] --event [STOP|...]
+          agent-build-reuse restore --commit <sha> [--remote <url>] [--profile outputs-only]
           agent-build-reuse version
         """.trimIndent()
     )
