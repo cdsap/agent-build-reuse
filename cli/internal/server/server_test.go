@@ -228,3 +228,81 @@ func TestScopedServerBackedByGCSCheckpointsCasAndGradleCache(t *testing.T) {
 		t.Fatalf("expected blobs, manifest, sig, bindings & gradle-cache stored in GCS, got %d objects", objCount)
 	}
 }
+
+func TestServerFixesSignatureConflictAuditCapAndGradleBasicAuth(t *testing.T) {
+	tmp := t.TempDir()
+	repoID := "cdsap/abr21-fixes"
+	secret := "abr21-secret"
+	tokens := []ScopedToken{
+		{Token: "prod-tok", Subject: "producer", RepositoryID: repoID, Namespace: "default", Roles: []string{RoleProducerWrite, RolePromoterBind, RoleCIRead}},
+		{Token: "ci-tok", Subject: "ci", RepositoryID: repoID, Namespace: "default", Roles: []string{RoleCIRead}},
+	}
+	srv := NewScopedServer(store.NewLocalObjectStore(tmp), tokens, secret)
+	srv.Logger = nil
+	srv.MaxAuditEntries = 3
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	// 1. Gradle HttpBuildCache Basic Auth works (username ignored, password == scoped token)
+	reqBasicPut, _ := http.NewRequest(http.MethodPut, httpSrv.URL+"/cache/basicKey1", bytes.NewReader([]byte("gradle-bytes")))
+	reqBasicPut.SetBasicAuth("abr", "prod-tok")
+	resp, err := http.DefaultClient.Do(reqBasicPut)
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for producer Basic Auth PUT, got err=%v status=%v", err, resp)
+	}
+	_ = resp.Body.Close()
+
+	reqBasicCIPut, _ := http.NewRequest(http.MethodPut, httpSrv.URL+"/cache/basicKey2", bytes.NewReader([]byte("poison")))
+	reqBasicCIPut.SetBasicAuth("abr", "ci-tok")
+	resp, _ = http.DefaultClient.Do(reqBasicCIPut)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for CI Basic Auth PUT, got %d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	reqBasicCIGet, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/cache/basicKey1", nil)
+	reqBasicCIGet.SetBasicAuth("abr", "ci-tok")
+	resp, _ = http.DefaultClient.Do(reqBasicCIGet)
+	got, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(got) != "gradle-bytes" {
+		t.Fatalf("expected 200 gradle-bytes via Basic Auth GET, got %d %q", resp.StatusCode, string(got))
+	}
+
+	// 2. Conflicting checkpoint PUT returns 409 and MUST NOT overwrite original valid signature!
+	prodClient, _ := store.NewHttpRemoteCheckpointStore(httpSrv.URL, repoID, "default", "prod-tok", secret)
+	ciClient, _ := store.NewHttpRemoteCheckpointStore(httpSrv.URL, repoID, "default", "ci-tok", secret)
+	treeA := strings.Repeat("a", 40)
+	treeB := strings.Repeat("b", 40)
+	cpOrig := model.Checkpoint{
+		SchemaVersion:         1,
+		CheckpointID:          "cp-immut-1",
+		RepositoryID:          repoID,
+		Namespace:             "default",
+		SourceState:           model.SourceState{SchemaVersion: 1, GitTreeSHA: model.StrPtr(treeA), ExternalInputsDigest: model.SHA256String(""), ExternalInputKeys: []string{}, UntrackedPolicy: "EXCLUDE"},
+		SelectedInvocationIDs: []string{"inv-1"},
+		RequestedTaskCoverage: []string{":app:assemble"},
+		CacheEntries:          []model.CacheEntry{},
+		StateArtifacts:        []model.StateArtifact{},
+		TrustPolicy:           model.TrustPolicy{ProducerType: "trusted-agent", ProducerIdentity: "producer"},
+		CreatedAt:             "2026-01-01T00:00:00Z",
+	}
+	if _, err := prodClient.PublishCheckpoint(cpOrig); err != nil {
+		t.Fatalf("original publish failed: %v", err)
+	}
+	cpConflict := cpOrig
+	cpConflict.SourceState.GitTreeSHA = model.StrPtr(treeB)
+	if _, err := prodClient.PublishCheckpoint(cpConflict); !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("expected ErrConflict (409), got %v", err)
+	}
+	// Original checkpoint signature must still verify cleanly!
+	verified, err := ciClient.ReadCheckpoint(repoID, "default", "cp-immut-1")
+	if err != nil || verified == nil || *verified.SourceState.GitTreeSHA != treeA {
+		t.Fatalf("original checkpoint signature corrupted after 409 conflict: cp=%+v err=%v", verified, err)
+	}
+
+	// 3. Audit log stays strictly bounded to MaxAuditEntries (3)
+	if n := len(srv.AuditLogSnapshot()); n > 3 {
+		t.Fatalf("expected bounded audit log <= 3 entries, got %d", n)
+	}
+}
