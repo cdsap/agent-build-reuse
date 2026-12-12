@@ -82,7 +82,8 @@ buildCache {
             url = uri("${serverUrl!!.trimEnd('/')}/cache/")
             isPush = System.getenv("ABR_CACHE_PUSH") == "true"
             credentials {
-                // Or send Bearer header via Gradle HTTP build cache / custom header if using basic-auth proxy
+                username = "abr"
+                password = token
             }
         }
     }
