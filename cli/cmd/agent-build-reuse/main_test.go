@@ -199,6 +199,109 @@ func TestCliCheckpointPromotePropagatesAuthToken(t *testing.T) {
 	}
 }
 
+func TestCliBatchedCasTransportDeduplicationAndCiRestore(t *testing.T) {
+	tmp := t.TempDir()
+	repoID := "cdsap/cas-e2e"
+	secret := "cas-e2e-secret"
+
+	srv := server.NewScopedServer(
+		store.NewLocalObjectStore(filepath.Join(tmp, "gcs-backing")),
+		[]server.ScopedToken{
+			{Token: "prod-tok", Subject: "remote-agent", RepositoryID: repoID, Namespace: "default", Roles: []string{server.RoleProducerWrite, server.RolePromoterBind, server.RoleCIRead}},
+			{Token: "ci-tok", Subject: "github-actions", RepositoryID: repoID, Namespace: "default", Roles: []string{server.RoleCIRead}},
+		},
+		secret,
+	)
+	srv.Logger = nil
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	prodRepo := filepath.Join(tmp, "producer")
+	_ = os.MkdirAll(prodRepo, 0o755)
+	runGit(t, prodRepo, "init")
+	runGit(t, prodRepo, "config", "user.email", "agent@example.com")
+	runGit(t, prodRepo, "config", "user.name", "Agent")
+	_ = os.WriteFile(filepath.Join(prodRepo, "Main.kt"), []byte("fun main() = 1\n"), 0o644)
+	runGit(t, prodRepo, "add", "Main.kt")
+	runGit(t, prodRepo, "commit", "-m", "commit 1")
+
+	libsDir := filepath.Join(prodRepo, "app/build/libs")
+	_ = os.MkdirAll(libsDir, 0o755)
+	_ = os.WriteFile(filepath.Join(libsDir, "a.jar"), []byte("jar-a"), 0o644)
+	_ = os.WriteFile(filepath.Join(libsDir, "b.jar"), []byte("jar-b"), 0o644)
+	_ = os.WriteFile(filepath.Join(libsDir, "c.jar"), []byte("jar-c"), 0o644)
+	_ = os.WriteFile(filepath.Join(libsDir, "d$Inner.class"), []byte("inner-v1"), 0o644)
+
+	baseArgs := []string{
+		"project-state", "capture",
+		"--repo", repoID,
+		"--transport", "cas",
+		"--profile", "outputs-only",
+		"--path", "app/build/libs",
+		"--gradle-version", "9.7.1",
+		"--java-major", "21",
+		"--java-vendor", "Temurin",
+		"--os-family", "linux",
+		"--os-arch", "amd64",
+		"--remote", httpSrv.URL,
+		"--token", "prod-tok",
+		"--signing-secret", secret,
+		"--publish-checkpoint",
+		"--bind-commit", "HEAD",
+	}
+
+	// Commit 1: uploads all 4 unique file blobs, 0 deduplicated
+	var out, errBuf bytes.Buffer
+	if code := executeCLI(baseArgs, prodRepo, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("CAS capture 1 failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "transport=cas") || !strings.Contains(out.String(), "uploadedBlobs=4 dedupBlobs=0") {
+		t.Fatalf("expected 4 uploaded / 0 dedup on commit 1, got: %s", out.String())
+	}
+
+	// Commit 2: modify 1 of 4 files -> uploads ONLY 1 blob, deduplicates 3 via POST /cas/missing
+	_ = os.WriteFile(filepath.Join(prodRepo, "Main.kt"), []byte("fun main() = 2\n"), 0o644)
+	runGit(t, prodRepo, "add", "Main.kt")
+	runGit(t, prodRepo, "commit", "-m", "commit 2")
+	_ = os.WriteFile(filepath.Join(libsDir, "d$Inner.class"), []byte("inner-v2"), 0o644)
+
+	out.Reset()
+	errBuf.Reset()
+	if code := executeCLI(baseArgs, prodRepo, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("CAS capture 2 failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "uploadedBlobs=1 dedupBlobs=3") {
+		t.Fatalf("expected 1 uploaded / 3 dedup on commit 2, got: %s", out.String())
+	}
+
+	// Fresh CI clone restores CAS checkpoint transparently via `restore`
+	ciRepo := filepath.Join(tmp, "ci-clone")
+	runGit(t, tmp, "clone", prodRepo, ciRepo)
+	out.Reset()
+	errBuf.Reset()
+	code := executeCLI([]string{
+		"restore",
+		"--repo", repoID,
+		"--commit", "HEAD",
+		"--remote", httpSrv.URL,
+		"--token", "ci-tok",
+		"--signing-secret", secret,
+		"--profile", "outputs-only",
+		"--gradle-version", "9.7.1",
+		"--java-major", "21",
+		"--java-vendor", "Temurin",
+		"--os-family", "linux",
+		"--os-arch", "amd64",
+	}, ciRepo, nil, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "restored=true") || !strings.Contains(out.String(), "artifacts=1") {
+		t.Fatalf("CI CAS restore failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	got, err := os.ReadFile(filepath.Join(ciRepo, "app/build/libs/d$Inner.class"))
+	if err != nil || string(got) != "inner-v2" {
+		t.Fatalf("restored CAS file mismatch: %q (%v)", string(got), err)
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)

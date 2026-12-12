@@ -7,6 +7,10 @@ on:
         description: "Gradle tasks to run across cold baseline, remote agent producer, and CI consumers"
         required: false
         default: ":core:compileKotlin :core:compileTestKotlin :project-state:compileKotlin :test-evidence:compileKotlin :gradle-integration:compileKotlin"
+      transport:
+        description: "Project-state capture transport: archive (ZIP) or cas (batched /cas/missing file blobs)"
+        required: false
+        default: "archive"
 
 permissions:
   contents: read
@@ -107,6 +111,7 @@ jobs:
           "$RUNNER_TEMP/agent-build-reuse" project-state capture \
             --repo "${{ github.repository }}" \
             --namespace default \
+            --transport "${{ inputs.transport || 'archive' }}" \
             --profile incremental-experimental \
             --quiesce \
             --gradle-version "$GRADLE_VERSION" \

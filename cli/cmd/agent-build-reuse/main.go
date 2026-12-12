@@ -308,7 +308,6 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		blobStore = localStore
 		manifestStore = localStore
 	}
-	adapter := projectstate.NewArchiveProjectStateAdapter(blobStore)
 	compat := cli.CurrentCompatibility(rest)
 
 	switch sub {
@@ -316,6 +315,11 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		profile := projectstate.ProfileOutputsOnly
 		if cli.FlagValue(rest, "--profile") == projectstate.ProfileIncrementalExperimental {
 			profile = projectstate.ProfileIncrementalExperimental
+		}
+		transport := strings.ToLower(cli.FlagValueOr(rest, "--transport", "archive"))
+		if transport != "archive" && transport != "cas" {
+			fmt.Fprintf(stderr, "Unsupported --transport %q (expected archive or cas)\n", transport)
+			return 1
 		}
 		paths := cli.FlagValues(rest, "--path")
 		if len(paths) == 0 {
@@ -326,20 +330,35 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			stopped := projectstate.QuiesceGradleDaemons(workingDir)
 			fmt.Fprintf(stdout, "Quiesced Gradle daemons before capture: stopped=%v\n", stopped)
 		}
-		rep, err := adapter.Capture(projectstate.CaptureRequest{
+		capReq := projectstate.CaptureRequest{
 			WorkspaceDir:                          workingDir,
 			Profile:                               profile,
 			Compatibility:                         compat,
 			AllowedLogicalPaths:                   paths,
 			RequireQuiescedHistory:                !cli.HasFlag(rest, "--skip-quiescence-check"),
 			IncludeKotlinIncrementalInOutputsOnly: cli.HasFlag(rest, "--include-kotlin-ic"),
-		})
-		if err != nil {
-			fmt.Fprintln(stderr, "Capture failed:", err)
-			return 1
 		}
-		fmt.Fprintf(stdout, "Captured %d artifact(s) profile=%s files=%d uncompressed=%dB compressed=%dB durationMs=%d\n",
-			len(rep.Artifacts), profile, rep.TotalFiles, rep.TotalUncompressedBytes, rep.TotalCompressedBytes, rep.DurationMs)
+		var rep projectstate.CaptureReport
+		if transport == "cas" {
+			casRep, err := projectstate.NewContentAddressedAdapter(blobStore).Capture(capReq)
+			if err != nil {
+				fmt.Fprintln(stderr, "Capture failed:", err)
+				return 1
+			}
+			rep = casRep.CaptureReport
+			fmt.Fprintf(stdout, "Captured %d artifact(s) transport=cas profile=%s files=%d uncompressed=%dB uploadedBlobs=%d dedupBlobs=%d uploadedBytes=%dB dedupBytes=%dB durationMs=%d\n",
+				len(rep.Artifacts), profile, rep.TotalFiles, rep.TotalUncompressedBytes,
+				casRep.UploadedBlobs, casRep.DeduplicatedBlobs, casRep.UploadedBytes, casRep.DeduplicatedBytes, rep.DurationMs)
+		} else {
+			var err error
+			rep, err = projectstate.NewArchiveProjectStateAdapter(blobStore).Capture(capReq)
+			if err != nil {
+				fmt.Fprintln(stderr, "Capture failed:", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Captured %d artifact(s) profile=%s files=%d uncompressed=%dB compressed=%dB durationMs=%d\n",
+				len(rep.Artifacts), profile, rep.TotalFiles, rep.TotalUncompressedBytes, rep.TotalCompressedBytes, rep.DurationMs)
+		}
 		if len(rep.SkippedPaths) > 0 {
 			fmt.Fprintf(stdout, "Skipped paths: %v\n", rep.SkippedPaths)
 		}
@@ -392,7 +411,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			fmt.Fprintf(stderr, "Checkpoint not found: %s\n", cpID)
 			return 1
 		}
-		rep := adapter.Restore(projectstate.RestoreRequest{
+		rep := projectstate.RestoreMixed(blobStore, projectstate.RestoreRequest{
 			WorkspaceDir:             workingDir,
 			Artifacts:                cp.StateArtifacts,
 			CurrentCompatibility:     compat,
