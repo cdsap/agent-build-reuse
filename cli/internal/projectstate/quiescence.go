@@ -35,7 +35,7 @@ func ValidateHistoryRoot(historyRoot string) QuiescenceResult {
 		name := d.Name()
 		if strings.HasSuffix(name, ".lock") {
 			lockFiles = append(lockFiles, p)
-		} else if strings.HasSuffix(name, ".bin") {
+		} else if strings.HasSuffix(name, ".bin") && name != "last-build.bin" {
 			hasBin = true
 		}
 		return nil
