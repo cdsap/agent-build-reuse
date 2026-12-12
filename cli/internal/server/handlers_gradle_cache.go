@@ -57,9 +57,12 @@ func (s *ScopedServer) handleGradleCache(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if data == nil {
+			s.Metrics.CacheMisses.Add(1)
 			s.respondText(w, r, tok.Subject, http.StatusNotFound, "Not found")
 			return
 		}
+		s.Metrics.CacheHits.Add(1)
+		s.Metrics.CacheBytesDownloaded.Add(int64(len(data)))
 		s.respondBytes(w, r, tok.Subject, http.StatusOK, data, "application/octet-stream")
 
 	case http.MethodHead:
@@ -89,6 +92,8 @@ func (s *ScopedServer) handleGradleCache(w http.ResponseWriter, r *http.Request)
 			s.respondText(w, r, tok.Subject, http.StatusInternalServerError, err.Error())
 			return
 		}
+		s.Metrics.CacheUploads.Add(1)
+		s.Metrics.CacheBytesUploaded.Add(int64(len(data)))
 		s.respondText(w, r, tok.Subject, http.StatusCreated, nativeKey)
 
 	default:

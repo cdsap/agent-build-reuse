@@ -43,6 +43,7 @@ func (s *ScopedServer) authenticate(r *http.Request, allowBasic bool) *ScopedTok
 		}
 	}
 	if provided == "" {
+		s.Metrics.AuthFailures.Add(1)
 		return nil
 	}
 	for i := range s.Tokens {
@@ -51,5 +52,12 @@ func (s *ScopedServer) authenticate(r *http.Request, allowBasic bool) *ScopedTok
 			return &tok
 		}
 	}
+	if s.OIDCVerifier != nil && strings.Count(provided, ".") == 2 {
+		if tok, err := s.OIDCVerifier.Verify(provided); err == nil && tok != nil {
+			s.Metrics.OIDCAuthSuccesses.Add(1)
+			return tok
+		}
+	}
+	s.Metrics.AuthFailures.Add(1)
 	return nil
 }

@@ -95,6 +95,7 @@ func (s *ScopedServer) handleCheckpoint(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 		}
+		s.Metrics.CheckpointPublishes.Add(1)
 		s.respondText(w, r, tok.Subject, http.StatusCreated, model.SHA256Bytes(canonical))
 
 	case http.MethodGet:
@@ -110,6 +111,7 @@ func (s *ScopedServer) handleCheckpoint(w http.ResponseWriter, r *http.Request, 
 		if sigBytes, err := s.Objects.GetObject(sigKey); err == nil && len(sigBytes) > 0 {
 			w.Header().Set(model.SignatureHeader, strings.TrimSpace(string(sigBytes)))
 		}
+		s.Metrics.CheckpointReads.Add(1)
 		s.respondBytes(w, r, tok.Subject, http.StatusOK, data, "application/json")
 
 	default:
@@ -194,6 +196,7 @@ func (s *ScopedServer) handleBinding(w http.ResponseWriter, r *http.Request, tok
 			s.mapError(w, r, tok.Subject, err)
 			return
 		}
+		s.Metrics.BindingWrites.Add(1)
 		s.respondText(w, r, tok.Subject, http.StatusCreated, binding.CheckpointID)
 
 	case http.MethodGet:
@@ -216,6 +219,7 @@ func (s *ScopedServer) handleBinding(w http.ResponseWriter, r *http.Request, tok
 			s.respondText(w, r, tok.Subject, http.StatusNotFound, "Not found")
 			return
 		}
+		s.Metrics.BindingReads.Add(1)
 		s.respondBytes(w, r, tok.Subject, http.StatusOK, data, "application/json")
 
 	default:

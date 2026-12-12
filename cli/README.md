@@ -59,6 +59,9 @@ go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
 | `ABR_CI_READ_TOKEN` | — | — | Single-repo mode: read-only bearer token granted `CI_READ` only |
 | `ABR_SIGNING_SECRET` | `--signing-secret` | _(empty)_ | Optional HMAC-SHA256 signing/verification secret |
 | `ABR_TOKENS_JSON` | — | — | Multi-repo mode: JSON array of `ScopedToken` objects (`token`, `subject`, `repositoryId`, `namespace`, `roles`) |
+| `ABR_OIDC_ENABLED` | `--oidc` | `false` | Enable keyless GitHub Actions RS256 OIDC JWT verification (grants scoped `CI_READ` only) |
+| `ABR_OIDC_AUDIENCE` | `--oidc-audience` | _(empty)_ | Expected JWT `aud` claim when OIDC is enabled |
+| `ABR_OIDC_ALLOWED_REPOS` | — | `ABR_REPOSITORY_ID` | Comma-separated allowlist of `owner/repo` repositories permitted to authenticate via GitHub OIDC |
 | `GCP_ACCESS_TOKEN` | — | _(empty)_ | Optional OAuth2 token override for local GCS testing (e.g. `gcloud auth print-access-token`); omitted on Cloud Run where metadata ADC is used automatically |
 
 ### HTTP Routes & RBAC
@@ -66,6 +69,7 @@ go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
 | Endpoint | Methods | Allowed Roles | Behavior |
 |---|---|---|---|
 | `/v1/health`, `/health`, `/healthz` | `GET` | Unauthenticated | Health/readiness probe (`{"status":"ok"}`); use `/v1/health` externally on Cloud Run |
+| `/v1/metrics` | `GET` | Any valid scoped token / OIDC JWT | Atomic JSON operational counters (blob/CAS/cache hits, misses, bytes, auth & OIDC counts) |
 | `/v1/repos/{repoKey}/{ns}/blobs/sha256/{hex}` | `PUT` / `GET` / `HEAD` | `PUT`: `PRODUCER_WRITE` or `PROMOTER_BIND`; `GET`/`HEAD`: any valid scoped token | Content-addressed SHA-256 verified blobs (`422` on corruption) |
 | `/v1/repos/{repoKey}/{ns}/cas/missing` | `POST` | Any valid scoped token | Single-round-trip batched existence check returning missing digests |
 | `/v1/repos/{repoKey}/{ns}/cas/blobs/sha256/{hex}` | `PUT` / `GET` / `HEAD` | Same as `/blobs/...` | Per-file CAS blob upload/download |
