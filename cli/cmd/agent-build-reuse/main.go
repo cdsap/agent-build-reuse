@@ -5,14 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/checkpoint"
+	"github.com/cdsap/agent-build-reuse/cli/internal/cli"
 	"github.com/cdsap/agent-build-reuse/cli/internal/gitid"
 	"github.com/cdsap/agent-build-reuse/cli/internal/hooks"
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
@@ -69,7 +68,7 @@ func handleSession(args []string, workingDir string, sessionStore *store.FileSes
 	if len(args) > 0 {
 		sub = args[0]
 	}
-	repoID := repoIDFromDir(workingDir)
+	repoID := cli.RepoIDFromDir(workingDir)
 	switch sub {
 	case "start":
 		id := gitid.NewWorkingTreeIdentity(workingDir)
@@ -169,7 +168,7 @@ func handleRun(args []string, workingDir string, sessionStore *store.FileSession
 		fmt.Fprintln(stderr, "Usage: agent-build-reuse run [--session <id>] -- <command...>")
 		return 1
 	}
-	sessionID := resolveSessionID(optionValue(optTokens, "--session"), repoIDFromDir(workingDir), sessionStore)
+	sessionID := resolveSessionID(cli.FlagValue(optTokens, "--session"), cli.RepoIDFromDir(workingDir), "", sessionStore)
 	r := runner.NewInvocationRunner(workingDir, journalStore)
 	res, err := r.Run(sessionID, cmdTokens, nil, true, true)
 	if err != nil {
@@ -183,14 +182,13 @@ func handleCheckpoint(args []string, workingDir, stateDir string, sessionStore *
 	if len(args) == 0 {
 		return 1
 	}
-	sub := args[0]
-	rest := args[1:]
-	repoID := repoIDFromDir(workingDir)
+	sub, rest := args[0], args[1:]
+	repoID := cli.FlagValueOr(rest, "--repo", cli.RepoIDFromDir(workingDir))
 	coord := checkpoint.NewCheckpointCoordinator(workingDir, stateDir)
-	sessionID := resolveSessionID(optionValue(rest, "--session"), repoID, sessionStore)
-	namespace := optionValueOr(rest, "--namespace", "default")
-	requiredTasks := optionValues(rest, "--validate")
-	staged := hasFlag(rest, "--staged")
+	sessionID := resolveSessionID(cli.FlagValue(rest, "--session"), repoID, cli.RepoIDFromDir(workingDir), sessionStore)
+	namespace := cli.FlagValueOr(rest, "--namespace", "default")
+	requiredTasks := cli.FlagValues(rest, "--validate")
+	staged := cli.HasFlag(rest, "--staged")
 
 	switch sub {
 	case "inspect", "create":
@@ -219,27 +217,31 @@ func handleCheckpoint(args []string, workingDir, stateDir string, sessionStore *
 		return 0
 
 	case "promote":
-		targetURL := optionValue(rest, "--target-cache")
+		targetURL := cli.FlagValue(rest, "--target-cache")
 		if targetURL == "" {
 			fmt.Fprintln(stderr, "--target-cache <url> is required for checkpoint promote")
 			return 1
 		}
 		mode := checkpoint.ModeFinalValidation
-		switch optionValue(rest, "--mode") {
+		switch cli.FlagValue(rest, "--mode") {
 		case "session-all":
 			mode = checkpoint.ModeSessionAllExperimental
 		case "key-attributed":
 			mode = checkpoint.ModeKeyAttributedOptIn
 		}
+		token := cli.ResolveToken(rest, "--token", "AGENT_BUILD_REUSE_PRODUCER_TOKEN")
 		rep, err := coord.Promote(checkpoint.PromoteOptions{
 			SessionID:            sessionID,
 			RepositoryID:         repoID,
 			Namespace:            namespace,
 			RequiredTasks:        requiredTasks,
 			TargetScopedCacheURL: targetURL,
+			UpstreamReadCacheURL: cli.FlagValue(rest, "--upstream-url"),
+			AuthHeader:           cli.BearerHeader(token),
+			ProducerIdentity:     cli.FlagValue(rest, "--producer-identity"),
 			Mode:                 mode,
-			GradleVersion:        optionValueOr(rest, "--gradle-version", "9.7.1"),
-			DryRun:               hasFlag(rest, "--dry-run"),
+			GradleVersion:        cli.FlagValueOr(rest, "--gradle-version", "9.7.1"),
+			DryRun:               cli.HasFlag(rest, "--dry-run"),
 			UseStagedTree:        staged,
 		})
 		if err != nil {
@@ -259,12 +261,12 @@ func handleCheckpoint(args []string, workingDir, stateDir string, sessionStore *
 		return 1
 
 	case "publish":
-		cpID := optionValue(rest, "--checkpoint")
+		cpID := cli.FlagValue(rest, "--checkpoint")
 		if cpID == "" {
 			fmt.Fprintln(stderr, "--checkpoint <id> is required")
 			return 1
 		}
-		commitRef := optionValueOr(rest, "--commit", "HEAD")
+		commitRef := cli.FlagValueOr(rest, "--commit", "HEAD")
 		binding, err := coord.BindCommit(repoID, namespace, cpID, commitRef)
 		if err != nil {
 			fmt.Fprintln(stderr, "Publish error:", err)
@@ -283,20 +285,13 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 	if len(args) == 0 {
 		return 1
 	}
-	sub := args[0]
-	rest := args[1:]
-	repoID := optionValueOr(rest, "--repo", repoIDFromDir(workingDir))
-	namespace := optionValueOr(rest, "--namespace", "default")
-	remoteURL := optionValue(rest, "--remote")
-	token := optionValue(rest, "--token")
-	if token == "" {
-		token = os.Getenv("AGENT_BUILD_REUSE_PRODUCER_TOKEN")
-	}
-	signingSecret := optionValue(rest, "--signing-secret")
-	if signingSecret == "" {
-		signingSecret = os.Getenv("AGENT_BUILD_REUSE_SIGNING_SECRET")
-	}
-	storeDir := optionValueOr(rest, "--store-dir", filepath.Join(stateDir, "store"))
+	sub, rest := args[0], args[1:]
+	repoID := cli.FlagValueOr(rest, "--repo", cli.RepoIDFromDir(workingDir))
+	namespace := cli.FlagValueOr(rest, "--namespace", "default")
+	remoteURL := cli.FlagValue(rest, "--remote")
+	token := cli.ResolveToken(rest, "--token", "AGENT_BUILD_REUSE_PRODUCER_TOKEN")
+	signingSecret := cli.ResolveToken(rest, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	storeDir := cli.FlagValueOr(rest, "--store-dir", filepath.Join(stateDir, "store"))
 
 	var blobStore store.BlobStore
 	var manifestStore store.ManifestStore
@@ -314,32 +309,20 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		manifestStore = localStore
 	}
 	adapter := projectstate.NewArchiveProjectStateAdapter(blobStore)
-	compat := currentCompatibility(optionValueOr(rest, "--gradle-version", "9.7.1"))
-	if v := optionValue(rest, "--java-major"); v != "" {
-		compat.JavaMajorVersion = v
-	}
-	if v := optionValue(rest, "--java-vendor"); v != "" {
-		compat.JavaVendor = v
-	}
-	if v := optionValue(rest, "--os-family"); v != "" {
-		compat.OSFamily = v
-	}
-	if v := optionValue(rest, "--os-arch"); v != "" {
-		compat.OSArch = v
-	}
+	compat := cli.CurrentCompatibility(rest)
 
 	switch sub {
 	case "capture":
 		profile := projectstate.ProfileOutputsOnly
-		if optionValue(rest, "--profile") == projectstate.ProfileIncrementalExperimental {
+		if cli.FlagValue(rest, "--profile") == projectstate.ProfileIncrementalExperimental {
 			profile = projectstate.ProfileIncrementalExperimental
 		}
-		paths := optionValues(rest, "--path")
+		paths := cli.FlagValues(rest, "--path")
 		if len(paths) == 0 {
 			fmt.Fprintln(stderr, "At least one --path <relative-path> is required")
 			return 1
 		}
-		if hasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {
+		if cli.HasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {
 			stopped := projectstate.QuiesceGradleDaemons(workingDir)
 			fmt.Fprintf(stdout, "Quiesced Gradle daemons before capture: stopped=%v\n", stopped)
 		}
@@ -348,8 +331,8 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			Profile:                               profile,
 			Compatibility:                         compat,
 			AllowedLogicalPaths:                   paths,
-			RequireQuiescedHistory:                !hasFlag(rest, "--skip-quiescence-check"),
-			IncludeKotlinIncrementalInOutputsOnly: hasFlag(rest, "--include-kotlin-ic"),
+			RequireQuiescedHistory:                !cli.HasFlag(rest, "--skip-quiescence-check"),
+			IncludeKotlinIncrementalInOutputsOnly: cli.HasFlag(rest, "--include-kotlin-ic"),
 		})
 		if err != nil {
 			fmt.Fprintln(stderr, "Capture failed:", err)
@@ -360,75 +343,31 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		if len(rep.SkippedPaths) > 0 {
 			fmt.Fprintf(stdout, "Skipped paths: %v\n", rep.SkippedPaths)
 		}
-		if hasFlag(rest, "--publish-checkpoint") {
-			id := gitid.NewWorkingTreeIdentity(workingDir)
-			srcState, err := id.ComputeSourceState(nil)
-			if err != nil || srcState.GitTreeSHA == nil {
-				fmt.Fprintln(stderr, "Failed computing source state for checkpoint publish:", err)
-				return 1
-			}
-			cpID := optionValueOr(rest, "--checkpoint", "cp-"+(*srcState.GitTreeSHA)[:16])
-			cp := model.Checkpoint{
-				SchemaVersion:         model.SchemaVersionV1,
-				CheckpointID:          cpID,
+		if cli.HasFlag(rest, "--publish-checkpoint") {
+			pubRes, err := projectstate.PublishCapturedCheckpoint(manifestStore, projectstate.PublishOptions{
+				WorkspaceDir:          workingDir,
 				RepositoryID:          repoID,
 				Namespace:             namespace,
-				SourceState:           srcState,
-				SelectedInvocationIDs: []string{"cli-capture"},
-				RequestedTaskCoverage: optionValues(rest, "--validate"),
-				CacheEntries:          []model.CacheEntry{},
-				StateArtifacts:        rep.Artifacts,
-				TrustPolicy: model.TrustPolicy{
-					ProducerType:            "trusted-agent",
-					ProducerIdentity:        optionValueOr(rest, "--producer-identity", "remote-dev-agent"),
-					AllowIncrementalHistory: profile == projectstate.ProfileIncrementalExperimental,
-				},
-				CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-			}
-			cpDigest, err := manifestStore.PublishCheckpoint(cp)
+				Profile:               profile,
+				CheckpointID:          cli.FlagValue(rest, "--checkpoint"),
+				ProducerIdentity:      cli.FlagValue(rest, "--producer-identity"),
+				RequestedTaskCoverage: cli.FlagValues(rest, "--validate"),
+				Artifacts:             rep.Artifacts,
+				BindCommitRef:         cli.FlagValue(rest, "--bind-commit"),
+			})
 			if err != nil {
-				fmt.Fprintln(stderr, "Failed publishing checkpoint:", err)
+				fmt.Fprintln(stderr, "Publish failed:", err)
 				return 1
 			}
-			fmt.Fprintf(stdout, "Published checkpoint %s (digest=%s)\n", cpID, cpDigest)
-
-			if bindRef := optionValue(rest, "--bind-commit"); bindRef != "" {
-				commitSHA, err := id.RevParse(bindRef)
-				if err != nil {
-					fmt.Fprintln(stderr, "Failed resolving --bind-commit:", err)
-					return 1
-				}
-				commitTree, err := id.ComputeCommitTreeSHA(bindRef)
-				if err != nil {
-					fmt.Fprintln(stderr, "Failed resolving commit tree:", err)
-					return 1
-				}
-				if commitTree != *srcState.GitTreeSHA {
-					fmt.Fprintf(stderr, "Refusing to bind commit %s: commit tree %s != working tree %s (commit changes first)\n", commitSHA, commitTree, *srcState.GitTreeSHA)
-					return 1
-				}
-				binding, err := manifestStore.BindCommit(model.CommitBinding{
-					SchemaVersion:    model.SchemaVersionV1,
-					RepositoryID:     repoID,
-					Namespace:        namespace,
-					CommitSHA:        commitSHA,
-					TreeSHA:          commitTree,
-					CheckpointID:     cpID,
-					CheckpointDigest: cpDigest,
-					Revision:         1,
-					PublishedAt:      time.Now().UTC().Format(time.RFC3339Nano),
-				}, nil)
-				if err != nil {
-					fmt.Fprintln(stderr, "Failed binding commit:", err)
-					return 1
-				}
-				fmt.Fprintf(stdout, "Bound commit %s (tree=%s) -> checkpoint %s\n", binding.CommitSHA, binding.TreeSHA, binding.CheckpointID)
+			fmt.Fprintf(stdout, "Published checkpoint %s (digest=%s)\n", pubRes.CheckpointID, pubRes.CheckpointDigest)
+			if pubRes.Binding != nil {
+				fmt.Fprintf(stdout, "Bound commit %s (tree=%s) -> checkpoint %s\n", pubRes.Binding.CommitSHA, pubRes.Binding.TreeSHA, pubRes.Binding.CheckpointID)
 			}
 		}
 		return 0
 
 	case "inspect":
-		cpID := optionValue(rest, "--checkpoint")
+		cpID := cli.FlagValue(rest, "--checkpoint")
 		if cpID == "" {
 			return 1
 		}
@@ -444,7 +383,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		return 0
 
 	case "restore":
-		cpID := optionValue(rest, "--checkpoint")
+		cpID := cli.FlagValue(rest, "--checkpoint")
 		if cpID == "" {
 			return 1
 		}
@@ -457,7 +396,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			WorkspaceDir:             workingDir,
 			Artifacts:                cp.StateArtifacts,
 			CurrentCompatibility:     compat,
-			AllowExperimentalHistory: hasFlag(rest, "--allow-experimental-history"),
+			AllowExperimentalHistory: cli.HasFlag(rest, "--allow-experimental-history"),
 		})
 		fmt.Fprintf(stdout, "Restored %d/%d artifact(s) files=%d bytes=%dB durationMs=%d\n",
 			len(rep.RestoredArtifacts), len(cp.StateArtifacts), rep.RestoredFiles, rep.RestoredBytes, rep.DurationMs)
@@ -476,17 +415,16 @@ func handleHooks(args []string, workingDir, stateDir string, sessionStore *store
 	if len(args) == 0 {
 		return 1
 	}
-	sub := args[0]
-	rest := args[1:]
-	repoID := repoIDFromDir(workingDir)
-	namespace := optionValueOr(rest, "--namespace", "default")
+	sub, rest := args[0], args[1:]
+	repoID := cli.RepoIDFromDir(workingDir)
+	namespace := cli.FlagValueOr(rest, "--namespace", "default")
 	policy := hooks.PolicyBestEffort
-	if hasFlag(rest, "--strict") {
+	if cli.HasFlag(rest, "--strict") {
 		policy = hooks.PolicyStrict
 	}
 	mgr := hooks.NewGitHooksManager(workingDir, "agent-build-reuse")
 	handlers := hooks.NewGitHookHandlers(workingDir, stateDir)
-	sessionID := resolveSessionID(optionValue(rest, "--session"), repoID, sessionStore)
+	sessionID := resolveSessionID(cli.FlagValue(rest, "--session"), repoID, cli.RepoIDFromDir(workingDir), sessionStore)
 
 	switch sub {
 	case "install":
@@ -509,7 +447,7 @@ func handleHooks(args []string, workingDir, stateDir string, sessionStore *store
 		return 0
 
 	case "pre-commit":
-		res := handlers.HandlePreCommit(sessionID, repoID, namespace, optionValues(rest, "--validate"), policy)
+		res := handlers.HandlePreCommit(sessionID, repoID, namespace, cli.FlagValues(rest, "--validate"), policy)
 		fmt.Fprintf(stdout, "pre-commit: %s\n", res.Status)
 		return res.ExitCode
 
@@ -539,12 +477,12 @@ func handleHooks(args []string, workingDir, stateDir string, sessionStore *store
 
 func handleAgentEvent(args []string, workingDir, stateDir string, sessionStore *store.FileSessionStore, stdout, stderr io.Writer) int {
 	rt := "codex"
-	switch strings.ToLower(optionValue(args, "--adapter")) {
+	switch strings.ToLower(cli.FlagValue(args, "--adapter")) {
 	case "claude-code", "claude":
 		rt = "claude_code"
 	}
 	evType := "STOP"
-	switch strings.ToUpper(optionValue(args, "--event")) {
+	switch strings.ToUpper(cli.FlagValue(args, "--event")) {
 	case "SESSION_START":
 		evType = "SESSION_START"
 	case "POST_TOOL_USE":
@@ -552,7 +490,7 @@ func handleAgentEvent(args []string, workingDir, stateDir string, sessionStore *
 	case "SESSION_END":
 		evType = "SESSION_END"
 	}
-	sessionID := resolveSessionID(optionValue(args, "--session"), repoIDFromDir(workingDir), sessionStore)
+	sessionID := resolveSessionID(cli.FlagValue(args, "--session"), cli.RepoIDFromDir(workingDir), "", sessionStore)
 	rec, err := hooks.NewAgentLifecycleAdapter(workingDir, stateDir).HandleEvent(rt, evType, sessionID)
 	if err != nil {
 		fmt.Fprintln(stderr, "Failed recording agent event:", err)
@@ -567,42 +505,24 @@ func handleAgentEvent(args []string, workingDir, stateDir string, sessionStore *
 }
 
 func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Writer) int {
-	repoID := optionValueOr(args, "--repo", repoIDFromDir(workingDir))
-	namespace := optionValueOr(args, "--namespace", "default")
-	commitRef := optionValueOr(args, "--commit", "HEAD")
-	remoteURL := optionValue(args, "--remote")
-	token := optionValue(args, "--token")
-	if token == "" {
-		token = os.Getenv("AGENT_BUILD_REUSE_CI_TOKEN")
-	}
-	signingSecret := optionValue(args, "--signing-secret")
-	if signingSecret == "" {
-		signingSecret = os.Getenv("AGENT_BUILD_REUSE_SIGNING_SECRET")
-	}
-	allowExperimental := hasFlag(args, "--allow-experimental-history")
+	repoID := cli.FlagValueOr(args, "--repo", cli.RepoIDFromDir(workingDir))
+	namespace := cli.FlagValueOr(args, "--namespace", "default")
+	commitRef := cli.FlagValueOr(args, "--commit", "HEAD")
+	remoteURL := cli.FlagValue(args, "--remote")
+	token := cli.ResolveToken(args, "--token", "AGENT_BUILD_REUSE_CI_TOKEN")
+	signingSecret := cli.ResolveToken(args, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	allowExperimental := cli.HasFlag(args, "--allow-experimental-history")
 	profile := projectstate.ProfileOutputsOnly
-	if optionValue(args, "--profile") == projectstate.ProfileIncrementalExperimental {
+	if cli.FlagValue(args, "--profile") == projectstate.ProfileIncrementalExperimental {
 		profile = projectstate.ProfileIncrementalExperimental
 	}
-	compat := currentCompatibility(optionValueOr(args, "--gradle-version", "9.7.1"))
-	if javaMajor := optionValue(args, "--java-major"); javaMajor != "" {
-		compat.JavaMajorVersion = javaMajor
-	}
-	if javaVendor := optionValue(args, "--java-vendor"); javaVendor != "" {
-		compat.JavaVendor = javaVendor
-	}
-	if osFamily := optionValue(args, "--os-family"); osFamily != "" {
-		compat.OSFamily = osFamily
-	}
-	if osArch := optionValue(args, "--os-arch"); osArch != "" {
-		compat.OSArch = osArch
-	}
+	compat := cli.CurrentCompatibility(args)
 
 	var costPolicy *restore.CostPolicy
-	if expStr := optionValue(args, "--expected-savings-ms"); expStr != "" {
+	if expStr := cli.FlagValue(args, "--expected-savings-ms"); expStr != "" {
 		if expVal, err := strconv.ParseInt(expStr, 10, 64); err == nil {
 			minGain := int64(500)
-			if minStr := optionValue(args, "--min-net-gain-ms"); minStr != "" {
+			if minStr := cli.FlagValue(args, "--min-net-gain-ms"); minStr != "" {
 				if v, err := strconv.ParseInt(minStr, 10, 64); err == nil {
 					minGain = v
 				}
@@ -639,92 +559,19 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 	return 0
 }
 
-func currentCompatibility(gradleVersion string) model.CompatibilityRequirements {
-	osFamily := runtime.GOOS
-	if osFamily == "darwin" {
-		osFamily = "mac"
-	}
-	osArch := runtime.GOARCH
-	if osArch == "arm64" {
-		osArch = "aarch64"
-	}
-	return model.CompatibilityRequirements{
-		GradleVersion:    gradleVersion,
-		JavaMajorVersion: detectJavaMajor(),
-		JavaVendor:       "unknown",
-		OSFamily:         osFamily,
-		OSArch:           osArch,
-		PluginVersions:   map[string]string{},
-	}
-}
-
-func detectJavaMajor() string {
-	out, err := exec.Command("java", "-version").CombinedOutput()
-	if err != nil {
-		return "21"
-	}
-	text := string(out)
-	if idx := strings.Index(text, `version "`); idx >= 0 {
-		rest := text[idx+len(`version "`):]
-		if dot := strings.IndexAny(rest, `."`); dot > 0 {
-			return rest[:dot]
-		}
-	}
-	return "21"
-}
-
-func repoIDFromDir(dir string) string {
-	name := filepath.Base(dir)
-	if name == "" || name == "." || name == "/" {
-		return "local-repo"
-	}
-	return name
-}
-
-func resolveSessionID(explicit, repoID string, ss *store.FileSessionStore) string {
+func resolveSessionID(explicit, repoID, fallbackRepoID string, ss *store.FileSessionStore) string {
 	if explicit != "" {
 		return explicit
 	}
 	if latest, err := ss.LatestSession(repoID); err == nil && latest != nil && latest.FinishedAt == nil {
 		return latest.SessionID
 	}
+	if fallbackRepoID != "" && fallbackRepoID != repoID {
+		if latest, err := ss.LatestSession(fallbackRepoID); err == nil && latest != nil && latest.FinishedAt == nil {
+			return latest.SessionID
+		}
+	}
 	return "default"
-}
-
-func optionValue(args []string, flag string) string {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == flag {
-			return args[i+1]
-		}
-	}
-	return ""
-}
-
-func optionValueOr(args []string, flag, fallback string) string {
-	if v := optionValue(args, flag); v != "" {
-		return v
-	}
-	return fallback
-}
-
-func optionValues(args []string, flag string) []string {
-	var vals []string
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == flag {
-			vals = append(vals, args[i+1])
-			i++
-		}
-	}
-	return vals
-}
-
-func hasFlag(args []string, flag string) bool {
-	for _, a := range args {
-		if a == flag {
-			return true
-		}
-	}
-	return false
 }
 
 func printUsage(w io.Writer) {

@@ -128,6 +128,77 @@ func TestCliRemoteCapturePublishBindAndCiRestoreEndToEnd(t *testing.T) {
 	}
 }
 
+func TestCliCheckpointPromotePropagatesAuthToken(t *testing.T) {
+	tmp := t.TempDir()
+	repoID := "cdsap/promote-auth"
+
+	srv := server.NewScopedServer(
+		store.NewLocalObjectStore(filepath.Join(tmp, "gcs-backing")),
+		[]server.ScopedToken{
+			{Token: "prod-promote-tok", Subject: "remote-agent", RepositoryID: repoID, Namespace: "default", Roles: []string{server.RoleProducerWrite, server.RoleCIRead}},
+		},
+		"promote-secret",
+	)
+	srv.Logger = nil
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	repo := filepath.Join(tmp, "repo")
+	_ = os.MkdirAll(repo, 0o755)
+	runGit(t, repo, "init")
+	runGit(t, repo, "config", "user.email", "agent@example.com")
+	runGit(t, repo, "config", "user.name", "Agent")
+	_ = os.WriteFile(filepath.Join(repo, "Hello.kt"), []byte("fun hello() = 1\n"), 0o644)
+	runGit(t, repo, "add", "Hello.kt")
+	runGit(t, repo, "commit", "-m", "init")
+
+	var out, errBuf bytes.Buffer
+	if code := executeCLI([]string{"session", "start"}, repo, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("session start failed: %d %s %s", code, out.String(), errBuf.String())
+	}
+	// Run a real trivial invocation via `run` so the journal records a clean SUCCEEDED invocation matching HEAD tree
+	out.Reset()
+	errBuf.Reset()
+	if code := executeCLI([]string{"run", "--", "true"}, repo, nil, &out, &errBuf); code != 0 {
+		t.Fatalf("run failed: %d %s %s", code, out.String(), errBuf.String())
+	}
+
+	// Stage one native cache entry locally
+	stagingStore := store.NewStagingCacheStore(filepath.Join(repo, ".agent-build-reuse", "staging-cache"))
+	if _, err := stagingStore.StageBytes("abcdef0123456789abcdef0123456789", []byte("native-gradle-cache-blob"), "LOCAL_AGENT", "inv-1"); err != nil {
+		t.Fatalf("StageBytes failed: %v", err)
+	}
+
+	cacheURL := httpSrv.URL + "/cache/"
+
+	// 1. Without --token or env var -> 401 -> promote fails cleanly
+	out.Reset()
+	errBuf.Reset()
+	code := executeCLI([]string{
+		"checkpoint", "promote",
+		"--repo", repoID,
+		"--mode", "session-all",
+		"--target-cache", cacheURL,
+	}, repo, nil, &out, &errBuf)
+	if code == 0 {
+		t.Fatalf("expected unauthenticated promote to fail, got code=0 stdout=%s", out.String())
+	}
+
+	// 2. With --token -> succeeds and uploads blob to authenticated ScopedServer /cache/
+	out.Reset()
+	errBuf.Reset()
+	code = executeCLI([]string{
+		"checkpoint", "promote",
+		"--repo", repoID,
+		"--mode", "session-all",
+		"--target-cache", cacheURL,
+		"--token", "prod-promote-tok",
+	}, repo, nil, &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "Promotion success=true") {
+		t.Fatalf("authenticated promote failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)

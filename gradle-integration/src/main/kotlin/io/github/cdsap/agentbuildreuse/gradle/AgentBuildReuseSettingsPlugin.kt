@@ -18,6 +18,8 @@ object GradleIntegrationProtocol {
     const val STAGING_CACHE_ENABLED_PROPERTY: String = "agentBuildReuse.stagingCache.enabled"
     const val STAGING_CACHE_DIR_PROPERTY: String = "agentBuildReuse.stagingCache.dir"
     const val UPSTREAM_CACHE_URL_PROPERTY: String = "agentBuildReuse.stagingCache.upstreamUrl"
+    const val UPSTREAM_AUTH_TOKEN_PROPERTY: String = "agentBuildReuse.stagingCache.upstreamToken"
+    const val UPSTREAM_AUTH_TOKEN_ENV: String = "AGENT_BUILD_REUSE_UPSTREAM_TOKEN"
     const val RETAIN_UPSTREAM_PROPERTY: String = "agentBuildReuse.stagingCache.retainUpstreamLocally"
     const val KEY_ATTRIBUTION_ENABLED_PROPERTY: String = "agentBuildReuse.keyAttribution.enabled"
     const val SERVICE_NAME: String = "agentBuildReuseInvocationJournal"
@@ -82,6 +84,19 @@ abstract class AgentBuildReuseSettingsPlugin @Inject constructor(
             val upstreamUrlValue = settings.providers
                 .gradleProperty(GradleIntegrationProtocol.UPSTREAM_CACHE_URL_PROPERTY)
                 .orNull
+            val upstreamAuthHeaderValue = settings.providers
+                .gradleProperty(GradleIntegrationProtocol.UPSTREAM_AUTH_TOKEN_PROPERTY)
+                .orElse(settings.providers.environmentVariable(GradleIntegrationProtocol.UPSTREAM_AUTH_TOKEN_ENV))
+                .orNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { token ->
+                    if (token.startsWith("Bearer ", ignoreCase = true) || token.startsWith("Basic ", ignoreCase = true)) {
+                        token
+                    } else {
+                        "Bearer $token"
+                    }
+                }
             val retainUpstreamValue = settings.providers
                 .gradleProperty(GradleIntegrationProtocol.RETAIN_UPSTREAM_PROPERTY)
                 .map { it.equals("true", ignoreCase = true) }
@@ -102,6 +117,7 @@ abstract class AgentBuildReuseSettingsPlugin @Inject constructor(
                 cache.journalDir = journalDirValue
                 cache.sessionId = sessionIdValue
                 cache.upstreamUrl = upstreamUrlValue
+                cache.upstreamAuthHeader = upstreamAuthHeaderValue
                 cache.retainUpstreamLocally = retainUpstreamValue
             }
         }
