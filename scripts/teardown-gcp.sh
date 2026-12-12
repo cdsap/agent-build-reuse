@@ -30,6 +30,10 @@ if [[ -z "$PROJECT_ID" || -z "$GITHUB_REPO" ]]; then
   exit 1
 fi
 
+if [[ -z "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ]] && ! gcloud auth application-default print-access-token >/dev/null 2>&1; then
+  export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"
+fi
+
 echo "==> Destroying ephemeral Agent Build Reuse GCP stack (env=$ENV_NAME, project=$PROJECT_ID)..."
 terraform -chdir="$TF_DIR" destroy -auto-approve \
   -var="project_id=$PROJECT_ID" \

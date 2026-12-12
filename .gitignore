@@ -35,3 +35,10 @@ credentials.json
 *.class
 *.jar
 !gradle/wrapper/gradle-wrapper.jar
+
+# Terraform local state & provider cache
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars

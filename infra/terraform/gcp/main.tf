@@ -130,10 +130,11 @@ resource "google_secret_manager_secret_iam_member" "server_access" {
 
 # 5. Cloud Run v2 service (scales to zero when idle; deployed once var.server_image is provided)
 resource "google_cloud_run_v2_service" "abr_server" {
-  count    = var.server_image != "" ? 1 : 0
-  name     = local.name_prefix
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_ALL"
+  count               = var.server_image != "" ? 1 : 0
+  name                = local.name_prefix
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  deletion_protection = false
 
   template {
     service_account = google_service_account.server.email
