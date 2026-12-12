@@ -3,8 +3,10 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
 )
@@ -42,24 +44,76 @@ func (s *ScopedServer) handleCheckpoint(w http.ResponseWriter, r *http.Request, 
 			s.respondText(w, r, tok.Subject, http.StatusForbidden, "Checkpoint identity does not match scoped path")
 			return
 		}
-		// Complete-before-publish: every referenced stateArtifact blob must already exist.
-		var missingBlobs []string
+		// Complete-before-publish: every referenced stateArtifact blob must already exist (verified concurrently).
+		type blobCheckJob struct {
+			digest  string
+			hexPart string
+		}
+		checkJobs := make([]blobCheckJob, 0, len(cp.StateArtifacts))
+		seenCheck := map[string]bool{}
 		for _, art := range cp.StateArtifacts {
 			hexPart, err := model.SHA256Hex(art.BlobDigest)
 			if err != nil {
 				s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
 				return
 			}
-			exists, err := s.Objects.ExistsObject(blobObjectKey(hexPart))
-			if err != nil {
-				s.mapError(w, r, tok.Subject, err)
-				return
+			if !seenCheck[art.BlobDigest] {
+				seenCheck[art.BlobDigest] = true
+				checkJobs = append(checkJobs, blobCheckJob{digest: art.BlobDigest, hexPart: hexPart})
 			}
-			if !exists {
-				missingBlobs = append(missingBlobs, art.BlobDigest)
+		}
+		var missingBlobs []string
+		if len(checkJobs) > 0 {
+			workers := defaultCasMissingConcurrency
+			if len(checkJobs) < workers {
+				workers = len(checkJobs)
+			}
+			jobCh := make(chan blobCheckJob, len(checkJobs))
+			for _, j := range checkJobs {
+				jobCh <- j
+			}
+			close(jobCh)
+			var (
+				mu       sync.Mutex
+				firstErr error
+				wg       sync.WaitGroup
+			)
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for j := range jobCh {
+						mu.Lock()
+						failed := firstErr != nil
+						mu.Unlock()
+						if failed {
+							return
+						}
+						exists, err := s.Objects.ExistsObject(blobObjectKey(j.hexPart))
+						if err != nil {
+							mu.Lock()
+							if firstErr == nil {
+								firstErr = err
+							}
+							mu.Unlock()
+							return
+						}
+						if !exists {
+							mu.Lock()
+							missingBlobs = append(missingBlobs, j.digest)
+							mu.Unlock()
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			if firstErr != nil {
+				s.mapError(w, r, tok.Subject, firstErr)
+				return
 			}
 		}
 		if len(missingBlobs) > 0 {
+			sort.Strings(missingBlobs)
 			s.respondText(w, r, tok.Subject, http.StatusPreconditionFailed, "Missing referenced blobs: "+strings.Join(missingBlobs, ","))
 			return
 		}

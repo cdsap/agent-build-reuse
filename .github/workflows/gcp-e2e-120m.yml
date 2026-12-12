@@ -1,0 +1,511 @@
+name: GCP E2E Scale Test (120-Module ProjectGenerator -> Cloud Run/GCS -> GitHub Actions)
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: "Number of JVM modules to generate with cdsap/ProjectGenerator"
+        required: false
+        default: "120"
+      classes_per_module:
+        description: "Kotlin classes per module"
+        required: false
+        default: "10"
+      transport:
+        description: "Project-state capture transport: archive (ZIP) or cas (batched /cas/missing file blobs)"
+        required: false
+        default: "archive"
+      tasks:
+        description: "Gradle task(s) to execute"
+        required: false
+        default: "assemble"
+
+permissions:
+  contents: read
+
+env:
+  FIXED_WORKSPACE: /tmp/abr-workspace/pg-120m
+  JAVA_MAJOR: "23"
+  JAVA_VENDOR: "Temurin"
+  PROJECT_GENERATOR_VERSION: "0.7.3"
+
+jobs:
+  # 1. Generate a realistic 120-module multi-layer JVM Gradle project with ProjectGenerator v0.7.3
+  #    and package it as a Git bundle so every downstream runner sees the exact same commitSHA & treeSHA.
+  generate-project:
+    runs-on: ubuntu-latest
+    outputs:
+      gradle_version: ${{ steps.gen.outputs.gradle_version }}
+      module_count: ${{ steps.gen.outputs.module_count }}
+      commit_sha: ${{ steps.gen.outputs.commit_sha }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+
+      - name: Generate multi-module Gradle project via cdsap/ProjectGenerator
+        id: gen
+        run: |
+          set -euo pipefail
+          MODULES="${{ inputs.modules || '120' }}"
+          CLASSES="${{ inputs.classes_per_module || '10' }}"
+          TRANSPORT="${{ inputs.transport || 'archive' }}"
+
+          PG_BIN="${RUNNER_TEMP}/projectGenerator"
+          curl -fsSL "https://github.com/cdsap/ProjectGenerator/releases/download/v${PROJECT_GENERATOR_VERSION}/projectGenerator" -o "$PG_BIN"
+          chmod +x "$PG_BIN"
+
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          rm -rf "$FIXED_WORKSPACE"
+          "$PG_BIN" generate-project \
+            --type jvm \
+            --shape rhombus \
+            --layers 5 \
+            --modules "$MODULES" \
+            --di none \
+            --classes-module "$CLASSES" \
+            --gradle gradle_9_7_1 \
+            --output-dir "$FIXED_WORKSPACE"
+
+          cd "$FIXED_WORKSPACE"
+          chmod +x gradlew
+
+          # Extract exact Gradle version from generated wrapper properties.
+          GRADLE_VER=$(sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*/\1/p' gradle/wrapper/gradle-wrapper.properties | head -n 1)
+          if [[ -z "$GRADLE_VER" ]]; then
+            echo "Failed to detect Gradle version from gradle-wrapper.properties" >&2
+            cat gradle/wrapper/gradle-wrapper.properties >&2
+            exit 1
+          fi
+
+          # Parse every generated module path from settings.gradle.kts (+ build-logic/convention if present).
+          python3 - "$FIXED_WORKSPACE" "${RUNNER_TEMP}/modules.txt" <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          out = pathlib.Path(sys.argv[2])
+          settings = (root / "settings.gradle.kts").read_text(encoding="utf-8")
+          mods = []
+          for m in re.finditer(r'include\s*\(\s*"(:[^"]+)"\s*\)', settings):
+              rel = m.group(1).lstrip(":").replace(":", "/")
+              if (root / rel).is_dir():
+                  mods.append(rel)
+          if (root / "build-logic" / "convention").is_dir():
+              mods.append("build-logic/convention")
+          mods = sorted(set(mods))
+          out.write_text("\n".join(mods) + "\n", encoding="utf-8")
+          print(f"Discovered {len(mods)} module directories")
+          PY
+          MOD_COUNT=$(wc -l < "${RUNNER_TEMP}/modules.txt" | tr -d ' ')
+
+          # Stamp unique run metadata so archive and cas E2E runs get distinct commit/tree bindings.
+          printf 'run_id=%s\nrun_attempt=%s\ntransport=%s\nmodules=%s\n' \
+            "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" "${TRANSPORT}" "${MODULES}" > .abr-e2e-run.txt
+
+          git init -b main
+          git config user.name "abr-e2e"
+          git config user.email "abr-e2e@example.com"
+          git add -A
+          GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" \
+          GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+            git commit -q -m "ProjectGenerator ${MODULES}m (run ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT} ${TRANSPORT})"
+
+          COMMIT_SHA=$(git rev-parse HEAD)
+          git bundle create "${RUNNER_TEMP}/pg-120m.bundle" --all
+
+          echo "gradle_version=${GRADLE_VER}" >> "$GITHUB_OUTPUT"
+          echo "module_count=${MOD_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
+
+          echo "### Generated Project (\`cdsap/ProjectGenerator v${PROJECT_GENERATOR_VERSION}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Modules:** \`${MOD_COUNT}\` (requested \`${MODULES}\`, \`${CLASSES}\` classes/module, rhombus 5 layers)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle:** \`${GRADLE_VER}\` | **JDK:** \`${JAVA_MAJOR} (${JAVA_VENDOR})\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Transport:** \`${TRANSPORT}\` | **Commit:** \`${COMMIT_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pg-120m-bundle
+          path: |
+            ${{ runner.temp }}/pg-120m.bundle
+            ${{ runner.temp }}/modules.txt
+          retention-days: 1
+
+  # 2. Cold CI baseline (--no-build-cache, no checkpoint restore)
+  ci-cold-baseline:
+    needs: generate-project
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pg-120m-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Run cold Gradle build (--no-build-cache)
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || 'assemble' }}"
+          git clone -q "${RUNNER_TEMP}/bundle/pg-120m.bundle" "${RUNNER_TEMP}/cold-pg"
+          cd "${RUNNER_TEMP}/cold-pg"
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --no-build-cache \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.unsafe.isolated-projects=false \
+            --console=plain | tee /tmp/cold.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/cold.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/cold.log || true) | wc -l | tr -d ' ')
+          echo "COLD_BUILD_MS=${BUILD_MS} EXECUTED=${EXECUTED} UTD=${UTD}"
+
+          echo "### Cold CI Baseline (\`--no-build-cache\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # 3. Simulated Remote Dev Agent pushing native HTTP Build Cache + 120-module project-state checkpoint to Cloud Run/GCS
+  remote-dev-agent:
+    needs: generate-project
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pg-120m-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Clone generated project into fixed workspace & build Go CLI
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          rm -rf "$FIXED_WORKSPACE"
+          git clone -q "${RUNNER_TEMP}/bundle/pg-120m.bundle" "$FIXED_WORKSPACE"
+          (cd "$GITHUB_WORKSPACE/repo-src/cli" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agent-build-reuse" ./cmd/agent-build-reuse)
+
+      - name: Build 120 modules on remote dev agent and push native Gradle HTTP Build Cache
+        working-directory: /tmp/abr-workspace/pg-120m
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          ABR_PRODUCER_TOKEN: ${{ secrets.ABR_PRODUCER_TOKEN }}
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || 'assemble' }}"
+          cat > "$RUNNER_TEMP/abr-push-cache.init.gradle.kts" <<'EOF'
+          gradle.settingsEvaluated {
+              buildCache {
+                  local { isEnabled = false }
+                  remote<HttpBuildCache> {
+                      val serverUrl = System.getenv("ABR_SERVER_URL")!!.trimEnd('/')
+                      val token = System.getenv("ABR_PRODUCER_TOKEN")!!
+                      url = uri("$serverUrl/cache/")
+                      isPush = true
+                      credentials {
+                          username = "abr"
+                          password = token
+                      }
+                  }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-configuration-cache \
+            -Dorg.gradle.unsafe.isolated-projects=false \
+            --init-script "$RUNNER_TEMP/abr-push-cache.init.gradle.kts" \
+            --console=plain | tee /tmp/producer.log
+          END_MS=$(date +%s%3N)
+          echo "PRODUCER_BUILD_MS=$((END_MS - START_MS))" >> "$GITHUB_ENV"
+
+      - name: Quiesce Gradle daemon, capture all 120 modules + history, publish HMAC-signed checkpoint & bind HEAD
+        working-directory: /tmp/abr-workspace/pg-120m
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          AGENT_BUILD_REUSE_PRODUCER_TOKEN: ${{ secrets.ABR_PRODUCER_TOKEN }}
+          AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ secrets.ABR_SIGNING_SECRET }}
+          GRADLE_VERSION: ${{ needs.generate-project.outputs.gradle_version }}
+        run: |
+          set -euo pipefail
+          TRANSPORT="${{ inputs.transport || 'archive' }}"
+
+          PATH_ARGS=()
+          while IFS= read -r mod; do
+            [[ -z "$mod" ]] && continue
+            if [[ -d "${mod}/build" ]]; then
+              PATH_ARGS+=(--path "${mod}/build")
+            fi
+          done < "${RUNNER_TEMP}/bundle/modules.txt"
+
+          # Root Gradle execution history
+          for rel in \
+            ".gradle/${GRADLE_VERSION}/executionHistory" \
+            ".gradle/${GRADLE_VERSION}/fileHashes" \
+            ".gradle/${GRADLE_VERSION}/fileChanges" \
+            ".gradle/${GRADLE_VERSION}/checksums" \
+            ".gradle/buildOutputCleanup"; do
+            if [[ -d "$rel" ]]; then
+              PATH_ARGS+=(--path "$rel")
+            fi
+          done
+
+          # Included build-logic Gradle execution history (if generated)
+          if [[ -d "build-logic/.gradle" ]]; then
+            for rel in \
+              "build-logic/.gradle/${GRADLE_VERSION}/executionHistory" \
+              "build-logic/.gradle/${GRADLE_VERSION}/fileHashes" \
+              "build-logic/.gradle/${GRADLE_VERSION}/fileChanges" \
+              "build-logic/.gradle/${GRADLE_VERSION}/checksums" \
+              "build-logic/.gradle/buildOutputCleanup"; do
+              if [[ -d "$rel" ]]; then
+                PATH_ARGS+=(--path "$rel")
+              fi
+            done
+          fi
+
+          echo "Capturing $(( ${#PATH_ARGS[@]} / 2 )) logical paths via transport=${TRANSPORT}..."
+
+          START_MS=$(date +%s%3N)
+          "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+            --repo "${{ github.repository }}" \
+            --namespace default \
+            --transport "$TRANSPORT" \
+            --profile incremental-experimental \
+            --quiesce \
+            --gradle-version "$GRADLE_VERSION" \
+            --java-major "$JAVA_MAJOR" \
+            --java-vendor "$JAVA_VENDOR" \
+            --os-family linux \
+            --os-arch amd64 \
+            "${PATH_ARGS[@]}" \
+            --remote "$ABR_SERVER_URL" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture.log
+          END_MS=$(date +%s%3N)
+          CAP_MS=$((END_MS - START_MS))
+          echo "CAPTURE_1_MS=${CAP_MS}"
+
+          DEDUP_LINE="n/a (archive transport)"
+          if [[ "$TRANSPORT" == "cas" ]]; then
+            echo "==> Verifying 2nd CAS capture achieves 100% POST /cas/missing deduplication across all 120 modules..."
+            DEDUP_START_MS=$(date +%s%3N)
+            "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+              --repo "${{ github.repository }}" \
+              --namespace default \
+              --transport cas \
+              --profile incremental-experimental \
+              --gradle-version "$GRADLE_VERSION" \
+              --java-major "$JAVA_MAJOR" \
+              --java-vendor "$JAVA_VENDOR" \
+              --os-family linux \
+              --os-arch amd64 \
+              "${PATH_ARGS[@]}" \
+              --remote "$ABR_SERVER_URL" | tee /tmp/capture-dedup.log
+            DEDUP_END_MS=$(date +%s%3N)
+            DEDUP_MS=$((DEDUP_END_MS - DEDUP_START_MS))
+            echo "CAPTURE_2_DEDUP_MS=${DEDUP_MS}"
+            DEDUP_LINE="\`${DEDUP_MS}ms\` (\`$(cat /tmp/capture-dedup.log)\`)"
+            grep -q "uploadedBlobs=0 " /tmp/capture-dedup.log
+          fi
+
+          echo "### Remote Dev Agent Producer (120 Modules -> Cloud Run + GCS)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Agent Gradle build (with HTTP cache push):** \`${PRODUCER_BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Capture + upload + sign + bind (\`${TRANSPORT}\`):** \`${CAP_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **2nd CAS dedup capture:** ${DEDUP_LINE}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/capture.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # 4. Fresh CI consumer at a DIFFERENT path using unmodified Gradle HttpBuildCache (Cloud Run + GCS)
+  ci-consumer-http-cache:
+    needs: [generate-project, remote-dev-agent]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pg-120m-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Run unmodified Gradle HttpBuildCache consumer (read-only Basic Auth -> Cloud Run/GCS)
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          ABR_CI_READ_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || 'assemble' }}"
+          git clone -q "${RUNNER_TEMP}/bundle/pg-120m.bundle" "${RUNNER_TEMP}/http-cache-pg"
+          cd "${RUNNER_TEMP}/http-cache-pg"
+
+          cat > "$RUNNER_TEMP/abr-read-cache.init.gradle.kts" <<'EOF'
+          gradle.settingsEvaluated {
+              buildCache {
+                  local { isEnabled = false }
+                  remote<HttpBuildCache> {
+                      val serverUrl = System.getenv("ABR_SERVER_URL")!!.trimEnd('/')
+                      val token = System.getenv("ABR_CI_READ_TOKEN")!!
+                      url = uri("$serverUrl/cache/")
+                      isPush = false
+                      credentials {
+                          username = "abr"
+                          password = token
+                      }
+                  }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.unsafe.isolated-projects=false \
+            --init-script "$RUNNER_TEMP/abr-read-cache.init.gradle.kts" \
+            --console=plain | tee /tmp/http-cache.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/http-cache.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/http-cache.log || true) | wc -l | tr -d ' ')
+          echo "HTTP_CACHE_BUILD_MS=${BUILD_MS} EXECUTED=${EXECUTED} FROM_CACHE=${FROM_CACHE}"
+
+          echo "### CI Consumer: Standard Gradle \`HttpBuildCache\` (Cloud Run + GCS)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${FROM_CACHE} FROM-CACHE\`" >> "$GITHUB_STEP_SUMMARY"
+          test "$FROM_CACHE" -ge 100
+
+  # 5. Fresh CI consumer using Keyless GitHub Actions OIDC JWT (ZERO static CI token!) + reusable Composite Action
+  ci-consumer-oidc-restore:
+    needs: [generate-project, remote-dev-agent, ci-consumer-http-cache]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "23"
+      - uses: actions/download-artifact@v4
+        with:
+          name: pg-120m-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Clone generated project into matching fixed workspace path
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          rm -rf "$FIXED_WORKSPACE"
+          git clone -q "${RUNNER_TEMP}/bundle/pg-120m.bundle" "$FIXED_WORKSPACE"
+
+      - name: Mint keyless GitHub Actions OIDC JWT and verify /v1/health + HTTP 403 write block
+        id: oidc
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+        run: |
+          set -euo pipefail
+          HEALTH="$(curl -fsS "${ABR_SERVER_URL%/}/v1/health")"
+          echo "GET /v1/health -> $HEALTH"
+          echo "$HEALTH" | grep -q '"status":"ok"'
+
+          OIDC_JWT="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+          echo "::add-mask::${OIDC_JWT}"
+          echo "jwt=${OIDC_JWT}" >> "$GITHUB_OUTPUT"
+
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer ${OIDC_JWT}" --data-binary "tamper" "${ABR_SERVER_URL%/}/cache/cccccccccccccccccccccccccccccccc")
+          echo "OIDC write attempt returned HTTP $CODE"
+          test "$CODE" = "403"
+
+      - name: Restore verified 120-module checkpoint via reusable Composite Action (keyless OIDC JWT)
+        id: abr
+        uses: ./repo-src/.github/actions/restore-checkpoint
+        with:
+          server-url: ${{ vars.ABR_SERVER_URL }}
+          ci-read-token: ${{ steps.oidc.outputs.jwt }}
+          signing-secret: ${{ secrets.ABR_SIGNING_SECRET }}
+          working-directory: /tmp/abr-workspace/pg-120m
+          repository: ${{ github.repository }}
+          cli-source-dir: repo-src/cli
+          profile: incremental-experimental
+          allow-experimental-history: "true"
+          gradle-version: ${{ needs.generate-project.outputs.gradle_version }}
+          java-major: "23"
+          java-vendor: "Temurin"
+          os-family: "linux"
+          os-arch: "amd64"
+
+      - name: Verify 120-module keyless restore, Gradle UP-TO-DATE tasks, and /v1/metrics
+        working-directory: /tmp/abr-workspace/pg-120m
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          OIDC_JWT: ${{ steps.oidc.outputs.jwt }}
+        run: |
+          set -euo pipefail
+          echo "OIDC restore outputs: restored=${{ steps.abr.outputs.restored }} checkpoint=${{ steps.abr.outputs.checkpoint-id }} artifacts=${{ steps.abr.outputs.restored-artifacts }} reason=${{ steps.abr.outputs.reason }} durationMs=${{ steps.abr.outputs.duration-ms }}"
+          test "${{ steps.abr.outputs.restored }}" = "true"
+
+          TASKS="${{ inputs.tasks || 'assemble' }}"
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --no-build-cache \
+            --no-daemon \
+            --no-configuration-cache \
+            -Dorg.gradle.unsafe.isolated-projects=false \
+            --console=plain | tee /tmp/oidc-restored.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+          RESTORE_MS="${{ steps.abr.outputs.duration-ms }}"
+          TOTAL_MS=$((BUILD_MS + RESTORE_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/oidc-restored.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/oidc-restored.log || true) | wc -l | tr -d ' ')
+          echo "OIDC_RESTORE_MS=${RESTORE_MS} GRADLE_BUILD_MS=${BUILD_MS} TOTAL_MS=${TOTAL_MS} EXECUTED=${EXECUTED} UTD=${UTD}"
+
+          METRICS="$(curl -fsS -H "Authorization: Bearer ${OIDC_JWT}" "${ABR_SERVER_URL%/}/v1/metrics")"
+          echo "GET /v1/metrics -> $METRICS"
+          python3 - "$METRICS" "${{ inputs.transport || 'archive' }}" <<'PY'
+          import json, sys
+          m = json.loads(sys.argv[1])
+          transport = sys.argv[2]
+          assert m["oidcAuthSuccesses"] >= 2, f"expected oidcAuthSuccesses>=2, got {m}"
+          assert m["blobHits"] >= 1, f"expected blobHits>=1, got {m}"
+          assert m["cacheHits"] >= 100, f"expected cacheHits>=100, got {m}"
+          print(f"Metrics assertions passed (transport={transport}):", json.dumps(m))
+          PY
+
+          echo "### CI Consumer: Keyless GitHub OIDC JWT Restore (\`${{ inputs.transport || 'archive' }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Auth:** Short-lived RS256 GitHub OIDC JWT (zero static CI token; write blocked with \`HTTP 403\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Checkpoint:** \`${{ steps.abr.outputs.checkpoint-id }}\` (\`${{ steps.abr.outputs.restored-artifacts }}\` artifacts)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Restore time (Cloud Run + GCS):** \`${RESTORE_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle build time:** \`${BUILD_MS}ms\` (\`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Total CI time (restore + Gradle):** \`${TOTAL_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Live \`/v1/metrics\`:** \`${METRICS}\`" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$EXECUTED" = "0"
+          test "$UTD" -ge 120

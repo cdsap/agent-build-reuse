@@ -45,7 +45,7 @@ func NewHttpRemoteCheckpointStore(baseURL, repositoryID, namespace, bearerToken,
 		SigningSecret:          signingSecret,
 		RequireSignedManifests: signingSecret != "",
 		Client: &http.Client{
-			Timeout:   30 * time.Second,
+			Timeout:   180 * time.Second,
 			Transport: newPooledTransport(),
 		},
 		repoKey: rk,
@@ -56,16 +56,16 @@ func newPooledTransport() *http.Transport {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if ok {
 		tr := base.Clone()
-		tr.MaxIdleConns = 64
-		tr.MaxIdleConnsPerHost = 32
-		tr.MaxConnsPerHost = 32
+		tr.MaxIdleConns = 128
+		tr.MaxIdleConnsPerHost = 64
+		tr.MaxConnsPerHost = 64
 		tr.ForceAttemptHTTP2 = true
 		return tr
 	}
 	return &http.Transport{
-		MaxIdleConns:        64,
-		MaxIdleConnsPerHost: 32,
-		MaxConnsPerHost:     32,
+		MaxIdleConns:        128,
+		MaxIdleConnsPerHost: 64,
+		MaxConnsPerHost:     64,
 		ForceAttemptHTTP2:   true,
 	}
 }

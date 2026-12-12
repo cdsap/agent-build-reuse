@@ -9,7 +9,7 @@ import (
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
 )
 
-const defaultCasMissingConcurrency = 16
+const defaultCasMissingConcurrency = 32
 
 func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *ScopedToken, segments []string) {
 	if len(segments) != 5 || segments[3] != "sha256" {

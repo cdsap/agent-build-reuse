@@ -81,3 +81,22 @@ Running against real GCP Cloud Run, GCS, Secret Manager, and GitHub Actions surf
 Comparing Round 1 (`transport=archive`: **9** ZIP blobs) against Round 2 (`transport=cas`: **507** individual file blobs) over live GitHub Actions → Cloud Run → GCS WAN latency highlights a clear optimization opportunity:
 - `archive` mode restored all 9 artifacts in **`0.62s`** (1.41s capture), whereas `cas` mode currently executes 507 blob `PUT`/`GET` requests and 507 server-side GCS `ExistsObject` calls **sequentially** (`68.4s` cold upload, `12.8s` dedup query, `52.3s`–`61.8s` restore) and re-verifies RS256 OIDC JWT signatures on every request (`oidcAuthSuccesses=520`).
 - **Next optimization target:** Add bounded goroutine worker pools (e.g. `16` concurrent workers) to `ContentAddressedAdapter` (`cas.go`) and `handleCas` (`/cas/missing`), plus short-lived verified-JWT caching in `GitHubOIDCVerifier` (`oidc.go`), to bring `cas` WAN latency into the low single-digit seconds while retaining 100% file-level deduplication.
+
+---
+
+## Round 3: Concurrent 16-Worker CAS Pools + HTTP/2 Pooling + OIDC Verified-JWT Cache
+
+- **PR:** [PR #64](https://github.com/cdsap/agent-build-reuse/pull/64) (`87e7b66`)
+- **Ephemeral Stack:** `abr-trial3-905399` (`cache-node` / `us-central1`), deployed in one shot (`2m53s`) via `./scripts/deploy-gcp.sh --env trial3 --oidc` and torn down cleanly (`25 resources destroyed`, `1m26s`).
+- **All-Green 5/5 Live Run:** [GitHub Actions Run `48971664143`](https://github.com/cdsap/agent-build-reuse/actions/runs/48971664143) (`transport=cas`).
+
+### Before vs. After WAN Latency (507 CAS File Blobs, 713 Files, 5.57 MB)
+
+| Operation | Round 2 (Sequential) | Round 3 (16 Workers + HTTP/2 + OIDC Cache) | Speedup |
+| --- | ---: | ---: | ---: |
+| 1st CAS capture (`507` blobs uploaded to Cloud Run + GCS) | `68,409 ms` | **`6,400 ms`** | **10.7x faster** |
+| 2nd CAS dedup capture (`POST /cas/missing`, `0` uploaded / `507` dedup) | `12,782 ms` | **`2,431 ms`** | **5.3x faster** |
+| Static-token CI CAS restore (`507` blobs + `9` manifests) | `52,310 ms` | **`8,352 ms`** | **6.3x faster** |
+| Keyless GitHub OIDC JWT CAS restore (`520` OIDC requests) | `61,767 ms` | **`8,267 ms`** | **7.5x faster** (`0 ms` OIDC overhead) |
+
+All 5 jobs passed green (`0 EXECUTED / 6 UP-TO-DATE` on both static and keyless OIDC restore jobs; `1 EXECUTED / 5 FROM-CACHE` in `37s` on standard `HttpBuildCache`; `/v1/metrics` matched exact counters: `blobUploads=525`, `blobHits=1032`, `casMissingQueries=2`, `casMissingHits=507`, `oidcAuthSuccesses=520`, `authFailures=0`).
