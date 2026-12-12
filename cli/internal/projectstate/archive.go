@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
@@ -62,13 +63,31 @@ func DefaultRestoreLimits() RestoreLimits {
 	}
 }
 
+const DefaultArchiveConcurrency = 16
+
 type ArchiveProjectStateAdapter struct {
-	BlobStore store.BlobStore
-	Limits    RestoreLimits
+	BlobStore   store.BlobStore
+	Limits      RestoreLimits
+	Concurrency int
 }
 
 func NewArchiveProjectStateAdapter(bs store.BlobStore) *ArchiveProjectStateAdapter {
-	return &ArchiveProjectStateAdapter{BlobStore: bs, Limits: DefaultRestoreLimits()}
+	return &ArchiveProjectStateAdapter{
+		BlobStore:   bs,
+		Limits:      DefaultRestoreLimits(),
+		Concurrency: DefaultArchiveConcurrency,
+	}
+}
+
+func (a *ArchiveProjectStateAdapter) workerCount(items int) int {
+	n := a.Concurrency
+	if n <= 0 {
+		n = DefaultArchiveConcurrency
+	}
+	if items < n {
+		return items
+	}
+	return n
 }
 
 func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport, error) {
@@ -99,6 +118,13 @@ func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport,
 		SkippedPaths: map[string]string{},
 	}
 
+	type validCapture struct {
+		logicalPath string
+		targetPath  string
+		isHist      bool
+		excludeKt   bool
+	}
+	var valid []validCapture
 	for _, rawLogical := range sortedPaths {
 		logicalPath, targetPath, isHist, excludeKt, skipReason := validateCaptureRoot(wsAbs, rawLogical, profile, req)
 		if skipReason != "" {
@@ -109,44 +135,109 @@ func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport,
 			rep.SkippedPaths[key] = skipReason
 			continue
 		}
-
-		zipBytes, files, uncompressed, err := packPathToZip(wsAbs, targetPath, isHist, excludeKt)
-		if err != nil {
-			return CaptureReport{}, err
-		}
-		ref, err := a.BlobStore.Put(zipBytes)
-		if err != nil {
-			return CaptureReport{}, err
-		}
-
-		kind := "OUTPUT_ARCHIVE"
-		if isHist {
-			kind = "INCREMENTAL_HISTORY_ARCHIVE"
-		} else if strings.Contains(logicalPath, "local-state") {
-			kind = "LOCAL_STATE_ARCHIVE"
-		}
-
-		compat := req.Compatibility
-		if compat.PluginVersions == nil {
-			compat.PluginVersions = map[string]string{}
-		}
-		if isHist {
-			compat.RequiresSameWorkspacePath = true
-			compat.WorkspacePathDigest = model.StrPtr(wsDigest)
-		}
-
-		rep.Artifacts = append(rep.Artifacts, model.StateArtifact{
-			SchemaVersion: model.SchemaVersionV1,
-			Kind:          kind,
-			Profile:       profile,
-			LogicalPath:   logicalPath,
-			BlobDigest:    ref.Digest,
-			SizeBytes:     ref.SizeBytes,
-			Compatibility: compat,
+		valid = append(valid, validCapture{
+			logicalPath: logicalPath,
+			targetPath:  targetPath,
+			isHist:      isHist,
+			excludeKt:   excludeKt,
 		})
-		rep.TotalFiles += files
-		rep.TotalUncompressedBytes += uncompressed
-		rep.TotalCompressedBytes += ref.SizeBytes
+	}
+
+	type captureItem struct {
+		artifact     model.StateArtifact
+		files        int
+		uncompressed int64
+		compressed   int64
+	}
+	if len(valid) > 0 {
+		results := make([]captureItem, len(valid))
+		workers := a.workerCount(len(valid))
+		jobCh := make(chan int, len(valid))
+		for i := range valid {
+			jobCh <- i
+		}
+		close(jobCh)
+
+		var (
+			wg       sync.WaitGroup
+			errMu    sync.Mutex
+			firstErr error
+		)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobCh {
+					errMu.Lock()
+					failed := firstErr != nil
+					errMu.Unlock()
+					if failed {
+						return
+					}
+					vc := valid[idx]
+					zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.targetPath, vc.isHist, vc.excludeKt)
+					if err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+						return
+					}
+					ref, err := a.BlobStore.Put(zipBytes)
+					if err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+						return
+					}
+
+					kind := "OUTPUT_ARCHIVE"
+					if vc.isHist {
+						kind = "INCREMENTAL_HISTORY_ARCHIVE"
+					} else if strings.Contains(vc.logicalPath, "local-state") {
+						kind = "LOCAL_STATE_ARCHIVE"
+					}
+
+					compat := req.Compatibility
+					compat.PluginVersions = make(map[string]string, len(req.Compatibility.PluginVersions))
+					for k, v := range req.Compatibility.PluginVersions {
+						compat.PluginVersions[k] = v
+					}
+					if vc.isHist {
+						compat.RequiresSameWorkspacePath = true
+						compat.WorkspacePathDigest = model.StrPtr(wsDigest)
+					}
+
+					results[idx] = captureItem{
+						artifact: model.StateArtifact{
+							SchemaVersion: model.SchemaVersionV1,
+							Kind:          kind,
+							Profile:       profile,
+							LogicalPath:   vc.logicalPath,
+							BlobDigest:    ref.Digest,
+							SizeBytes:     ref.SizeBytes,
+							Compatibility: compat,
+						},
+						files:        files,
+						uncompressed: uncompressed,
+						compressed:   ref.SizeBytes,
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return CaptureReport{}, firstErr
+		}
+		for _, item := range results {
+			rep.Artifacts = append(rep.Artifacts, item.artifact)
+			rep.TotalFiles += item.files
+			rep.TotalUncompressedBytes += item.uncompressed
+			rep.TotalCompressedBytes += item.compressed
+		}
 	}
 
 	rep.DurationMs = time.Since(t0).Milliseconds()
@@ -173,6 +264,11 @@ func (a *ArchiveProjectStateAdapter) Restore(req RestoreRequest) RestoreReport {
 		DeclinedReasons:   map[string]string{},
 	}
 
+	type validRestore struct {
+		art         model.StateArtifact
+		logicalPath string
+	}
+	var valid []validRestore
 	for _, art := range req.Artifacts {
 		logicalPath, err := model.RequireValidLogicalPath(art.LogicalPath)
 		if err != nil {
@@ -187,25 +283,56 @@ func (a *ArchiveProjectStateAdapter) Restore(req RestoreRequest) RestoreReport {
 			rep.DeclinedReasons[logicalPath] = reason
 			continue
 		}
-		archiveBytes, err := a.BlobStore.Get(art.BlobDigest)
-		if err != nil {
-			if errors.Is(err, model.ErrCorruptedBlob) {
-				rep.DeclinedReasons[logicalPath] = "CORRUPTED_BLOB: " + err.Error()
+		valid = append(valid, validRestore{art: art, logicalPath: logicalPath})
+	}
+
+	type fetchedBlob struct {
+		data []byte
+		err  error
+	}
+	fetched := make([]fetchedBlob, len(valid))
+	if len(valid) > 0 {
+		workers := a.workerCount(len(valid))
+		jobCh := make(chan int, len(valid))
+		for i := range valid {
+			jobCh <- i
+		}
+		close(jobCh)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobCh {
+					data, err := a.BlobStore.Get(valid[idx].art.BlobDigest)
+					fetched[idx] = fetchedBlob{data: data, err: err}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	for idx, vr := range valid {
+		fb := fetched[idx]
+		if fb.err != nil {
+			if errors.Is(fb.err, model.ErrCorruptedBlob) {
+				rep.DeclinedReasons[vr.logicalPath] = "CORRUPTED_BLOB: " + fb.err.Error()
 			} else {
-				rep.DeclinedReasons[logicalPath] = "BLOB_READ_ERROR: " + err.Error()
+				rep.DeclinedReasons[vr.logicalPath] = "BLOB_READ_ERROR: " + fb.err.Error()
 			}
 			continue
 		}
-		if archiveBytes == nil {
-			rep.DeclinedReasons[logicalPath] = "BLOB_MISSING"
+		if fb.data == nil {
+			rep.DeclinedReasons[vr.logicalPath] = "BLOB_MISSING"
 			continue
 		}
-		files, nbytes, rejectReason := a.extractAndInstallTransactionally(wsAbs, logicalPath, archiveBytes)
+		files, nbytes, rejectReason := a.extractAndInstallTransactionally(wsAbs, vr.logicalPath, fb.data)
 		if rejectReason != "" {
-			rep.DeclinedReasons[logicalPath] = rejectReason
+			rep.DeclinedReasons[vr.logicalPath] = rejectReason
 			continue
 		}
-		rep.RestoredArtifacts = append(rep.RestoredArtifacts, art)
+		rep.RestoredArtifacts = append(rep.RestoredArtifacts, vr.art)
 		rep.RestoredFiles += files
 		rep.RestoredBytes += nbytes
 	}

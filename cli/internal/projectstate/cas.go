@@ -19,7 +19,7 @@ import (
 const (
 	KindCASFileManifest       = "CAS_FILE_MANIFEST"
 	KindIncrementalHistoryCAS = "INCREMENTAL_HISTORY_CAS_MANIFEST"
-	DefaultCASConcurrency     = 16
+	DefaultCASConcurrency     = 32
 )
 
 // CASFileEntry describes one regular file stored by SHA-256 content digest.
@@ -252,51 +252,110 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 		rep.UploadedBytes += uploadedBytes.Load()
 	}
 
-	for _, root := range roots {
-		manifest := CASFileManifest{
-			SchemaVersion: model.SchemaVersionV1,
-			LogicalRoot:   root.logicalPath,
-			Files:         root.entries,
+	if len(roots) > 0 {
+		type manifestResult struct {
+			artifact model.StateArtifact
+			files    int
+			bytes    int64
+			manBytes int64
 		}
-		if manifest.Files == nil {
-			manifest.Files = []CASFileEntry{}
+		results := make([]manifestResult, len(roots))
+		workers := a.workerCount(len(roots))
+		jobCh := make(chan int, len(roots))
+		for i := range roots {
+			jobCh <- i
 		}
-		manifestBytes, err := model.CanonicalMarshal(manifest)
-		if err != nil {
-			return CASCaptureReport{}, err
-		}
-		ref, err := a.BlobStore.Put(manifestBytes)
-		if err != nil {
-			return CASCaptureReport{}, err
-		}
+		close(jobCh)
 
-		kind := KindCASFileManifest
-		if root.isHist {
-			kind = KindIncrementalHistoryCAS
-		}
-		compat := req.Compatibility
-		if compat.PluginVersions == nil {
-			compat.PluginVersions = map[string]string{}
-		}
-		if root.isHist {
-			compat.RequiresSameWorkspacePath = true
-			compat.WorkspacePathDigest = model.StrPtr(wsDigest)
-		}
+		var (
+			wg       sync.WaitGroup
+			errMu    sync.Mutex
+			firstErr error
+		)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobCh {
+					errMu.Lock()
+					failed := firstErr != nil
+					errMu.Unlock()
+					if failed {
+						return
+					}
+					root := roots[idx]
+					manifest := CASFileManifest{
+						SchemaVersion: model.SchemaVersionV1,
+						LogicalRoot:   root.logicalPath,
+						Files:         root.entries,
+					}
+					if manifest.Files == nil {
+						manifest.Files = []CASFileEntry{}
+					}
+					manifestBytes, err := model.CanonicalMarshal(manifest)
+					if err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+						return
+					}
+					ref, err := a.BlobStore.Put(manifestBytes)
+					if err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+						return
+					}
 
-		rep.Artifacts = append(rep.Artifacts, model.StateArtifact{
-			SchemaVersion: model.SchemaVersionV1,
-			Kind:          kind,
-			Profile:       profile,
-			LogicalPath:   root.logicalPath,
-			BlobDigest:    ref.Digest,
-			SizeBytes:     ref.SizeBytes,
-			Compatibility: compat,
-		})
-		for _, e := range root.entries {
-			rep.TotalFiles++
-			rep.TotalUncompressedBytes += e.SizeBytes
+					kind := KindCASFileManifest
+					if root.isHist {
+						kind = KindIncrementalHistoryCAS
+					}
+					compat := req.Compatibility
+					compat.PluginVersions = make(map[string]string, len(req.Compatibility.PluginVersions))
+					for k, v := range req.Compatibility.PluginVersions {
+						compat.PluginVersions[k] = v
+					}
+					if root.isHist {
+						compat.RequiresSameWorkspacePath = true
+						compat.WorkspacePathDigest = model.StrPtr(wsDigest)
+					}
+
+					var totalBytes int64
+					for _, e := range root.entries {
+						totalBytes += e.SizeBytes
+					}
+					results[idx] = manifestResult{
+						artifact: model.StateArtifact{
+							SchemaVersion: model.SchemaVersionV1,
+							Kind:          kind,
+							Profile:       profile,
+							LogicalPath:   root.logicalPath,
+							BlobDigest:    ref.Digest,
+							SizeBytes:     ref.SizeBytes,
+							Compatibility: compat,
+						},
+						files:    len(root.entries),
+						bytes:    totalBytes,
+						manBytes: ref.SizeBytes,
+					}
+				}
+			}()
 		}
-		rep.TotalCompressedBytes += ref.SizeBytes
+		wg.Wait()
+		if firstErr != nil {
+			return CASCaptureReport{}, firstErr
+		}
+		for _, res := range results {
+			rep.Artifacts = append(rep.Artifacts, res.artifact)
+			rep.TotalFiles += res.files
+			rep.TotalUncompressedBytes += res.bytes
+			rep.TotalCompressedBytes += res.manBytes
+		}
 	}
 	rep.TotalCompressedBytes += rep.UploadedBytes
 	rep.DurationMs = time.Since(t0).Milliseconds()
@@ -314,8 +373,11 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 		DeclinedReasons:   map[string]string{},
 	}
 
-	blobCache := map[string][]byte{}
-
+	type validArt struct {
+		art         model.StateArtifact
+		logicalPath string
+	}
+	var valid []validArt
 	for _, art := range req.Artifacts {
 		logicalPath, err := model.RequireValidLogicalPath(art.LogicalPath)
 		if err != nil {
@@ -330,31 +392,122 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 			rep.DeclinedReasons[logicalPath] = reason
 			continue
 		}
-		manifestBytes, err := a.BlobStore.Get(art.BlobDigest)
-		if err != nil {
-			if errors.Is(err, model.ErrCorruptedBlob) {
-				rep.DeclinedReasons[logicalPath] = "CORRUPTED_BLOB: " + err.Error()
+		valid = append(valid, validArt{art: art, logicalPath: logicalPath})
+	}
+
+	// Stage 1: Concurrently fetch all CASFileManifest JSON blobs.
+	type fetchedManifest struct {
+		data []byte
+		err  error
+	}
+	fetchedManifests := make([]fetchedManifest, len(valid))
+	if len(valid) > 0 {
+		workers := a.workerCount(len(valid))
+		jobCh := make(chan int, len(valid))
+		for i := range valid {
+			jobCh <- i
+		}
+		close(jobCh)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobCh {
+					data, err := a.BlobStore.Get(valid[idx].art.BlobDigest)
+					fetchedManifests[idx] = fetchedManifest{data: data, err: err}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	type decodedArt struct {
+		art         model.StateArtifact
+		logicalPath string
+		manifest    CASFileManifest
+	}
+	var decoded []decodedArt
+	uniqueFileDigests := []string{}
+	seenFileDigests := map[string]bool{}
+
+	for idx, va := range valid {
+		fm := fetchedManifests[idx]
+		if fm.err != nil {
+			if errors.Is(fm.err, model.ErrCorruptedBlob) {
+				rep.DeclinedReasons[va.logicalPath] = "CORRUPTED_BLOB: " + fm.err.Error()
 			} else {
-				rep.DeclinedReasons[logicalPath] = "BLOB_READ_ERROR: " + err.Error()
+				rep.DeclinedReasons[va.logicalPath] = "BLOB_READ_ERROR: " + fm.err.Error()
 			}
 			continue
 		}
-		if manifestBytes == nil {
-			rep.DeclinedReasons[logicalPath] = "BLOB_MISSING"
+		if fm.data == nil {
+			rep.DeclinedReasons[va.logicalPath] = "BLOB_MISSING"
 			continue
 		}
-		manifest, err := model.DecodeVersioned[CASFileManifest](manifestBytes, model.SchemaVersionV1)
+		manifest, err := model.DecodeVersioned[CASFileManifest](fm.data, model.SchemaVersionV1)
 		if err != nil {
-			rep.DeclinedReasons[logicalPath] = "MANIFEST_CORRUPT: " + err.Error()
+			rep.DeclinedReasons[va.logicalPath] = "MANIFEST_CORRUPT: " + err.Error()
 			continue
 		}
+		if reason := validateManifestPaths(va.logicalPath, manifest, a.Limits); reason != "" {
+			rep.DeclinedReasons[va.logicalPath] = reason
+			continue
+		}
+		decoded = append(decoded, decodedArt{
+			art:         va.art,
+			logicalPath: va.logicalPath,
+			manifest:    manifest,
+		})
+		for _, entry := range manifest.Files {
+			if !seenFileDigests[entry.BlobDigest] {
+				seenFileDigests[entry.BlobDigest] = true
+				uniqueFileDigests = append(uniqueFileDigests, entry.BlobDigest)
+			}
+		}
+	}
 
-		files, nbytes, rejectReason := a.restoreManifestTransactionally(wsAbs, logicalPath, manifest, blobCache)
+	// Stage 2: Concurrently pre-fetch ALL unique file blobs across ALL decoded manifests in one pool.
+	blobCache := make(map[string][]byte, len(uniqueFileDigests))
+	blobErrs := make(map[string]error)
+	if len(uniqueFileDigests) > 0 {
+		workers := a.workerCount(len(uniqueFileDigests))
+		jobCh := make(chan string, len(uniqueFileDigests))
+		for _, d := range uniqueFileDigests {
+			jobCh <- d
+		}
+		close(jobCh)
+		var (
+			wg sync.WaitGroup
+			mu sync.Mutex
+		)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for d := range jobCh {
+					data, err := a.BlobStore.Get(d)
+					mu.Lock()
+					if err != nil {
+						blobErrs[d] = err
+					} else if data != nil {
+						blobCache[d] = data
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	// Stage 3: Stage and transactionally install each validated manifest in deterministic order.
+	for _, da := range decoded {
+		files, nbytes, rejectReason := a.restoreManifestTransactionally(wsAbs, da.logicalPath, da.manifest, blobCache, blobErrs)
 		if rejectReason != "" {
-			rep.DeclinedReasons[logicalPath] = rejectReason
+			rep.DeclinedReasons[da.logicalPath] = rejectReason
 			continue
 		}
-		rep.RestoredArtifacts = append(rep.RestoredArtifacts, art)
+		rep.RestoredArtifacts = append(rep.RestoredArtifacts, da.art)
 		rep.RestoredFiles += files
 		rep.RestoredBytes += nbytes
 	}
@@ -383,13 +536,31 @@ func (a *ContentAddressedAdapter) findMissingDigests(digests []string) (map[stri
 	return missing, nil
 }
 
-func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLogicalRoot string, manifest CASFileManifest, blobCache map[string][]byte) (int, int64, string) {
+func validateManifestPaths(ownedLogicalRoot string, manifest CASFileManifest, limits RestoreLimits) string {
+	if len(manifest.Files) > limits.MaxEntriesPerArtifact {
+		return "ARCHIVE_ENTRY_LIMIT_EXCEEDED"
+	}
+	for _, entry := range manifest.Files {
+		if _, err := model.RequireValidLogicalPath(entry.Path); err != nil {
+			return "PATH_TRAVERSAL: " + entry.Path
+		}
+		if isProtectedSourceRoot(entry.Path) {
+			return "PROTECTED_SOURCE_COLLISION: " + entry.Path
+		}
+		if entry.Path != ownedLogicalRoot && !strings.HasPrefix(entry.Path, ownedLogicalRoot+"/") {
+			return fmt.Sprintf("OUTSIDE_OWNED_ROOT: %s not under %s", entry.Path, ownedLogicalRoot)
+		}
+	}
+	return ""
+}
+
+func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLogicalRoot string, manifest CASFileManifest, blobCache map[string][]byte, blobErrs map[string]error) (int, int64, string) {
 	ownedTarget := filepath.Clean(filepath.Join(wsAbs, filepath.FromSlash(ownedLogicalRoot)))
 	if !isSubPath(wsAbs, ownedTarget) {
 		return 0, 0, "OWNED_ROOT_ESCAPES_WORKSPACE"
 	}
-	if len(manifest.Files) > a.Limits.MaxEntriesPerArtifact {
-		return 0, 0, "ARCHIVE_ENTRY_LIMIT_EXCEEDED"
+	if reason := validateManifestPaths(ownedLogicalRoot, manifest, a.Limits); reason != "" {
+		return 0, 0, reason
 	}
 
 	stagingRoot, err := os.MkdirTemp("", "abr-cas-restore-*")
@@ -398,83 +569,18 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 	}
 	defer os.RemoveAll(stagingRoot)
 
-	// Pre-validate all manifest paths and collect unique uncached blob digests BEFORE downloading.
-	var toFetch []string
-	seenFetch := map[string]bool{}
-	for _, entry := range manifest.Files {
-		if _, err := model.RequireValidLogicalPath(entry.Path); err != nil {
-			return 0, 0, "PATH_TRAVERSAL: " + entry.Path
-		}
-		if isProtectedSourceRoot(entry.Path) {
-			return 0, 0, "PROTECTED_SOURCE_COLLISION: " + entry.Path
-		}
-		if entry.Path != ownedLogicalRoot && !strings.HasPrefix(entry.Path, ownedLogicalRoot+"/") {
-			return 0, 0, fmt.Sprintf("OUTSIDE_OWNED_ROOT: %s not under %s", entry.Path, ownedLogicalRoot)
-		}
-		if _, cached := blobCache[entry.BlobDigest]; !cached && !seenFetch[entry.BlobDigest] {
-			seenFetch[entry.BlobDigest] = true
-			toFetch = append(toFetch, entry.BlobDigest)
-		}
-	}
-
-	if len(toFetch) > 0 {
-		workers := a.workerCount(len(toFetch))
-		jobCh := make(chan string, len(toFetch))
-		for _, d := range toFetch {
-			jobCh <- d
-		}
-		close(jobCh)
-
-		var (
-			wg           sync.WaitGroup
-			mu           sync.Mutex
-			rejectReason string
-		)
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for d := range jobCh {
-					mu.Lock()
-					aborted := rejectReason != ""
-					mu.Unlock()
-					if aborted {
-						return
-					}
-					data, err := a.BlobStore.Get(d)
-					mu.Lock()
-					if rejectReason != "" {
-						mu.Unlock()
-						return
-					}
-					if err != nil {
-						if errors.Is(err, model.ErrCorruptedBlob) {
-							rejectReason = "CORRUPTED_BLOB: " + err.Error()
-						} else {
-							rejectReason = "BLOB_READ_ERROR: " + err.Error()
-						}
-						mu.Unlock()
-						return
-					}
-					if data == nil {
-						rejectReason = "BLOB_MISSING: " + d
-						mu.Unlock()
-						return
-					}
-					blobCache[d] = data
-					mu.Unlock()
-				}
-			}()
-		}
-		wg.Wait()
-		if rejectReason != "" {
-			return 0, 0, rejectReason
-		}
-	}
-
 	var totalBytes int64
 	for _, entry := range manifest.Files {
-		data := blobCache[entry.BlobDigest]
+		if err, hasErr := blobErrs[entry.BlobDigest]; hasErr {
+			if errors.Is(err, model.ErrCorruptedBlob) {
+				return 0, 0, "CORRUPTED_BLOB: " + err.Error()
+			}
+			return 0, 0, "BLOB_READ_ERROR: " + err.Error()
+		}
+		data, ok := blobCache[entry.BlobDigest]
+		if !ok {
+			return 0, 0, "BLOB_MISSING: " + entry.BlobDigest
+		}
 		totalBytes += int64(len(data))
 		if totalBytes > a.Limits.MaxUncompressedBytesPerArtifact {
 			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
