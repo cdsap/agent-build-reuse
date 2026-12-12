@@ -36,8 +36,8 @@ jobs:
           ./gradlew $TASKS --no-build-cache --no-daemon --console=plain | tee /tmp/cold.log
           END_MS=$(date +%s%3N)
           BUILD_MS=$((END_MS - START_MS))
-          EXECUTED=$(grep -E '^> Task :' /tmp/cold.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' | wc -l | tr -d ' ')
-          UTD=$(grep -E '^> Task :.*UP-TO-DATE' /tmp/cold.log | wc -l | tr -d ' ')
+          EXECUTED=$( (grep -E '^> Task :' /tmp/cold.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/cold.log || true) | wc -l | tr -d ' ')
           echo "### Cold CI Baseline (\`--no-build-cache\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
@@ -199,8 +199,8 @@ jobs:
           BUILD_MS=$((END_MS - START_MS))
           RESTORE_MS="${{ steps.abr.outputs.duration-ms }}"
           TOTAL_MS=$((BUILD_MS + RESTORE_MS))
-          EXECUTED=$(grep -E '^> Task :' /tmp/restored.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' | wc -l | tr -d ' ')
-          UTD=$(grep -E '^> Task :.*UP-TO-DATE' /tmp/restored.log | wc -l | tr -d ' ')
+          EXECUTED=$( (grep -E '^> Task :' /tmp/restored.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/restored.log || true) | wc -l | tr -d ' ')
 
           echo "### CI Consumer: Restored Checkpoint (\`incremental-experimental\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Checkpoint:** \`${{ steps.abr.outputs.checkpoint-id }}\` (\`${{ steps.abr.outputs.restored-artifacts }}\` artifacts, \`${{ steps.abr.outputs.reason }}\`)" >> "$GITHUB_STEP_SUMMARY"
@@ -251,8 +251,8 @@ jobs:
           ./gradlew $TASKS --build-cache --no-daemon --init-script "$RUNNER_TEMP/abr-read-cache.init.gradle.kts" --console=plain | tee /tmp/http-cache.log
           END_MS=$(date +%s%3N)
           BUILD_MS=$((END_MS - START_MS))
-          EXECUTED=$(grep -E '^> Task :' /tmp/http-cache.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' | wc -l | tr -d ' ')
-          FROM_CACHE=$(grep -E '^> Task :.*FROM-CACHE' /tmp/http-cache.log | wc -l | tr -d ' ')
+          EXECUTED=$( (grep -E '^> Task :' /tmp/http-cache.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/http-cache.log || true) | wc -l | tr -d ' ')
 
           echo "### CI Consumer: Standard Gradle \`HttpBuildCache\` (Cloud Run + GCS)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
