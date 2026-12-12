@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
@@ -15,8 +17,9 @@ import (
 )
 
 const (
-	KindCASFileManifest          = "CAS_FILE_MANIFEST"
-	KindIncrementalHistoryCAS    = "INCREMENTAL_HISTORY_CAS_MANIFEST"
+	KindCASFileManifest       = "CAS_FILE_MANIFEST"
+	KindIncrementalHistoryCAS = "INCREMENTAL_HISTORY_CAS_MANIFEST"
+	DefaultCASConcurrency     = 16
 )
 
 // CASFileEntry describes one regular file stored by SHA-256 content digest.
@@ -47,12 +50,28 @@ type CASCaptureReport struct {
 // content-addressed file blobs with single-round-trip batched presence queries
 // (store.BatchBlobPresenceStore.FindMissing) when backed by a remote CAS server.
 type ContentAddressedAdapter struct {
-	BlobStore store.BlobStore
-	Limits    RestoreLimits
+	BlobStore   store.BlobStore
+	Limits      RestoreLimits
+	Concurrency int
 }
 
 func NewContentAddressedAdapter(bs store.BlobStore) *ContentAddressedAdapter {
-	return &ContentAddressedAdapter{BlobStore: bs, Limits: DefaultRestoreLimits()}
+	return &ContentAddressedAdapter{
+		BlobStore:   bs,
+		Limits:      DefaultRestoreLimits(),
+		Concurrency: DefaultCASConcurrency,
+	}
+}
+
+func (a *ContentAddressedAdapter) workerCount(items int) int {
+	n := a.Concurrency
+	if n <= 0 {
+		n = DefaultCASConcurrency
+	}
+	if items < n {
+		return items
+	}
+	return n
 }
 
 // IsCASArtifact reports whether art is a content-addressed file manifest rather than a ZIP archive.
@@ -174,6 +193,7 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 		return CASCaptureReport{}, err
 	}
 
+	var toUpload []string
 	for _, d := range uniqueDigests {
 		data := blobPayloads[d]
 		if !missingSet[d] {
@@ -181,11 +201,55 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 			rep.DeduplicatedBytes += int64(len(data))
 			continue
 		}
-		if _, err := a.BlobStore.Put(data); err != nil {
-			return CASCaptureReport{}, err
+		toUpload = append(toUpload, d)
+	}
+
+	if len(toUpload) > 0 {
+		workers := a.workerCount(len(toUpload))
+		jobCh := make(chan string, len(toUpload))
+		for _, d := range toUpload {
+			jobCh <- d
 		}
-		rep.UploadedBlobs++
-		rep.UploadedBytes += int64(len(data))
+		close(jobCh)
+
+		var (
+			wg            sync.WaitGroup
+			errMu         sync.Mutex
+			firstErr      error
+			uploadedBlobs atomic.Int64
+			uploadedBytes atomic.Int64
+		)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for d := range jobCh {
+					errMu.Lock()
+					failed := firstErr != nil
+					errMu.Unlock()
+					if failed {
+						return
+					}
+					data := blobPayloads[d]
+					if _, err := a.BlobStore.Put(data); err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+						return
+					}
+					uploadedBlobs.Add(1)
+					uploadedBytes.Add(int64(len(data)))
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return CASCaptureReport{}, firstErr
+		}
+		rep.UploadedBlobs += int(uploadedBlobs.Load())
+		rep.UploadedBytes += uploadedBytes.Load()
 	}
 
 	for _, root := range roots {
@@ -334,7 +398,9 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 	}
 	defer os.RemoveAll(stagingRoot)
 
-	var totalBytes int64
+	// Pre-validate all manifest paths and collect unique uncached blob digests BEFORE downloading.
+	var toFetch []string
+	seenFetch := map[string]bool{}
 	for _, entry := range manifest.Files {
 		if _, err := model.RequireValidLogicalPath(entry.Path); err != nil {
 			return 0, 0, "PATH_TRAVERSAL: " + entry.Path
@@ -345,21 +411,70 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 		if entry.Path != ownedLogicalRoot && !strings.HasPrefix(entry.Path, ownedLogicalRoot+"/") {
 			return 0, 0, fmt.Sprintf("OUTSIDE_OWNED_ROOT: %s not under %s", entry.Path, ownedLogicalRoot)
 		}
-		data, cached := blobCache[entry.BlobDigest]
-		if !cached {
-			var err error
-			data, err = a.BlobStore.Get(entry.BlobDigest)
-			if err != nil {
-				if errors.Is(err, model.ErrCorruptedBlob) {
-					return 0, 0, "CORRUPTED_BLOB: " + err.Error()
-				}
-				return 0, 0, "BLOB_READ_ERROR: " + err.Error()
-			}
-			if data == nil {
-				return 0, 0, "BLOB_MISSING: " + entry.BlobDigest
-			}
-			blobCache[entry.BlobDigest] = data
+		if _, cached := blobCache[entry.BlobDigest]; !cached && !seenFetch[entry.BlobDigest] {
+			seenFetch[entry.BlobDigest] = true
+			toFetch = append(toFetch, entry.BlobDigest)
 		}
+	}
+
+	if len(toFetch) > 0 {
+		workers := a.workerCount(len(toFetch))
+		jobCh := make(chan string, len(toFetch))
+		for _, d := range toFetch {
+			jobCh <- d
+		}
+		close(jobCh)
+
+		var (
+			wg           sync.WaitGroup
+			mu           sync.Mutex
+			rejectReason string
+		)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for d := range jobCh {
+					mu.Lock()
+					aborted := rejectReason != ""
+					mu.Unlock()
+					if aborted {
+						return
+					}
+					data, err := a.BlobStore.Get(d)
+					mu.Lock()
+					if rejectReason != "" {
+						mu.Unlock()
+						return
+					}
+					if err != nil {
+						if errors.Is(err, model.ErrCorruptedBlob) {
+							rejectReason = "CORRUPTED_BLOB: " + err.Error()
+						} else {
+							rejectReason = "BLOB_READ_ERROR: " + err.Error()
+						}
+						mu.Unlock()
+						return
+					}
+					if data == nil {
+						rejectReason = "BLOB_MISSING: " + d
+						mu.Unlock()
+						return
+					}
+					blobCache[d] = data
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if rejectReason != "" {
+			return 0, 0, rejectReason
+		}
+	}
+
+	var totalBytes int64
+	for _, entry := range manifest.Files {
+		data := blobCache[entry.BlobDigest]
 		totalBytes += int64(len(data))
 		if totalBytes > a.Limits.MaxUncompressedBytesPerArtifact {
 			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"

@@ -156,3 +156,79 @@ func TestContentAddressedAdapterBatchedCasDeduplicationAndRestore(t *testing.T) 
 		t.Fatalf("expected protected source collision rejection, got %+v", evilRep)
 	}
 }
+
+func TestContentAddressedAdapterConcurrentFanOut(t *testing.T) {
+	tmp := t.TempDir()
+	repoID := "org/cas-concurrent"
+
+	srv := server.NewScopedServer(
+		store.NewLocalObjectStore(filepath.Join(tmp, "backing")),
+		[]server.ScopedToken{
+			{Token: "prod-tok", Subject: "agent", RepositoryID: repoID, Namespace: "default", Roles: []string{server.RoleProducerWrite, server.RoleCIRead}},
+		},
+		"sec",
+	)
+	srv.Logger = nil
+	httpSrv := httptest.NewServer(srv.Handler())
+	defer httpSrv.Close()
+
+	remote, err := store.NewHttpRemoteCheckpointStore(httpSrv.URL, repoID, "default", "prod-tok", "sec")
+	if err != nil {
+		t.Fatalf("NewHttpRemoteCheckpointStore: %v", err)
+	}
+	remote.Client = httpSrv.Client()
+
+	ws := filepath.Join(tmp, "ws")
+	outDir := filepath.Join(ws, "app/build/classes")
+	_ = os.MkdirAll(outDir, 0o755)
+	const numFiles = 64
+	for i := 0; i < numFiles; i++ {
+		_ = os.WriteFile(filepath.Join(outDir, fmt.Sprintf("Class$%03d.class", i)), []byte(fmt.Sprintf("bytecode-%03d", i)), 0o644)
+	}
+
+	compat := model.CompatibilityRequirements{
+		GradleVersion:    "9.7.1",
+		JavaMajorVersion: "21",
+		JavaVendor:       "Temurin",
+		OSFamily:         "linux",
+		OSArch:           "amd64",
+		PluginVersions:   map[string]string{},
+	}
+
+	adapter := NewContentAddressedAdapter(remote)
+	rep1, err := adapter.Capture(CaptureRequest{
+		WorkspaceDir:        ws,
+		Profile:             ProfileOutputsOnly,
+		Compatibility:       compat,
+		AllowedLogicalPaths: []string{"app/build/classes"},
+	})
+	if err != nil || rep1.UploadedBlobs != numFiles || rep1.DeduplicatedBlobs != 0 {
+		t.Fatalf("concurrent capture 1 failed: rep=%+v err=%v", rep1, err)
+	}
+
+	// Second capture deduplicates all 64 blobs in a single concurrent /cas/missing call
+	rep2, err := adapter.Capture(CaptureRequest{
+		WorkspaceDir:        ws,
+		Profile:             ProfileOutputsOnly,
+		Compatibility:       compat,
+		AllowedLogicalPaths: []string{"app/build/classes"},
+	})
+	if err != nil || rep2.UploadedBlobs != 0 || rep2.DeduplicatedBlobs != numFiles {
+		t.Fatalf("concurrent capture 2 expected 0 uploaded / %d dedup, got rep=%+v err=%v", numFiles, rep2, err)
+	}
+
+	ciWs := filepath.Join(tmp, "ci-ws")
+	_ = os.MkdirAll(ciWs, 0o755)
+	restoreRep := adapter.Restore(RestoreRequest{
+		WorkspaceDir:         ciWs,
+		Artifacts:            rep1.Artifacts,
+		CurrentCompatibility: compat,
+	})
+	if len(restoreRep.RestoredArtifacts) != 1 || restoreRep.RestoredFiles != numFiles {
+		t.Fatalf("concurrent restore failed: %+v", restoreRep)
+	}
+	got, err := os.ReadFile(filepath.Join(ciWs, "app/build/classes/Class$063.class"))
+	if err != nil || string(got) != "bytecode-063" {
+		t.Fatalf("restored file mismatch: %q (%v)", string(got), err)
+	}
+}

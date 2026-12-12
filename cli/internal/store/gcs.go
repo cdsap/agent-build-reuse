@@ -168,7 +168,10 @@ func NewGCSObjectStore(bucket, prefix string) *GCSObjectStore {
 		Prefix:        prefix,
 		BaseURL:       "https://storage.googleapis.com",
 		TokenProvider: NewMetadataTokenProvider(),
-		Client:        &http.Client{Timeout: 60 * time.Second},
+		Client: &http.Client{
+			Timeout:   60 * time.Second,
+			Transport: newPooledTransport(),
+		},
 	}
 }
 
