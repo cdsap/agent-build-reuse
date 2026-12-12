@@ -555,6 +555,9 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 	})
 	fmt.Fprintf(stdout, "CI restore: restored=%v checkpoint=%s artifacts=%d reason=%s fallback=%v\n",
 		res.Restored, res.CheckpointID, res.RestoredArtifacts, res.Reason, res.FallbackToNormalBuild)
+	if len(res.DeclinedArtifacts) > 0 {
+		fmt.Fprintf(stdout, "CI restore declined: %v\n", res.DeclinedArtifacts)
+	}
 	// Fail-open in CI: missing/unavailable remote checkpoint falls back cleanly to normal Gradle build
 	return 0
 }

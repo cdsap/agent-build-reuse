@@ -31,10 +31,17 @@ func TestCanonicalMarshalAndHMAC(t *testing.T) {
 }
 
 func TestIdentifiersAndLogicalPaths(t *testing.T) {
-	if _, err := RequireValidLogicalPath("app/build/libs"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	for _, good := range []string{
+		"app/build/libs",
+		"core/build/classes/kotlin/main/com/example/Foo$Companion.class",
+		"core/build/classes/kotlin/main/com/example/Model$$serializer.class",
+		".gradle/9.7.1/executionHistory/executionHistory.bin",
+	} {
+		if _, err := RequireValidLogicalPath(good); err != nil {
+			t.Fatalf("unexpected error for valid path %q: %v", good, err)
+		}
 	}
-	for _, bad := range []string{"", "/etc/passwd", "app/../secret", `a\b`, "a/\x00b"} {
+	for _, bad := range []string{"", "   ", "/etc/passwd", "app/../secret", `a\b`, "a/\x00b", "C:foo/bar", "a//b", "a/./b", "a/\nb"} {
 		if _, err := RequireValidLogicalPath(bad); err == nil {
 			t.Fatalf("expected invalid logical path %q to fail", bad)
 		}

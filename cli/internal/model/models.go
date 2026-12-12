@@ -39,9 +39,9 @@ var (
 	idRegex         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	repoIDRegex     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
 	gitObjRegex     = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
-	sha256HexRegex  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	cacheKeyRegex   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`)
-	logicalSegRegex = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
+	sha256HexRegex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	cacheKeyRegex     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`)
+	windowsDriveRegex = regexp.MustCompile(`^[A-Za-z]:`)
 )
 
 // Domain models matching Kotlin core schema v1 JSON serialization byte-for-byte.
@@ -477,8 +477,13 @@ func RequireValidCacheKey(key string) error {
 }
 
 func RequireValidLogicalPath(raw string) (string, error) {
-	if raw == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || strings.ContainsRune(raw, 0) {
+	if strings.TrimSpace(raw) == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || strings.ContainsRune(raw, 0) || windowsDriveRegex.MatchString(raw) {
 		return "", fmt.Errorf("%w: logicalPath=%q", ErrInvalidID, raw)
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("%w: control char in logicalPath=%q", ErrInvalidID, raw)
+		}
 	}
 	trimmed := strings.TrimSuffix(raw, "/")
 	if trimmed == "" {
@@ -486,7 +491,7 @@ func RequireValidLogicalPath(raw string) (string, error) {
 	}
 	parts := strings.Split(trimmed, "/")
 	for _, seg := range parts {
-		if seg == "" || seg == "." || seg == ".." || !logicalSegRegex.MatchString(seg) {
+		if seg == "" || seg == "." || seg == ".." {
 			return "", fmt.Errorf("%w: unsafe logicalPath=%q", ErrInvalidID, raw)
 		}
 	}
