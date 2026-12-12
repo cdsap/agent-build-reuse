@@ -198,6 +198,94 @@ class StagingBuildCacheIntegrationTest {
         }
     }
 
+    @Test
+    fun `propagates upstreamAuthHeader from Gradle property to authenticated HTTP cache`(@TempDir temp: Path) {
+        val entries = ConcurrentHashMap<String, ByteArray>()
+        val expectedAuth = "Bearer upstream-secret-token"
+        val authHits = AtomicInteger(0)
+        val authRejects = AtomicInteger(0)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/cache/") { exchange ->
+            val key = exchange.requestURI.path.removePrefix("/cache/")
+            val auth = exchange.requestHeaders.getFirst("Authorization")
+            when (exchange.requestMethod) {
+                "PUT" -> {
+                    entries[key] = exchange.requestBody.readAllBytes()
+                    exchange.sendResponseHeaders(201, -1)
+                }
+                "GET" -> {
+                    if (auth != expectedAuth) {
+                        authRejects.incrementAndGet()
+                        exchange.sendResponseHeaders(401, -1)
+                    } else {
+                        val data = entries[key]
+                        if (data == null) {
+                            exchange.sendResponseHeaders(404, -1)
+                        } else {
+                            authHits.incrementAndGet()
+                            exchange.sendResponseHeaders(200, data.size.toLong())
+                            exchange.responseBody.use { it.write(data) }
+                        }
+                    }
+                }
+                else -> exchange.sendResponseHeaders(405, -1)
+            }
+            exchange.close()
+        }
+        server.start()
+        val upstreamUrl = "http://127.0.0.1:${server.address.port}/cache/"
+
+        try {
+            // Seed cache entry via a first build and upload staged entry
+            val producerDir = temp.resolve("producer")
+            val producerStaging = temp.resolve("producer-staging")
+            createCacheableProject(producerDir, withPlugin = true)
+            GradleRunner.create()
+                .withProjectDir(producerDir.toFile())
+                .withPluginClasspath()
+                .withArguments(
+                    ":compileJava",
+                    "--build-cache",
+                    "-PagentBuildReuse.stagingCache.enabled=true",
+                    "-PagentBuildReuse.stagingCache.dir=$producerStaging"
+                )
+                .build()
+
+            val stagingStore = StagingCacheStore(producerStaging)
+            val client = HttpClient.newHttpClient()
+            stagingStore.listEntries().forEach { entry ->
+                val bytes = stagingStore.readVerified(entry.nativeKey)!!.second
+                val req = HttpRequest.newBuilder(URI.create("$upstreamUrl${entry.nativeKey}"))
+                    .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
+                    .build()
+                assertEquals(201, client.send(req, HttpResponse.BodyHandlers.discarding()).statusCode())
+            }
+
+            // Consumer with upstreamToken gets authenticated FROM-CACHE hit
+            val consumerDir = temp.resolve("consumer-auth")
+            val consumerStaging = temp.resolve("consumer-staging")
+            createCacheableProject(consumerDir, withPlugin = true)
+            val authedBuild = GradleRunner.create()
+                .withProjectDir(consumerDir.toFile())
+                .withPluginClasspath()
+                .withArguments(
+                    ":compileJava",
+                    "--build-cache",
+                    "-PagentBuildReuse.stagingCache.enabled=true",
+                    "-PagentBuildReuse.stagingCache.dir=$consumerStaging",
+                    "-PagentBuildReuse.stagingCache.upstreamUrl=$upstreamUrl",
+                    "-PagentBuildReuse.stagingCache.upstreamToken=upstream-secret-token"
+                )
+                .build()
+            assertEquals(TaskOutcome.FROM_CACHE, authedBuild.task(":compileJava")?.outcome)
+            assertTrue(authHits.get() >= 1, "Expected at least one authenticated upstream GET hit")
+            assertEquals(0, authRejects.get(), "Expected zero 401 rejections when token is configured")
+        } finally {
+            server.stop(0)
+        }
+    }
+
     private fun startHttpCache(
         entries: ConcurrentHashMap<String, ByteArray>,
         putCount: AtomicInteger,
