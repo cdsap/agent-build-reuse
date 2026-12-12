@@ -41,6 +41,8 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 			s.mapError(w, r, tok.Subject, err)
 			return
 		}
+		s.Metrics.BlobUploads.Add(1)
+		s.Metrics.BlobBytesUploaded.Add(int64(len(data)))
 		s.respondText(w, r, tok.Subject, http.StatusCreated, digest)
 
 	case http.MethodGet:
@@ -50,6 +52,7 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 			return
 		}
 		if data == nil {
+			s.Metrics.BlobMisses.Add(1)
 			s.respondText(w, r, tok.Subject, http.StatusNotFound, "Not found")
 			return
 		}
@@ -57,6 +60,8 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 			s.respondText(w, r, tok.Subject, http.StatusUnprocessableEntity, fmt.Sprintf("Corrupted blob %s (actual %s)", digest, actual))
 			return
 		}
+		s.Metrics.BlobHits.Add(1)
+		s.Metrics.BlobBytesDownloaded.Add(int64(len(data)))
 		s.respondBytes(w, r, tok.Subject, http.StatusOK, data, "application/octet-stream")
 
 	case http.MethodHead:
@@ -112,8 +117,12 @@ func (s *ScopedServer) handleCas(w http.ResponseWriter, r *http.Request, tok *Sc
 			}
 			if !exists {
 				missing = append(missing, d)
+				s.Metrics.CasMissingMisses.Add(1)
+			} else {
+				s.Metrics.CasMissingHits.Add(1)
 			}
 		}
+		s.Metrics.CasMissingQueries.Add(1)
 		sort.Strings(missing)
 		respBytes, err := model.CanonicalMarshal(model.BatchMissingResponse{
 			SchemaVersion:  model.SchemaVersionV1,

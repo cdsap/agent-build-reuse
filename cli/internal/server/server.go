@@ -33,10 +33,12 @@ type AuditRecord struct {
 type ScopedServer struct {
 	Objects         store.ObjectStore
 	Tokens          []ScopedToken
+	OIDCVerifier    *GitHubOIDCVerifier
 	SigningSecret   string
 	MaxBodyBytes    int64
 	MaxAuditEntries int // <= 0 streams to Logger without retaining entries in memory
 	Logger          *log.Logger
+	Metrics         ServerMetrics
 
 	mu       sync.Mutex
 	auditLog []AuditRecord
@@ -71,9 +73,28 @@ func (s *ScopedServer) Handler() http.Handler {
 	mux.HandleFunc("/healthz", healthHandler)
 	mux.HandleFunc("/health", healthHandler)
 	mux.HandleFunc("/v1/health", healthHandler)
+	mux.HandleFunc("/v1/metrics", s.handleMetrics)
 	mux.HandleFunc("/v1/repos/", s.handleRepos)
 	mux.HandleFunc("/cache/", s.handleGradleCache)
 	return mux
+}
+
+func (s *ScopedServer) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		s.respondText(w, r, "anonymous", http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	tok := s.authenticate(r, false)
+	if tok == nil {
+		s.respondText(w, r, "anonymous", http.StatusUnauthorized, "Missing or invalid bearer token")
+		return
+	}
+	payload, err := json.Marshal(s.Metrics.Snapshot())
+	if err != nil {
+		s.respondText(w, r, tok.Subject, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.respondBytes(w, r, tok.Subject, http.StatusOK, payload, "application/json")
 }
 
 func (s *ScopedServer) handleRepos(w http.ResponseWriter, r *http.Request) {
