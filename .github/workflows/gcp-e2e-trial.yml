@@ -133,6 +133,35 @@ jobs:
             --bind-commit HEAD | tee /tmp/capture.log
           END_MS=$(date +%s%3N)
           CAP_MS=$((END_MS - START_MS))
+
+          if [[ "${{ inputs.transport || 'archive' }}" == "cas" ]]; then
+            echo "==> Verifying 2nd CAS capture achieves 100% POST /cas/missing deduplication..."
+            DEDUP_START_MS=$(date +%s%3N)
+            "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+              --repo "${{ github.repository }}" \
+              --namespace default \
+              --transport cas \
+              --profile incremental-experimental \
+              --gradle-version "$GRADLE_VERSION" \
+              --java-major "$JAVA_MAJOR" \
+              --java-vendor "$JAVA_VENDOR" \
+              --os-family linux \
+              --os-arch amd64 \
+              --path core/build \
+              --path project-state/build \
+              --path test-evidence/build \
+              --path gradle-integration/build \
+              --path .gradle/9.7.1/executionHistory \
+              --path .gradle/9.7.1/fileHashes \
+              --path .gradle/9.7.1/fileChanges \
+              --path .gradle/9.7.1/checksums \
+              --path .gradle/buildOutputCleanup \
+              --remote "$ABR_SERVER_URL" | tee /tmp/capture-dedup.log
+            DEDUP_END_MS=$(date +%s%3N)
+            echo "2nd CAS capture (dedup) took $((DEDUP_END_MS - DEDUP_START_MS))ms"
+            grep -q "uploadedBlobs=0 " /tmp/capture-dedup.log
+          fi
+
           echo "### Remote Dev Agent Producer (Cloud Run + GCS)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Agent Gradle build (with HTTP cache push):** \`${PRODUCER_BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Capture + upload + sign + bind:** \`${CAP_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
@@ -263,3 +292,106 @@ jobs:
           echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${FROM_CACHE} FROM-CACHE\`" >> "$GITHUB_STEP_SUMMARY"
           test "$FROM_CACHE" -ge 3
+
+  # 5. Keyless GitHub Actions OIDC JWT consumer (NO static CI token secret!) + /v1/health + /v1/metrics check
+  ci-consumer-oidc-keyless:
+    needs: [remote-dev-agent, ci-consumer-http-cache]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo-src
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Move checkout to matching fixed workspace path
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          cp -a "$GITHUB_WORKSPACE/repo-src" "$FIXED_WORKSPACE"
+
+      - name: Mint keyless GitHub Actions OIDC JWT and verify /v1/health + HTTP 403 write block
+        id: oidc
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+        run: |
+          set -euo pipefail
+          # 1. Verify external Cloud Run /v1/health endpoint
+          HEALTH="$(curl -fsS "${ABR_SERVER_URL%/}/v1/health")"
+          echo "GET /v1/health -> $HEALTH"
+          echo "$HEALTH" | grep -q '"status":"ok"'
+
+          # 2. Mint short-lived RS256 GitHub Actions OIDC JWT for audience=agent-build-reuse
+          OIDC_JWT="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+          echo "::add-mask::${OIDC_JWT}"
+          echo "jwt=${OIDC_JWT}" >> "$GITHUB_OUTPUT"
+
+          # 3. Verify keyless OIDC JWT is strictly read-only (HTTP 403 on write)
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer ${OIDC_JWT}" --data-binary "tamper" "${ABR_SERVER_URL%/}/cache/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+          echo "OIDC write attempt returned HTTP $CODE"
+          test "$CODE" = "403"
+
+      - name: Restore verified checkpoint via reusable Composite Action (keyless OIDC JWT)
+        id: abr
+        uses: ./repo-src/.github/actions/restore-checkpoint
+        with:
+          server-url: ${{ vars.ABR_SERVER_URL }}
+          ci-read-token: ${{ steps.oidc.outputs.jwt }}
+          signing-secret: ${{ secrets.ABR_SIGNING_SECRET }}
+          working-directory: /tmp/abr-workspace/agent-build-reuse
+          cli-source-dir: repo-src/cli
+          profile: incremental-experimental
+          allow-experimental-history: "true"
+          gradle-version: "9.7.1"
+          java-major: "21"
+          java-vendor: "Temurin"
+          os-family: "linux"
+          os-arch: "amd64"
+
+      - name: Verify keyless restore, Gradle UP-TO-DATE tasks, and /v1/metrics
+        working-directory: /tmp/abr-workspace/agent-build-reuse
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          OIDC_JWT: ${{ steps.oidc.outputs.jwt }}
+        run: |
+          set -euo pipefail
+          echo "OIDC restore outputs: restored=${{ steps.abr.outputs.restored }} checkpoint=${{ steps.abr.outputs.checkpoint-id }} artifacts=${{ steps.abr.outputs.restored-artifacts }} reason=${{ steps.abr.outputs.reason }} durationMs=${{ steps.abr.outputs.duration-ms }}"
+          test "${{ steps.abr.outputs.restored }}" = "true"
+
+          TASKS="${{ inputs.tasks || ':core:compileKotlin :core:compileTestKotlin :project-state:compileKotlin :test-evidence:compileKotlin :gradle-integration:compileKotlin' }}"
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --no-build-cache --no-daemon --console=plain | tee /tmp/oidc-restored.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+          EXECUTED=$( (grep -E '^> Task :' /tmp/oidc-restored.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/oidc-restored.log || true) | wc -l | tr -d ' ')
+
+          METRICS="$(curl -fsS -H "Authorization: Bearer ${OIDC_JWT}" "${ABR_SERVER_URL%/}/v1/metrics")"
+          echo "GET /v1/metrics -> $METRICS"
+          python3 - "$METRICS" "${{ inputs.transport || 'archive' }}" <<'PY'
+          import json, sys
+          m = json.loads(sys.argv[1])
+          transport = sys.argv[2]
+          assert m["oidcAuthSuccesses"] >= 2, f"expected oidcAuthSuccesses>=2, got {m}"
+          assert m["blobHits"] >= 1, f"expected blobHits>=1, got {m}"
+          print(f"Metrics assertions passed (transport={transport}, casMissingQueries={m['casMissingQueries']}, casMissingHits={m['casMissingHits']}, cacheHits={m['cacheHits']}):", json.dumps(m))
+          PY
+
+          echo "### CI Consumer: Keyless GitHub OIDC JWT + \`/v1/metrics\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Auth:** Short-lived RS256 GitHub OIDC JWT (zero static CI token; write blocked with \`HTTP 403\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Restore time:** \`${{ steps.abr.outputs.duration-ms }}ms\` (\`${{ steps.abr.outputs.restored-artifacts }}\` artifacts)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle build time:** \`${BUILD_MS}ms\` (\`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Live \`/v1/metrics\`:** \`${METRICS}\`" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$EXECUTED" = "0"
+          test "$UTD" -ge 6

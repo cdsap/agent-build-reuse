@@ -66,3 +66,15 @@ variable "gcs_prefix" {
   type        = string
   default     = "abr-v1"
 }
+
+variable "enable_github_oidc_auth" {
+  description = "Enable keyless GitHub Actions RS256 OIDC JWT verification on the Go Cloud Run server (grants CI_READ strictly for var.github_repository)."
+  type        = bool
+  default     = false
+}
+
+variable "github_oidc_audience" {
+  description = "Expected aud claim for GitHub Actions OIDC JWTs when enable_github_oidc_auth is true."
+  type        = string
+  default     = "agent-build-reuse"
+}
