@@ -154,7 +154,6 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 		eligible = append(eligible, art)
 	}
 
-	adapter := projectstate.NewArchiveProjectStateAdapter(c.BlobStore)
 	effectiveAllowExp := opts.AllowExperimentalHistory && opts.Profile == projectstate.ProfileIncrementalExperimental
 	wsAbs, _ := filepath.Abs(c.WorkspaceDir)
 	curWsDigest := model.SHA256String(filepath.Clean(wsAbs))
@@ -165,9 +164,10 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 	historyPathMismatch := false
 
 	for _, art := range eligible {
-		if failReason := adapter.CheckCompatibility(art, opts.Compatibility, curWsDigest, effectiveAllowExp); failReason != "" {
+		if failReason := projectstate.CheckArtifactCompatibility(art, opts.Compatibility, curWsDigest, effectiveAllowExp); failReason != "" {
 			skippedBefore[art.LogicalPath] = failReason
-			if failReason == "INCOMPATIBLE_WORKSPACE_PATH" && art.Kind == "INCREMENTAL_HISTORY_ARCHIVE" {
+			if failReason == "INCOMPATIBLE_WORKSPACE_PATH" &&
+				(art.Kind == "INCREMENTAL_HISTORY_ARCHIVE" || art.Kind == projectstate.KindIncrementalHistoryCAS) {
 				historyPathMismatch = true
 			}
 		} else {
@@ -236,7 +236,7 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 		}
 	}
 
-	rep := adapter.Restore(projectstate.RestoreRequest{
+	rep := projectstate.RestoreMixed(c.BlobStore, projectstate.RestoreRequest{
 		WorkspaceDir:             c.WorkspaceDir,
 		Artifacts:                compatible,
 		CurrentCompatibility:     opts.Compatibility,

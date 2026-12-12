@@ -232,6 +232,91 @@ func TestCiRestoreRemoteSignedPathGuardAndCostGate(t *testing.T) {
 	}
 }
 
+func TestCiRestoreCasHistoryPathMismatchAndRestore(t *testing.T) {
+	tmp := t.TempDir()
+	localStore := store.NewLocalFileStore(filepath.Join(tmp, "store"))
+	repoID := "cdsap/cas-hist"
+
+	prodDir := filepath.Join(tmp, "prod-cas")
+	_ = os.MkdirAll(prodDir, 0o755)
+	runGit(t, prodDir, "init")
+	runGit(t, prodDir, "config", "user.email", "test@example.com")
+	runGit(t, prodDir, "config", "user.name", "Test")
+	_ = os.WriteFile(filepath.Join(prodDir, "A.kt"), []byte("val a = 1\n"), 0o644)
+	runGit(t, prodDir, "add", "A.kt")
+	runGit(t, prodDir, "commit", "-m", "init")
+
+	_ = os.MkdirAll(filepath.Join(prodDir, "app/build/libs"), 0o755)
+	_ = os.WriteFile(filepath.Join(prodDir, "app/build/libs/app.jar"), []byte("cas-jar"), 0o644)
+	histDir := filepath.Join(prodDir, ".gradle/9.7.1/executionHistory")
+	_ = os.MkdirAll(histDir, 0o755)
+	_ = os.WriteFile(filepath.Join(histDir, "executionHistory.lock"), bytes.Repeat([]byte{1}, 24), 0o644)
+	_ = os.WriteFile(filepath.Join(histDir, "executionHistory.bin"), []byte("hist-bin"), 0o644)
+
+	compat := model.CompatibilityRequirements{
+		GradleVersion:    "9.7.1",
+		JavaMajorVersion: "21",
+		JavaVendor:       "Temurin",
+		OSFamily:         "linux",
+		OSArch:           "amd64",
+		PluginVersions:   map[string]string{},
+	}
+
+	casRep, err := projectstate.NewContentAddressedAdapter(localStore).Capture(projectstate.CaptureRequest{
+		WorkspaceDir:           prodDir,
+		Profile:                projectstate.ProfileIncrementalExperimental,
+		Compatibility:          compat,
+		AllowedLogicalPaths:    []string{"app/build/libs", ".gradle/9.7.1/executionHistory"},
+		RequireQuiescedHistory: true,
+	})
+	if err != nil || len(casRep.Artifacts) != 2 {
+		t.Fatalf("CAS capture failed: rep=%+v err=%v", casRep, err)
+	}
+	if _, err := projectstate.PublishCapturedCheckpoint(localStore, projectstate.PublishOptions{
+		WorkspaceDir:  prodDir,
+		RepositoryID:  repoID,
+		Namespace:     "default",
+		Profile:       projectstate.ProfileIncrementalExperimental,
+		Artifacts:     casRep.Artifacts,
+		BindCommitRef: "HEAD",
+	}); err != nil {
+		t.Fatalf("PublishCapturedCheckpoint: %v", err)
+	}
+
+	// Different workspace path skips INCREMENTAL_HISTORY_CAS_MANIFEST before download
+	otherDir := filepath.Join(tmp, "other-ci-path")
+	runGit(t, tmp, "clone", prodDir, otherDir)
+	otherCoord := NewCiRestoreCoordinator(otherDir, localStore, localStore, localStore)
+	resSkip := otherCoord.RestoreForCheckedOutCommit(CiRestoreOptions{
+		RepositoryID:             repoID,
+		CommitRef:                "HEAD",
+		Profile:                  projectstate.ProfileIncrementalExperimental,
+		Compatibility:            compat,
+		AllowExperimentalHistory: true,
+	})
+	if resSkip.Restored || resSkip.Reason != "WORKSPACE_PATH_MISMATCH_SKIPPED_BEFORE_DOWNLOAD" {
+		t.Fatalf("expected CAS history path mismatch skip, got %+v", resSkip)
+	}
+
+	// Same path wipes outputs + history and restores both CAS artifacts cleanly
+	_ = os.RemoveAll(filepath.Join(prodDir, "app"))
+	_ = os.RemoveAll(filepath.Join(prodDir, ".gradle"))
+	sameCoord := NewCiRestoreCoordinator(prodDir, localStore, localStore, localStore)
+	resOk := sameCoord.RestoreForCheckedOutCommit(CiRestoreOptions{
+		RepositoryID:             repoID,
+		CommitRef:                "HEAD",
+		Profile:                  projectstate.ProfileIncrementalExperimental,
+		Compatibility:            compat,
+		AllowExperimentalHistory: true,
+	})
+	if !resOk.Restored || resOk.RestoredArtifacts != 2 {
+		t.Fatalf("expected 2 CAS artifacts restored, got %+v", resOk)
+	}
+	if b, err := os.ReadFile(filepath.Join(prodDir, "app/build/libs/app.jar")); err != nil || string(b) != "cas-jar" {
+		t.Fatalf("restored CAS jar mismatch: %q %v", string(b), err)
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)

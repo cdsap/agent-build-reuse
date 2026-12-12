@@ -55,6 +55,49 @@ func NewContentAddressedAdapter(bs store.BlobStore) *ContentAddressedAdapter {
 	return &ContentAddressedAdapter{BlobStore: bs, Limits: DefaultRestoreLimits()}
 }
 
+// IsCASArtifact reports whether art is a content-addressed file manifest rather than a ZIP archive.
+func IsCASArtifact(art model.StateArtifact) bool {
+	return art.Kind == KindCASFileManifest || art.Kind == KindIncrementalHistoryCAS
+}
+
+// RestoreMixed dispatches each StateArtifact in req to ContentAddressedAdapter or
+// ArchiveProjectStateAdapter according to its Kind, merging the combined report.
+func RestoreMixed(bs store.BlobStore, req RestoreRequest) RestoreReport {
+	t0 := time.Now()
+	var archiveArts, casArts []model.StateArtifact
+	for _, art := range req.Artifacts {
+		if IsCASArtifact(art) {
+			casArts = append(casArts, art)
+		} else {
+			archiveArts = append(archiveArts, art)
+		}
+	}
+	merged := RestoreReport{
+		RestoredArtifacts: []model.StateArtifact{},
+		DeclinedReasons:   map[string]string{},
+	}
+	mergeInto := func(sub RestoreReport) {
+		merged.RestoredArtifacts = append(merged.RestoredArtifacts, sub.RestoredArtifacts...)
+		for k, v := range sub.DeclinedReasons {
+			merged.DeclinedReasons[k] = v
+		}
+		merged.RestoredFiles += sub.RestoredFiles
+		merged.RestoredBytes += sub.RestoredBytes
+	}
+	if len(archiveArts) > 0 {
+		subReq := req
+		subReq.Artifacts = archiveArts
+		mergeInto(NewArchiveProjectStateAdapter(bs).Restore(subReq))
+	}
+	if len(casArts) > 0 {
+		subReq := req
+		subReq.Artifacts = casArts
+		mergeInto(NewContentAddressedAdapter(bs).Restore(subReq))
+	}
+	merged.DurationMs = time.Since(t0).Milliseconds()
+	return merged
+}
+
 func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport, error) {
 	t0 := time.Now()
 	wsAbs, err := filepath.Abs(req.WorkspaceDir)
