@@ -1,0 +1,158 @@
+name: "Restore Agent Build Reuse Checkpoint"
+description: "Verify and restore an HMAC-signed, tree-matched Gradle build checkpoint from a remote Agent Build Reuse server (fail-open)."
+
+inputs:
+  server-url:
+    description: "Base URL of the remote agent-build-reuse-server (e.g. Cloud Run URL)."
+    required: true
+  ci-read-token:
+    description: "Read-only scoped CI token (CI_READ role)."
+    required: true
+  signing-secret:
+    description: "HMAC-SHA256 manifest verification secret."
+    required: true
+  working-directory:
+    description: "Checked-out repository directory to restore into."
+    required: false
+    default: "."
+  repository:
+    description: "Logical repository ID (owner/repo)."
+    required: false
+    default: "${{ github.repository }}"
+  namespace:
+    description: "Checkpoint namespace."
+    required: false
+    default: "default"
+  commit:
+    description: "Git commit ref/SHA to restore for."
+    required: false
+    default: "HEAD"
+  profile:
+    description: "Restore profile: outputs-only or incremental-experimental."
+    required: false
+    default: "outputs-only"
+  allow-experimental-history:
+    description: "Allow restoring .gradle incremental execution history when workspace path and toolchain match."
+    required: false
+    default: "false"
+  gradle-version:
+    description: "Expected Gradle version."
+    required: false
+    default: "9.7.1"
+  java-major:
+    description: "Expected Java major version."
+    required: false
+    default: "21"
+  java-vendor:
+    description: "Expected Java vendor."
+    required: false
+    default: "Temurin"
+  os-family:
+    description: "Expected OS family (linux, mac, windows)."
+    required: false
+    default: "linux"
+  os-arch:
+    description: "Expected CPU architecture (amd64, aarch64)."
+    required: false
+    default: "amd64"
+  cli-binary:
+    description: "Optional path to a prebuilt agent-build-reuse CLI binary. If omitted, builds from cli-source-dir."
+    required: false
+    default: ""
+  cli-source-dir:
+    description: "Path to the agent-build-reuse Go cli/ source directory when cli-binary is not provided."
+    required: false
+    default: "cli"
+
+outputs:
+  restored:
+    description: "Whether a verified checkpoint was restored (true/false)."
+    value: ${{ steps.restore.outputs.restored }}
+  checkpoint-id:
+    description: "Restored checkpoint ID (if any)."
+    value: ${{ steps.restore.outputs.checkpoint_id }}
+  restored-artifacts:
+    description: "Number of restored state artifacts."
+    value: ${{ steps.restore.outputs.restored_artifacts }}
+  reason:
+    description: "Machine-readable restore status or fallback reason."
+    value: ${{ steps.restore.outputs.reason }}
+  duration-ms:
+    description: "Restore wall-clock duration in milliseconds."
+    value: ${{ steps.restore.outputs.duration_ms }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve or build agent-build-reuse CLI
+      id: cli
+      shell: bash
+      env:
+        INPUT_CLI_BINARY: ${{ inputs.cli-binary }}
+        INPUT_CLI_SOURCE_DIR: ${{ inputs.cli-source-dir }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$INPUT_CLI_BINARY" && -x "$INPUT_CLI_BINARY" ]]; then
+          echo "bin=$INPUT_CLI_BINARY" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        OUT_BIN="${RUNNER_TEMP}/agent-build-reuse"
+        if [[ ! -x "$OUT_BIN" ]]; then
+          (cd "$INPUT_CLI_SOURCE_DIR" && CGO_ENABLED=0 go build -o "$OUT_BIN" ./cmd/agent-build-reuse)
+        fi
+        echo "bin=$OUT_BIN" >> "$GITHUB_OUTPUT"
+
+    - name: Restore verified checkpoint
+      id: restore
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ABR_BIN: ${{ steps.cli.outputs.bin }}
+        ABR_SERVER_URL: ${{ inputs.server-url }}
+        AGENT_BUILD_REUSE_CI_TOKEN: ${{ inputs.ci-read-token }}
+        AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ inputs.signing-secret }}
+        INPUT_REPO: ${{ inputs.repository }}
+        INPUT_NS: ${{ inputs.namespace }}
+        INPUT_COMMIT: ${{ inputs.commit }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_ALLOW_EXP: ${{ inputs.allow-experimental-history }}
+        INPUT_GRADLE_VER: ${{ inputs.gradle-version }}
+        INPUT_JAVA_MAJOR: ${{ inputs.java-major }}
+        INPUT_JAVA_VENDOR: ${{ inputs.java-vendor }}
+        INPUT_OS_FAMILY: ${{ inputs.os-family }}
+        INPUT_OS_ARCH: ${{ inputs.os-arch }}
+      run: |
+        set -euo pipefail
+        START_MS=$(date +%s%3N)
+        ARGS=(
+          restore
+          --repo "$INPUT_REPO"
+          --namespace "$INPUT_NS"
+          --commit "$INPUT_COMMIT"
+          --remote "$ABR_SERVER_URL"
+          --profile "$INPUT_PROFILE"
+          --gradle-version "$INPUT_GRADLE_VER"
+          --java-major "$INPUT_JAVA_MAJOR"
+          --java-vendor "$INPUT_JAVA_VENDOR"
+          --os-family "$INPUT_OS_FAMILY"
+          --os-arch "$INPUT_OS_ARCH"
+        )
+        if [[ "$INPUT_ALLOW_EXP" == "true" ]]; then
+          ARGS+=(--allow-experimental-history)
+        fi
+
+        OUT="$("$ABR_BIN" "${ARGS[@]}")"
+        END_MS=$(date +%s%3N)
+        DURATION_MS=$((END_MS - START_MS))
+        echo "$OUT"
+
+        RESTORED=$(echo "$OUT" | sed -n 's/.*restored=\([^ ]*\).*/\1/p')
+        CP_ID=$(echo "$OUT" | sed -n 's/.*checkpoint=\([^ ]*\).*/\1/p')
+        ARTIFACTS=$(echo "$OUT" | sed -n 's/.*artifacts=\([^ ]*\).*/\1/p')
+        REASON=$(echo "$OUT" | sed -n 's/.*reason=\([^ ]*\).*/\1/p')
+
+        echo "restored=${RESTORED:-false}" >> "$GITHUB_OUTPUT"
+        echo "checkpoint_id=${CP_ID:-}" >> "$GITHUB_OUTPUT"
+        echo "restored_artifacts=${ARTIFACTS:-0}" >> "$GITHUB_OUTPUT"
+        echo "reason=${REASON:-UNKNOWN}" >> "$GITHUB_OUTPUT"
+        echo "duration_ms=${DURATION_MS}" >> "$GITHUB_OUTPUT"

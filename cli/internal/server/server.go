@@ -63,11 +63,14 @@ func (s *ScopedServer) AuditLogSnapshot() []AuditRecord {
 
 func (s *ScopedServer) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+	healthHandler := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	})
+	}
+	mux.HandleFunc("/healthz", healthHandler)
+	mux.HandleFunc("/health", healthHandler)
+	mux.HandleFunc("/v1/health", healthHandler)
 	mux.HandleFunc("/v1/repos/", s.handleRepos)
 	mux.HandleFunc("/cache/", s.handleGradleCache)
 	return mux

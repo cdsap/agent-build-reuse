@@ -1,0 +1,260 @@
+name: GCP E2E Trial (Remote Dev Agent -> Cloud Run/GCS -> GitHub Actions)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tasks:
+        description: "Gradle tasks to run across cold baseline, remote agent producer, and CI consumers"
+        required: false
+        default: ":core:compileKotlin :core:compileTestKotlin :project-state:compileKotlin :test-evidence:compileKotlin :gradle-integration:compileKotlin"
+
+permissions:
+  contents: read
+
+env:
+  FIXED_WORKSPACE: /tmp/abr-workspace/agent-build-reuse
+  GRADLE_VERSION: "9.7.1"
+  JAVA_MAJOR: "21"
+  JAVA_VENDOR: "Temurin"
+
+jobs:
+  # 1. Cold CI baseline (no build cache, no checkpoint restore)
+  ci-cold-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Run cold Gradle build (--no-build-cache)
+        id: cold
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':core:compileKotlin :core:compileTestKotlin :project-state:compileKotlin :test-evidence:compileKotlin :gradle-integration:compileKotlin' }}"
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --no-build-cache --no-daemon --console=plain | tee /tmp/cold.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+          EXECUTED=$(grep -E '^> Task :' /tmp/cold.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' | wc -l | tr -d ' ')
+          UTD=$(grep -E '^> Task :.*UP-TO-DATE' /tmp/cold.log | wc -l | tr -d ' ')
+          echo "### Cold CI Baseline (\`--no-build-cache\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # 2. Simulated Remote Development Agent (Linux x86_64) pushing outputs + execution history + HTTP Build Cache to Cloud Run + GCS
+  remote-dev-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo-src
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Prepare fixed workspace path (/tmp/abr-workspace/agent-build-reuse)
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          mv "$GITHUB_WORKSPACE/repo-src" "$FIXED_WORKSPACE"
+          (cd "$FIXED_WORKSPACE/cli" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/agent-build-reuse" ./cmd/agent-build-reuse)
+
+      - name: Build on remote dev agent and push native Gradle HTTP Build Cache to Cloud Run/GCS
+        working-directory: /tmp/abr-workspace/agent-build-reuse
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          ABR_PRODUCER_TOKEN: ${{ secrets.ABR_PRODUCER_TOKEN }}
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':core:compileKotlin :core:compileTestKotlin :project-state:compileKotlin :test-evidence:compileKotlin :gradle-integration:compileKotlin' }}"
+          cat > "$RUNNER_TEMP/abr-push-cache.init.gradle.kts" <<'EOF'
+          gradle.settingsEvaluated {
+              buildCache {
+                  local { isEnabled = false }
+                  remote<HttpBuildCache> {
+                      val serverUrl = System.getenv("ABR_SERVER_URL")!!.trimEnd('/')
+                      val token = System.getenv("ABR_PRODUCER_TOKEN")!!
+                      url = uri("$serverUrl/cache/")
+                      isPush = true
+                      credentials {
+                          username = "abr"
+                          password = token
+                      }
+                  }
+              }
+          }
+          EOF
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --build-cache --init-script "$RUNNER_TEMP/abr-push-cache.init.gradle.kts" --console=plain | tee /tmp/producer.log
+          END_MS=$(date +%s%3N)
+          echo "PRODUCER_BUILD_MS=$((END_MS - START_MS))" >> "$GITHUB_ENV"
+
+      - name: Quiesce Gradle daemon, capture outputs + history, publish HMAC-signed checkpoint & bind HEAD
+        working-directory: /tmp/abr-workspace/agent-build-reuse
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          AGENT_BUILD_REUSE_PRODUCER_TOKEN: ${{ secrets.ABR_PRODUCER_TOKEN }}
+          AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ secrets.ABR_SIGNING_SECRET }}
+        run: |
+          set -euo pipefail
+          START_MS=$(date +%s%3N)
+          "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+            --repo "${{ github.repository }}" \
+            --namespace default \
+            --profile incremental-experimental \
+            --quiesce \
+            --gradle-version "$GRADLE_VERSION" \
+            --java-major "$JAVA_MAJOR" \
+            --java-vendor "$JAVA_VENDOR" \
+            --os-family linux \
+            --os-arch amd64 \
+            --path core/build \
+            --path project-state/build \
+            --path test-evidence/build \
+            --path gradle-integration/build \
+            --path .gradle/9.7.1/executionHistory \
+            --path .gradle/9.7.1/fileHashes \
+            --path .gradle/9.7.1/fileChanges \
+            --path .gradle/9.7.1/checksums \
+            --path .gradle/buildOutputCleanup \
+            --remote "$ABR_SERVER_URL" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture.log
+          END_MS=$(date +%s%3N)
+          CAP_MS=$((END_MS - START_MS))
+          echo "### Remote Dev Agent Producer (Cloud Run + GCS)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Agent Gradle build (with HTTP cache push):** \`${PRODUCER_BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Capture + upload + sign + bind:** \`${CAP_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/capture.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # 3. Fresh CI consumer using read-only CI token + reusable Composite Action (same-path incremental restore)
+  ci-consumer-restore:
+    needs: remote-dev-agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo-src
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Move checkout to matching fixed workspace path
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          cp -a "$GITHUB_WORKSPACE/repo-src" "$FIXED_WORKSPACE"
+
+      - name: Verify read-only CI token is blocked (HTTP 403) on writes
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          ABR_CI_READ_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT -u "abr:${ABR_CI_READ_TOKEN}" --data-binary "tamper" "${ABR_SERVER_URL%/}/cache/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+          echo "CI_READ write attempt returned HTTP $CODE"
+          test "$CODE" = "403"
+
+      - name: Restore verified checkpoint via reusable Composite Action
+        id: abr
+        uses: ./repo-src/.github/actions/restore-checkpoint
+        with:
+          server-url: ${{ vars.ABR_SERVER_URL }}
+          ci-read-token: ${{ secrets.ABR_CI_READ_TOKEN }}
+          signing-secret: ${{ secrets.ABR_SIGNING_SECRET }}
+          working-directory: /tmp/abr-workspace/agent-build-reuse
+          cli-source-dir: repo-src/cli
+          profile: incremental-experimental
+          allow-experimental-history: "true"
+          gradle-version: "9.7.1"
+          java-major: "21"
+          java-vendor: "Temurin"
+          os-family: "linux"
+          os-arch: "amd64"
+
+      - name: Verify restore succeeded and run Gradle (--no-build-cache)
+        working-directory: /tmp/abr-workspace/agent-build-reuse
+        run: |
+          set -euo pipefail
+          echo "Action outputs: restored=${{ steps.abr.outputs.restored }} checkpoint=${{ steps.abr.outputs.checkpoint-id }} artifacts=${{ steps.abr.outputs.restored-artifacts }} reason=${{ steps.abr.outputs.reason }} durationMs=${{ steps.abr.outputs.duration-ms }}"
+          test "${{ steps.abr.outputs.restored }}" = "true"
+
+          TASKS="${{ inputs.tasks || ':core:compileKotlin :core:compileTestKotlin :project-state:compileKotlin :test-evidence:compileKotlin :gradle-integration:compileKotlin' }}"
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --no-build-cache --no-daemon --console=plain | tee /tmp/restored.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+          RESTORE_MS="${{ steps.abr.outputs.duration-ms }}"
+          TOTAL_MS=$((BUILD_MS + RESTORE_MS))
+          EXECUTED=$(grep -E '^> Task :' /tmp/restored.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' | wc -l | tr -d ' ')
+          UTD=$(grep -E '^> Task :.*UP-TO-DATE' /tmp/restored.log | wc -l | tr -d ' ')
+
+          echo "### CI Consumer: Restored Checkpoint (\`incremental-experimental\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Checkpoint:** \`${{ steps.abr.outputs.checkpoint-id }}\` (\`${{ steps.abr.outputs.restored-artifacts }}\` artifacts, \`${{ steps.abr.outputs.reason }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Restore time (Cloud Run + GCS download & unpack):** \`${RESTORE_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Total CI time (restore + Gradle):** \`${TOTAL_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Security check:** Read-only \`ABR_CI_READ_TOKEN\` write blocked with \`HTTP 403\`" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$UTD" -ge 5
+
+  # 4. Fresh CI consumer at a DIFFERENT path using unmodified Gradle HttpBuildCache (Basic Auth against Cloud Run/GCS)
+  ci-consumer-http-cache:
+    needs: remote-dev-agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Run unmodified Gradle HttpBuildCache consumer (read-only Basic Auth -> Cloud Run/GCS)
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          ABR_CI_READ_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':core:compileKotlin :core:compileTestKotlin :project-state:compileKotlin :test-evidence:compileKotlin :gradle-integration:compileKotlin' }}"
+          cat > "$RUNNER_TEMP/abr-read-cache.init.gradle.kts" <<'EOF'
+          gradle.settingsEvaluated {
+              buildCache {
+                  local { isEnabled = false }
+                  remote<HttpBuildCache> {
+                      val serverUrl = System.getenv("ABR_SERVER_URL")!!.trimEnd('/')
+                      val token = System.getenv("ABR_CI_READ_TOKEN")!!
+                      url = uri("$serverUrl/cache/")
+                      isPush = false
+                      credentials {
+                          username = "abr"
+                          password = token
+                      }
+                  }
+              }
+          }
+          EOF
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --build-cache --no-daemon --init-script "$RUNNER_TEMP/abr-read-cache.init.gradle.kts" --console=plain | tee /tmp/http-cache.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+          EXECUTED=$(grep -E '^> Task :' /tmp/http-cache.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' | wc -l | tr -d ' ')
+          FROM_CACHE=$(grep -E '^> Task :.*FROM-CACHE' /tmp/http-cache.log | wc -l | tr -d ' ')
+
+          echo "### CI Consumer: Standard Gradle \`HttpBuildCache\` (Cloud Run + GCS)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${FROM_CACHE} FROM-CACHE\`" >> "$GITHUB_STEP_SUMMARY"
+          test "$FROM_CACHE" -ge 3

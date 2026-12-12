@@ -49,7 +49,7 @@ What this creates via [`infra/terraform/gcp/`](../infra/terraform/gcp/main.tf):
 Verify health:
 
 ```bash
-curl -fsS "$(terraform -chdir=infra/terraform/gcp output -raw cloud_run_url)/healthz"
+curl -fsS "$(terraform -chdir=infra/terraform/gcp output -raw cloud_run_url)/v1/health"
 # {"status":"ok"}
 ```
 

@@ -36,6 +36,12 @@ for bin in terraform gcloud; do
   command -v "$bin" >/dev/null 2>&1 || { echo "Missing required tool: $bin" >&2; exit 1; }
 done
 
+# Allow Terraform to authenticate with the active `gcloud auth login` session
+# when Application Default Credentials (ADC) are not separately configured.
+if [[ -z "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ]] && ! gcloud auth application-default print-access-token >/dev/null 2>&1; then
+  export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"
+fi
+
 TF_VARS=(
   -var="project_id=$PROJECT_ID"
   -var="region=$REGION"
@@ -65,6 +71,12 @@ images:
 EOF
 
 echo "==> [3/3] Deploying Cloud Run service backed by GCS..."
+# Refresh OAuth token if we are using gcloud-derived token (Cloud Build can take >1m)
+if [[ -n "${GOOGLE_OAUTH_ACCESS_TOKEN:-}" ]]; then
+  export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"
+fi
+# Wait briefly for newly-created Service Account / Secret Manager IAM bindings to propagate
+sleep 15
 terraform -chdir="$TF_DIR" apply -auto-approve "${TF_VARS[@]}" -var="server_image=$IMAGE_URI"
 
 CLOUD_RUN_URL="$(terraform -chdir="$TF_DIR" output -raw cloud_run_url)"
