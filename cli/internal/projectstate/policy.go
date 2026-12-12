@@ -1,0 +1,152 @@
+package projectstate
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+)
+
+const (
+	ProfileOutputsOnly             = "outputs-only"
+	ProfileIncrementalExperimental = "incremental-experimental"
+)
+
+var protectedTopLevel = map[string]bool{
+	".git":                true,
+	"src":                 true,
+	"gradle":              true,
+	"gradlew":             true,
+	"gradlew.bat":         true,
+	"settings.gradle":     true,
+	"settings.gradle.kts": true,
+	"build.gradle":        true,
+	"build.gradle.kts":    true,
+	"gradle.properties":   true,
+}
+
+// CheckArtifactCompatibility evaluates whether a captured StateArtifact is safe to restore
+// on the target runner environment. Returns "" when compatible, or a machine-readable reason.
+func CheckArtifactCompatibility(
+	artifact model.StateArtifact,
+	current model.CompatibilityRequirements,
+	currentWorkspaceDigest string,
+	allowExperimentalHistory bool,
+) string {
+	req := artifact.Compatibility
+	isHist := artifact.Kind == "INCREMENTAL_HISTORY_ARCHIVE" ||
+		artifact.Kind == "INCREMENTAL_HISTORY_CAS_MANIFEST" ||
+		artifact.Profile == ProfileIncrementalExperimental
+
+	if isHist && !allowExperimentalHistory {
+		return "EXPERIMENTAL_HISTORY_NOT_ENABLED"
+	}
+	if req.GradleVersion != current.GradleVersion {
+		return fmt.Sprintf("INCOMPATIBLE_GRADLE_VERSION: expected=%s actual=%s", req.GradleVersion, current.GradleVersion)
+	}
+	if req.JavaMajorVersion != current.JavaMajorVersion {
+		return fmt.Sprintf("INCOMPATIBLE_JAVA_VERSION: expected=%s actual=%s", req.JavaMajorVersion, current.JavaMajorVersion)
+	}
+	if req.OSFamily != current.OSFamily || req.OSArch != current.OSArch {
+		return fmt.Sprintf("INCOMPATIBLE_OS_ARCH: expected=%s/%s actual=%s/%s", req.OSFamily, req.OSArch, current.OSFamily, current.OSArch)
+	}
+	if req.ExtraEnvironmentDigest != nil && (current.ExtraEnvironmentDigest == nil || *req.ExtraEnvironmentDigest != *current.ExtraEnvironmentDigest) {
+		return "INCOMPATIBLE_ENVIRONMENT_DIGEST"
+	}
+	if isHist {
+		if req.JavaVendor != current.JavaVendor {
+			return fmt.Sprintf("INCOMPATIBLE_JAVA_VENDOR: expected=%s actual=%s", req.JavaVendor, current.JavaVendor)
+		}
+		if !mapsEqual(req.PluginVersions, current.PluginVersions) {
+			return "INCOMPATIBLE_PLUGIN_VERSIONS"
+		}
+		if req.RequiresSameWorkspacePath && (req.WorkspacePathDigest == nil || *req.WorkspacePathDigest != currentWorkspaceDigest) {
+			return "INCOMPATIBLE_WORKSPACE_PATH"
+		}
+	}
+	return ""
+}
+
+func isGradleHistoryPath(logicalPath string) bool {
+	for _, seg := range strings.Split(logicalPath, "/") {
+		if seg == ".gradle" {
+			return true
+		}
+	}
+	return false
+}
+
+func isKotlinIncrementalPath(rel string) bool {
+	return rel == "build/kotlin" ||
+		strings.HasPrefix(rel, "build/kotlin/") ||
+		strings.HasSuffix(rel, "/build/kotlin") ||
+		strings.Contains(rel, "/build/kotlin/")
+}
+
+func isForbiddenRoot(logicalPath, profile string) bool {
+	if isProtectedSourceRoot(logicalPath) {
+		return true
+	}
+	if strings.Contains(logicalPath, ".gradle/configuration-cache") {
+		return true
+	}
+	if strings.HasPrefix(logicalPath, ".agent-build-reuse") {
+		return true
+	}
+	if profile == ProfileOutputsOnly && isGradleHistoryPath(logicalPath) {
+		return true
+	}
+	return false
+}
+
+func isProtectedSourceRoot(logicalPath string) bool {
+	first := strings.Split(logicalPath, "/")[0]
+	if protectedTopLevel[first] {
+		return true
+	}
+	if strings.HasSuffix(logicalPath, ".gradle") || strings.HasSuffix(logicalPath, ".gradle.kts") {
+		return true
+	}
+	if strings.Contains(logicalPath, "/src/") || strings.HasSuffix(logicalPath, "/src") {
+		return true
+	}
+	if strings.HasSuffix(logicalPath, ".pem") || strings.HasSuffix(logicalPath, ".key") || strings.HasSuffix(logicalPath, ".env") {
+		return true
+	}
+	return false
+}
+
+func isExcludedFile(rel string, isHistoryRoot, excludeKotlinIc bool) bool {
+	name := rel
+	if idx := strings.LastIndexByte(rel, '/'); idx >= 0 {
+		name = rel[idx+1:]
+	}
+	if name == "gc.properties" || name == "credentials.json" {
+		return true
+	}
+	if strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".key") || strings.HasPrefix(name, ".env") {
+		return true
+	}
+	if strings.Contains(rel, ".gradle/configuration-cache") {
+		return true
+	}
+	if excludeKotlinIc && !isHistoryRoot && isKotlinIncrementalPath(rel) {
+		return true
+	}
+	if !isHistoryRoot && strings.HasSuffix(name, ".lock") {
+		return true
+	}
+	return false
+}
+
+func mapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}

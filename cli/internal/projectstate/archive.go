@@ -1,0 +1,435 @@
+package projectstate
+
+import (
+	"archive/zip"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+	"github.com/cdsap/agent-build-reuse/cli/internal/store"
+)
+
+type CaptureRequest struct {
+	WorkspaceDir                          string
+	Profile                               string
+	Compatibility                         model.CompatibilityRequirements
+	AllowedLogicalPaths                   []string
+	RequireQuiescedHistory                bool
+	IncludeKotlinIncrementalInOutputsOnly bool
+}
+
+type CaptureReport struct {
+	Artifacts              []model.StateArtifact
+	DurationMs             int64
+	TotalFiles             int
+	TotalUncompressedBytes int64
+	TotalCompressedBytes   int64
+	SkippedPaths           map[string]string
+}
+
+type RestoreRequest struct {
+	WorkspaceDir             string
+	Artifacts                []model.StateArtifact
+	CurrentCompatibility     model.CompatibilityRequirements
+	AllowExperimentalHistory bool
+}
+
+type RestoreReport struct {
+	RestoredArtifacts []model.StateArtifact
+	DeclinedReasons   map[string]string
+	DurationMs        int64
+	RestoredFiles     int
+	RestoredBytes     int64
+}
+
+type RestoreLimits struct {
+	MaxUncompressedBytesPerArtifact int64
+	MaxEntriesPerArtifact           int
+}
+
+func DefaultRestoreLimits() RestoreLimits {
+	return RestoreLimits{
+		MaxUncompressedBytesPerArtifact: 512 * 1024 * 1024,
+		MaxEntriesPerArtifact:           100_000,
+	}
+}
+
+type ArchiveProjectStateAdapter struct {
+	BlobStore store.BlobStore
+	Limits    RestoreLimits
+}
+
+func NewArchiveProjectStateAdapter(bs store.BlobStore) *ArchiveProjectStateAdapter {
+	return &ArchiveProjectStateAdapter{BlobStore: bs, Limits: DefaultRestoreLimits()}
+}
+
+func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport, error) {
+	t0 := time.Now()
+	wsAbs, err := filepath.Abs(req.WorkspaceDir)
+	if err != nil {
+		return CaptureReport{}, err
+	}
+	wsAbs = filepath.Clean(wsAbs)
+	wsDigest := model.SHA256String(wsAbs)
+
+	profile := req.Profile
+	if profile == "" {
+		profile = ProfileOutputsOnly
+	}
+	seen := map[string]bool{}
+	sortedPaths := make([]string, 0, len(req.AllowedLogicalPaths))
+	for _, p := range req.AllowedLogicalPaths {
+		if !seen[p] {
+			seen[p] = true
+			sortedPaths = append(sortedPaths, p)
+		}
+	}
+	sort.Strings(sortedPaths)
+
+	rep := CaptureReport{
+		Artifacts:    []model.StateArtifact{},
+		SkippedPaths: map[string]string{},
+	}
+
+	for _, rawLogical := range sortedPaths {
+		logicalPath, targetPath, isHist, excludeKt, skipReason := validateCaptureRoot(wsAbs, rawLogical, profile, req)
+		if skipReason != "" {
+			key := logicalPath
+			if key == "" {
+				key = rawLogical
+			}
+			rep.SkippedPaths[key] = skipReason
+			continue
+		}
+
+		zipBytes, files, uncompressed, err := packPathToZip(wsAbs, targetPath, isHist, excludeKt)
+		if err != nil {
+			return CaptureReport{}, err
+		}
+		ref, err := a.BlobStore.Put(zipBytes)
+		if err != nil {
+			return CaptureReport{}, err
+		}
+
+		kind := "OUTPUT_ARCHIVE"
+		if isHist {
+			kind = "INCREMENTAL_HISTORY_ARCHIVE"
+		} else if strings.Contains(logicalPath, "local-state") {
+			kind = "LOCAL_STATE_ARCHIVE"
+		}
+
+		compat := req.Compatibility
+		if compat.PluginVersions == nil {
+			compat.PluginVersions = map[string]string{}
+		}
+		if isHist {
+			compat.RequiresSameWorkspacePath = true
+			compat.WorkspacePathDigest = model.StrPtr(wsDigest)
+		}
+
+		rep.Artifacts = append(rep.Artifacts, model.StateArtifact{
+			SchemaVersion: model.SchemaVersionV1,
+			Kind:          kind,
+			Profile:       profile,
+			LogicalPath:   logicalPath,
+			BlobDigest:    ref.Digest,
+			SizeBytes:     ref.SizeBytes,
+			Compatibility: compat,
+		})
+		rep.TotalFiles += files
+		rep.TotalUncompressedBytes += uncompressed
+		rep.TotalCompressedBytes += ref.SizeBytes
+	}
+
+	rep.DurationMs = time.Since(t0).Milliseconds()
+	return rep, nil
+}
+
+func (a *ArchiveProjectStateAdapter) CheckCompatibility(
+	artifact model.StateArtifact,
+	current model.CompatibilityRequirements,
+	currentWorkspaceDigest string,
+	allowExperimentalHistory bool,
+) string {
+	return CheckArtifactCompatibility(artifact, current, currentWorkspaceDigest, allowExperimentalHistory)
+}
+
+func (a *ArchiveProjectStateAdapter) Restore(req RestoreRequest) RestoreReport {
+	t0 := time.Now()
+	wsAbs, _ := filepath.Abs(req.WorkspaceDir)
+	wsAbs = filepath.Clean(wsAbs)
+	curWsDigest := model.SHA256String(wsAbs)
+
+	rep := RestoreReport{
+		RestoredArtifacts: []model.StateArtifact{},
+		DeclinedReasons:   map[string]string{},
+	}
+
+	for _, art := range req.Artifacts {
+		logicalPath, err := model.RequireValidLogicalPath(art.LogicalPath)
+		if err != nil {
+			rep.DeclinedReasons[art.LogicalPath] = "INVALID_LOGICAL_PATH: " + err.Error()
+			continue
+		}
+		if isProtectedSourceRoot(logicalPath) {
+			rep.DeclinedReasons[logicalPath] = "COLLIDES_WITH_PROTECTED_SOURCE_ROOT"
+			continue
+		}
+		if reason := a.CheckCompatibility(art, req.CurrentCompatibility, curWsDigest, req.AllowExperimentalHistory); reason != "" {
+			rep.DeclinedReasons[logicalPath] = reason
+			continue
+		}
+		archiveBytes, err := a.BlobStore.Get(art.BlobDigest)
+		if err != nil {
+			if errors.Is(err, model.ErrCorruptedBlob) {
+				rep.DeclinedReasons[logicalPath] = "CORRUPTED_BLOB: " + err.Error()
+			} else {
+				rep.DeclinedReasons[logicalPath] = "BLOB_READ_ERROR: " + err.Error()
+			}
+			continue
+		}
+		if archiveBytes == nil {
+			rep.DeclinedReasons[logicalPath] = "BLOB_MISSING"
+			continue
+		}
+		files, nbytes, rejectReason := a.extractAndInstallTransactionally(wsAbs, logicalPath, archiveBytes)
+		if rejectReason != "" {
+			rep.DeclinedReasons[logicalPath] = rejectReason
+			continue
+		}
+		rep.RestoredArtifacts = append(rep.RestoredArtifacts, art)
+		rep.RestoredFiles += files
+		rep.RestoredBytes += nbytes
+	}
+
+	rep.DurationMs = time.Since(t0).Milliseconds()
+	return rep
+}
+
+func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, ownedLogicalRoot string, zipBytes []byte) (int, int64, string) {
+	ownedTarget := filepath.Clean(filepath.Join(wsAbs, filepath.FromSlash(ownedLogicalRoot)))
+	if !isSubPath(wsAbs, ownedTarget) {
+		return 0, 0, "OWNED_ROOT_ESCAPES_WORKSPACE"
+	}
+
+	stagingRoot, err := os.MkdirTemp("", "abr-state-restore-*")
+	if err != nil {
+		return 0, 0, "STAGING_DIR_ERROR: " + err.Error()
+	}
+	defer os.RemoveAll(stagingRoot)
+
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		return 0, 0, "ARCHIVE_CORRUPT: " + err.Error()
+	}
+
+	var fileCount int
+	var totalUncompressed int64
+
+	if len(zr.File) > a.Limits.MaxEntriesPerArtifact {
+		return 0, 0, "ARCHIVE_ENTRY_LIMIT_EXCEEDED"
+	}
+
+	for _, f := range zr.File {
+		rawName := f.Name
+		if strings.HasPrefix(rawName, "/") || strings.Contains(rawName, "\\") || strings.ContainsRune(rawName, 0) {
+			return 0, 0, "UNSAFE_ARCHIVE_PATH: " + rawName
+		}
+		cleanName := strings.TrimSuffix(rawName, "/")
+		if cleanName == "" {
+			continue
+		}
+		if _, err := model.RequireValidLogicalPath(cleanName); err != nil {
+			return 0, 0, "PATH_TRAVERSAL: " + rawName
+		}
+		if isProtectedSourceRoot(cleanName) {
+			return 0, 0, "PROTECTED_SOURCE_COLLISION: " + cleanName
+		}
+		if cleanName != ownedLogicalRoot && !strings.HasPrefix(cleanName, ownedLogicalRoot+"/") {
+			return 0, 0, fmt.Sprintf("OUTSIDE_OWNED_ROOT: %s not under %s", cleanName, ownedLogicalRoot)
+		}
+		stagedDest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(cleanName)))
+		if !isSubPath(stagingRoot, stagedDest) {
+			return 0, 0, "STAGING_ESCAPE: " + rawName
+		}
+		if f.FileInfo().IsDir() || strings.HasSuffix(rawName, "/") {
+			if err := os.MkdirAll(stagedDest, 0o755); err != nil {
+				return 0, 0, "MKDIR_FAILED: " + err.Error()
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(stagedDest), 0o755); err != nil {
+			return 0, 0, "MKDIR_FAILED: " + err.Error()
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return 0, 0, "ARCHIVE_CORRUPT: " + err.Error()
+		}
+		outFile, err := os.Create(stagedDest)
+		if err != nil {
+			_ = rc.Close()
+			return 0, 0, "WRITE_FAILED: " + err.Error()
+		}
+		limited := io.LimitReader(rc, a.Limits.MaxUncompressedBytesPerArtifact-totalUncompressed+1)
+		n, copyErr := io.Copy(outFile, limited)
+		_ = outFile.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return 0, 0, "ARCHIVE_CORRUPT: " + copyErr.Error()
+		}
+		totalUncompressed += n
+		if totalUncompressed > a.Limits.MaxUncompressedBytesPerArtifact {
+			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
+		}
+		fileCount++
+	}
+
+	if reject := installStagedRootTransactionally(stagingRoot, ownedLogicalRoot, ownedTarget); reject != "" {
+		return 0, 0, reject
+	}
+	return fileCount, totalUncompressed, ""
+}
+
+func validateCaptureRoot(wsAbs, rawLogical, profile string, req CaptureRequest) (logicalPath, targetPath string, isHist, excludeKt bool, skipReason string) {
+	lp, err := model.RequireValidLogicalPath(rawLogical)
+	if err != nil {
+		return "", "", false, false, "INVALID_LOGICAL_PATH"
+	}
+	if isForbiddenRoot(lp, profile) {
+		return lp, "", false, false, "FORBIDDEN_ROOT_FOR_PROFILE"
+	}
+	tp := filepath.Clean(filepath.Join(wsAbs, filepath.FromSlash(lp)))
+	if !isSubPath(wsAbs, tp) {
+		return lp, "", false, false, "ESCAPES_WORKSPACE"
+	}
+	info, err := os.Lstat(tp)
+	if err != nil {
+		return lp, "", false, false, "NOT_FOUND"
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return lp, "", false, false, "SYMLINK_REJECTED"
+	}
+	isHist = isGradleHistoryPath(lp)
+	if isHist && profile != ProfileIncrementalExperimental {
+		return lp, "", isHist, false, "HISTORY_REQUIRES_INCREMENTAL_EXPERIMENTAL_PROFILE"
+	}
+	if isHist && req.RequireQuiescedHistory {
+		q := ValidateHistoryRoot(tp)
+		if !q.IsQuiesced() {
+			return lp, "", isHist, false, q.Status + ": " + q.Detail
+		}
+	}
+	excludeKt = profile == ProfileOutputsOnly && !req.IncludeKotlinIncrementalInOutputsOnly
+	if excludeKt && isKotlinIncrementalPath(lp) {
+		return lp, "", isHist, excludeKt, "KOTLIN_IC_EXCLUDED_IN_OUTPUTS_ONLY"
+	}
+	return lp, tp, isHist, excludeKt, ""
+}
+
+func installStagedRootTransactionally(stagingRoot, ownedLogicalRoot, ownedTarget string) string {
+	backupDir, err := os.MkdirTemp("", "abr-state-backup-*")
+	if err != nil {
+		return "BACKUP_DIR_ERROR: " + err.Error()
+	}
+	defer os.RemoveAll(backupDir)
+
+	stagedOwned := filepath.Join(stagingRoot, filepath.FromSlash(ownedLogicalRoot))
+	backupOwned := filepath.Join(backupDir, "previous")
+	_, statErr := os.Lstat(ownedTarget)
+	hadExisting := statErr == nil
+
+	if hadExisting {
+		if err := moveCrossDeviceSafe(ownedTarget, backupOwned); err != nil {
+			return "BACKUP_MOVE_FAILED: " + err.Error()
+		}
+	}
+	if _, err := os.Lstat(stagedOwned); err == nil {
+		if err := os.MkdirAll(filepath.Dir(ownedTarget), 0o755); err != nil {
+			if hadExisting {
+				_ = moveCrossDeviceSafe(backupOwned, ownedTarget)
+			}
+			return "INSTALL_FAILED_ROLLED_BACK: " + err.Error()
+		}
+		if err := moveCrossDeviceSafe(stagedOwned, ownedTarget); err != nil {
+			_ = os.RemoveAll(ownedTarget)
+			if hadExisting {
+				_ = moveCrossDeviceSafe(backupOwned, ownedTarget)
+			}
+			return "INSTALL_FAILED_ROLLED_BACK: " + err.Error()
+		}
+	}
+	return ""
+}
+
+func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) ([]byte, int, int64, error) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	var files int
+	var uncompressed int64
+
+	var paths []string
+	err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		paths = append(paths, p)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	sort.Strings(paths)
+
+	for _, p := range paths {
+		rel, err := filepath.Rel(wsAbs, p)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		rel = filepath.ToSlash(rel)
+		if isExcludedFile(rel, isHistoryRoot, excludeKotlinIc) {
+			continue
+		}
+		info, err := os.Lstat(p)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if info.IsDir() {
+			hdr := &zip.FileHeader{Name: rel + "/", Method: zip.Deflate}
+			hdr.Modified = time.Unix(0, 0).UTC()
+			if _, err := zw.CreateHeader(hdr); err != nil {
+				return nil, 0, 0, err
+			}
+		} else if info.Mode().IsRegular() {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
+			hdr.Modified = time.Unix(0, 0).UTC()
+			w, err := zw.CreateHeader(hdr)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			if _, err := w.Write(data); err != nil {
+				return nil, 0, 0, err
+			}
+			files++
+			uncompressed += int64(len(data))
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, 0, 0, err
+	}
+	return buf.Bytes(), files, uncompressed, nil
+}
