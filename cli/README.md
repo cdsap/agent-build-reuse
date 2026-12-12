@@ -29,7 +29,7 @@ go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
 | `session [start\|status\|end]` | Manage local agent build sessions | `[<sessionId>]` |
 | `run` | Wrap a build command with pre/post Git tree snapshots, argument redaction & Gradle journal injection | `--session <id> -- <cmd...>` |
 | `checkpoint [inspect\|create\|promote\|publish]` | Select eligible invocations, promote native Gradle cache entries, and bind commits | `--staged`, `--validate <task>`, `--target-cache <url>`, `--mode [final-validation\|session-all\|key-attributed]`, `--dry-run`, `--checkpoint <id>`, `--commit <ref>` |
-| `project-state [capture\|inspect\|restore]` | Capture/restore allowlisted outputs (`outputs-only`, trimming `*/build/kotlin` by default) or same-path `incremental-experimental` history | `--profile`, `--path <rel>`, `--quiesce`, `--include-kotlin-ic`, `--remote <url>`, `--token <tok>`, `--signing-secret <sec>`, `--publish-checkpoint`, `--bind-commit <ref>`, `--repo <owner/repo>`, `--gradle-version`, `--java-major`, `--java-vendor`, `--os-family`, `--os-arch` |
+| `project-state [capture\|inspect\|restore]` | Capture/restore allowlisted outputs (`outputs-only`, trimming `*/build/kotlin` by default) or same-path `incremental-experimental` history via ZIP (`archive`) or batched `POST /cas/missing` (`cas`) | `--transport [archive\|cas]`, `--profile`, `--path <rel>`, `--quiesce`, `--include-kotlin-ic`, `--remote <url>`, `--token <tok>`, `--signing-secret <sec>`, `--publish-checkpoint`, `--bind-commit <ref>`, `--repo <owner/repo>`, `--gradle-version`, `--java-major`, `--java-vendor`, `--os-family`, `--os-arch` |
 | `hooks [install\|uninstall\|pre-commit\|post-commit\|pre-push]` | Manage non-destructive Git hooks (preserves existing user hooks & `core.hooksPath`, recursion guard) | `--strict`, `--validate <task>` |
 | `agent-event` | Record Codex / Claude Code lifecycle events (`Stop` never marks a checkpoint final) | `--adapter [codex\|claude-code]`, `--event [SESSION_START\|POST_TOOL_USE\|STOP\|SESSION_END]` |
 | `restore` | Fail-open CI restore with synthetic PR merge protection, pre-download workspace-path check, and optional `SelectiveRestoreEstimator` cost gate | `--repo <owner/repo>`, `--namespace <ns>`, `--commit <sha>`, `--remote <url>`, `--token <tok>`, `--signing-secret <sec>`, `--profile`, `--allow-experimental-history`, `--expected-savings-ms <ms>`, `--min-net-gain-ms <ms>` |
@@ -65,7 +65,7 @@ go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
 
 | Endpoint | Methods | Allowed Roles | Behavior |
 |---|---|---|---|
-| `/healthz` | `GET` | Unauthenticated | Cloud Run readiness/liveness probe (`{"status":"ok"}`) |
+| `/v1/health`, `/health`, `/healthz` | `GET` | Unauthenticated | Health/readiness probe (`{"status":"ok"}`); use `/v1/health` externally on Cloud Run |
 | `/v1/repos/{repoKey}/{ns}/blobs/sha256/{hex}` | `PUT` / `GET` / `HEAD` | `PUT`: `PRODUCER_WRITE` or `PROMOTER_BIND`; `GET`/`HEAD`: any valid scoped token | Content-addressed SHA-256 verified blobs (`422` on corruption) |
 | `/v1/repos/{repoKey}/{ns}/cas/missing` | `POST` | Any valid scoped token | Single-round-trip batched existence check returning missing digests |
 | `/v1/repos/{repoKey}/{ns}/cas/blobs/sha256/{hex}` | `PUT` / `GET` / `HEAD` | Same as `/blobs/...` | Per-file CAS blob upload/download |

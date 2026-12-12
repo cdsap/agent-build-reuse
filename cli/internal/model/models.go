@@ -18,11 +18,13 @@ import (
 
 const (
 	SchemaVersionV1 = 1
-	CLIVersion      = "0.1.0-SNAPSHOT"
 	SHA256Prefix    = "sha256:"
 	SignatureHeader = "X-ABR-Signature"
 	SignaturePrefix = "hmac-sha256:"
 )
+
+// CLIVersion can be overridden at build time via -ldflags "-X github.com/cdsap/agent-build-reuse/cli/internal/model.CLIVersion=v0.1.0".
+var CLIVersion = "0.1.0-SNAPSHOT"
 
 var (
 	ErrUnauthorized   = errors.New("unauthorized store access")

@@ -129,7 +129,20 @@ agent-build-reuse project-state capture \
 git push
 ```
 
-See [`docs/examples/github-actions-gcp-cloudrun.yml`](examples/github-actions-gcp-cloudrun.yml) for the matching GitHub Actions workflow.
+See [`docs/examples/github-actions-gcp-cloudrun.yml`](examples/github-actions-gcp-cloudrun.yml) or use the reusable GitHub Composite Action directly (downloads & SHA-256-verifies a prebuilt static release binary when `cli-version` is set — no Go toolchain needed):
+
+```yaml
+- name: Restore verified build checkpoint
+  uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@main
+  with:
+    server-url: ${{ vars.ABR_SERVER_URL }}
+    ci-read-token: ${{ secrets.ABR_CI_READ_TOKEN }}
+    signing-secret: ${{ secrets.ABR_SIGNING_SECRET }}
+    cli-version: latest
+    profile: outputs-only
+```
+
+> **Tip:** Pass `--transport cas` to `project-state capture` to use single-round-trip `POST /cas/missing` file-level deduplication across repeated agent commits; `agent-build-reuse restore` auto-detects both `archive` and `cas` checkpoints transparently.
 
 ## 4. Verifying & Troubleshooting in GitHub Actions
 
