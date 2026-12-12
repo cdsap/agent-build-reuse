@@ -19,7 +19,13 @@ import (
 const (
 	DefaultGitHubOIDCIssuer  = "https://token.actions.githubusercontent.com"
 	DefaultGitHubOIDCJWKSURL = "https://token.actions.githubusercontent.com/.well-known/jwks"
+	maxVerifiedJWTCache      = 512
 )
+
+type cachedOIDCToken struct {
+	token     ScopedToken
+	expiresAt int64
+}
 
 // GitHubOIDCVerifier validates GitHub Actions RS256 OIDC JWTs using pure Go stdlib
 // and maps verified claims to a read-only CI_READ ScopedToken.
@@ -34,9 +40,10 @@ type GitHubOIDCVerifier struct {
 	Client              *http.Client
 	Now                 func() time.Time
 
-	mu        sync.Mutex
-	keys      map[string]*rsa.PublicKey
-	fetchedAt time.Time
+	mu            sync.Mutex
+	keys          map[string]*rsa.PublicKey
+	fetchedAt     time.Time
+	verifiedCache map[[32]byte]cachedOIDCToken
 }
 
 func NewGitHubOIDCVerifier(audience string, allowedRepos []string, namespace string) *GitHubOIDCVerifier {
@@ -77,6 +84,25 @@ type githubOIDCClaims struct {
 }
 
 func (v *GitHubOIDCVerifier) Verify(rawJWT string) (*ScopedToken, error) {
+	nowFn := v.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().Unix()
+	skew := int64(v.ClockSkew.Seconds())
+
+	jwtHash := sha256.Sum256([]byte(rawJWT))
+	v.mu.Lock()
+	if cached, ok := v.verifiedCache[jwtHash]; ok {
+		if now-skew < cached.expiresAt {
+			tok := cached.token
+			v.mu.Unlock()
+			return &tok, nil
+		}
+		delete(v.verifiedCache, jwtHash)
+	}
+	v.mu.Unlock()
+
 	parts := strings.Split(rawJWT, ".")
 	if len(parts) != 3 {
 		return nil, errors.New("malformed JWT")
@@ -117,13 +143,6 @@ func (v *GitHubOIDCVerifier) Verify(rawJWT string) (*ScopedToken, error) {
 		return nil, fmt.Errorf("invalid JWT payload JSON: %w", err)
 	}
 
-	nowFn := v.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	now := nowFn().Unix()
-	skew := int64(v.ClockSkew.Seconds())
-
 	issuer := v.Issuer
 	if issuer == "" {
 		issuer = DefaultGitHubOIDCIssuer
@@ -152,12 +171,30 @@ func (v *GitHubOIDCVerifier) Verify(rawJWT string) (*ScopedToken, error) {
 	if sub == "" {
 		sub = claims.Repository
 	}
-	return &ScopedToken{
+	tok := ScopedToken{
 		Subject:      "github-oidc:" + sub,
 		RepositoryID: claims.Repository,
 		Namespace:    ns,
 		Roles:        []string{RoleCIRead},
-	}, nil
+	}
+	v.mu.Lock()
+	if v.verifiedCache == nil {
+		v.verifiedCache = make(map[[32]byte]cachedOIDCToken)
+	}
+	if len(v.verifiedCache) >= maxVerifiedJWTCache {
+		// Evict expired entries first; clear if still full to bound memory strictly.
+		for k, entry := range v.verifiedCache {
+			if now-skew >= entry.expiresAt {
+				delete(v.verifiedCache, k)
+			}
+		}
+		if len(v.verifiedCache) >= maxVerifiedJWTCache {
+			v.verifiedCache = make(map[[32]byte]cachedOIDCToken)
+		}
+	}
+	v.verifiedCache[jwtHash] = cachedOIDCToken{token: tok, expiresAt: claims.Exp}
+	v.mu.Unlock()
+	return &tok, nil
 }
 
 func audienceMatches(aud any, expected string) bool {

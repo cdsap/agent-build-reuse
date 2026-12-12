@@ -151,3 +151,58 @@ func TestServerGitHubOIDCAndMetricsEndpoint(t *testing.T) {
 		t.Fatalf("unexpected auth metrics (want oidc=3 failures=4): %+v", snap)
 	}
 }
+
+func TestOIDCVerifiedCacheExpiryAndConcurrentCasMissing(t *testing.T) {
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	const kid = "cache-kid"
+	jwksPayload, _ := json.Marshal(map[string]any{
+		"keys": []map[string]string{
+			{
+				"kty": "RSA",
+				"kid": kid,
+				"n":   base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(privKey.PublicKey.E)).Bytes()),
+			},
+		},
+	})
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jwksPayload)
+	}))
+
+	baseTime := time.Now()
+	currentTime := baseTime
+	verifier := NewGitHubOIDCVerifier("aud-1", []string{"cdsap/demo"}, "default")
+	verifier.JWKSURL = jwksSrv.URL
+	verifier.Client = jwksSrv.Client()
+	verifier.Now = func() time.Time { return currentTime }
+
+	tokStr := signTestJWT(t, privKey, kid, map[string]any{
+		"iss":        DefaultGitHubOIDCIssuer,
+		"sub":        "repo:cdsap/demo:ref:refs/heads/main",
+		"aud":        "aud-1",
+		"exp":        baseTime.Add(60 * time.Second).Unix(),
+		"repository": "cdsap/demo",
+	})
+
+	// 1st verify fetches JWKS and caches verified token
+	tok, err := verifier.Verify(tokStr)
+	if err != nil || tok.RepositoryID != "cdsap/demo" {
+		t.Fatalf("initial Verify failed: %+v %v", tok, err)
+	}
+	// Close JWKS server; cached verification must continue succeeding until expiry
+	jwksSrv.Close()
+	for i := 0; i < 10; i++ {
+		if _, err := verifier.Verify(tokStr); err != nil {
+			t.Fatalf("cached Verify #%d failed: %v", i, err)
+		}
+	}
+	// Advance clock past exp + ClockSkew -> cached entry must be evicted and rejected
+	currentTime = baseTime.Add(120 * time.Second)
+	if _, err := verifier.Verify(tokStr); err == nil {
+		t.Fatal("expected expired cached JWT to be rejected")
+	}
+}

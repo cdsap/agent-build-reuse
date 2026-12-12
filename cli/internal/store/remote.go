@@ -44,9 +44,30 @@ func NewHttpRemoteCheckpointStore(baseURL, repositoryID, namespace, bearerToken,
 		BearerToken:            bearerToken,
 		SigningSecret:          signingSecret,
 		RequireSignedManifests: signingSecret != "",
-		Client:                 &http.Client{Timeout: 20 * time.Second},
-		repoKey:                rk,
+		Client: &http.Client{
+			Timeout:   30 * time.Second,
+			Transport: newPooledTransport(),
+		},
+		repoKey: rk,
 	}, nil
+}
+
+func newPooledTransport() *http.Transport {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if ok {
+		tr := base.Clone()
+		tr.MaxIdleConns = 64
+		tr.MaxIdleConnsPerHost = 32
+		tr.MaxConnsPerHost = 32
+		tr.ForceAttemptHTTP2 = true
+		return tr
+	}
+	return &http.Transport{
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 32,
+		MaxConnsPerHost:     32,
+		ForceAttemptHTTP2:   true,
+	}
 }
 
 func (r *HttpRemoteCheckpointStore) Put(data []byte) (model.BlobRef, error) {
