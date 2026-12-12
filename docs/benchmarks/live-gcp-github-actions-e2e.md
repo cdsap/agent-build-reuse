@@ -32,3 +32,52 @@ Running against real GCP Cloud Run, GCS, Secret Manager, and GitHub Actions surf
 4. **JVM/Kotlin inner-class `$` filenames rejected on restore ([PR #53](https://github.com/cdsap/agent-build-reuse/pull/53)):** Go's `model.RequireValidLogicalPath` rejected `$` in compiled `.class` files (`Foo$Companion.class`, `Model$$serializer.class`), declining all 4 `*/build` archives on the first run. Aligned Go path validation with Kotlin's `Identifiers.requireValidLogicalPath`.
 5. **Gradle 9.7.1 `fileChanges/last-build.bin` without `.lock` sidecar ([PR #53](https://github.com/cdsap/agent-build-reuse/pull/53)):** Gradle writes `fileChanges/last-build.bin` as a marker file without a PersistentCache `.lock` header; updated `ValidateHistoryRoot` to allow `last-build.bin` while keeping strict `.lock` verification for all PersistentCache `.bin` files.
 6. **Restore diagnostics & `pipefail` on 0 executed tasks ([PR #53](https://github.com/cdsap/agent-build-reuse/pull/53), [PR #54](https://github.com/cdsap/agent-build-reuse/pull/54)):** Logged `CI restore declined: ...` in `agent-build-reuse restore` and guarded `grep -Ev` counters in `gcp-e2e-trial.yml` when `0` tasks execute.
+
+---
+
+## Round 2: Batched CAS Transport, Keyless GitHub OIDC & `/v1/metrics`
+
+- **Ephemeral Stack:** `abr-trial2-6c5062` (`cache-node` / `us-central1`), deployed cleanly in **one shot** (`2m27s`) via `./scripts/deploy-gcp.sh --project cache-node --repo cdsap/agent-build-reuse --env trial2 --region us-central1 --oidc` and torn down cleanly via `./scripts/teardown-gcp.sh` (`25 resources destroyed`, zero orphaned resources).
+- **All-Green 5/5 Live Run:** [GitHub Actions Run `48967439507`](https://github.com/cdsap/agent-build-reuse/actions/runs/48967439507) (`transport=cas`, `ABR_OIDC_ENABLED=true`, `ABR_OIDC_AUDIENCE=agent-build-reuse`).
+
+### Verified Round 2 Results (Run `48967439507`)
+
+| Job | Mode & Auth | Measured Timings | Task Outcomes / Assertions |
+| --- | --- | --- | --- |
+| `ci-cold-baseline` | Fresh runner, `--no-build-cache` | `1m11s` | `6 executed` |
+| `remote-dev-agent` | `--transport cas` (`PRODUCER_WRITE` + `PROMOTER_BIND`) | `1m03s` build + `68.4s` 1st CAS capture (`507` blobs, `4.84 MB`) + **`12.8s`** 2nd CAS capture (**`uploadedBlobs=0`**, **`dedupBlobs=507`**, `0 B` uploaded) | 100% `POST /cas/missing` deduplication verified; published & bound `cp-04e1f17a69c62458` |
+| `ci-consumer-http-cache` | Cross-path unmodified Gradle `HttpBuildCache` (`CI_READ` Basic Auth) | **`36s`** | `1 executed / 5 FROM-CACHE` (`43` cache hits from GCS) |
+| `ci-consumer-restore` | Static `CI_READ` token + reusable Composite Action (`--no-build-cache`) | `52.3s` CAS restore + `46s` Gradle | **`0 executed / 6 UP-TO-DATE`**; write blocked (`HTTP 403`) |
+| `ci-consumer-oidc-keyless` | **Keyless RS256 GitHub Actions OIDC JWT** (`id-token: write`, **zero static CI secret**) | `61.8s` CAS restore + `47s` Gradle | `/v1/health` → `{"status":"ok"}`; write blocked (`HTTP 403`); **`0 executed / 6 UP-TO-DATE`**; `/v1/metrics` assertions passed |
+
+### Live Cloud Run `/v1/metrics` Snapshot (Run `48967439507`)
+
+```json
+{
+  "blobUploads": 525,
+  "blobHits": 1032,
+  "blobMisses": 0,
+  "blobBytesUploaded": 5151127,
+  "blobBytesDownloaded": 9993320,
+  "casMissingQueries": 2,
+  "casMissingHits": 507,
+  "casMissingMisses": 507,
+  "cacheUploads": 43,
+  "cacheHits": 43,
+  "cacheMisses": 43,
+  "cacheBytesUploaded": 2477672,
+  "cacheBytesDownloaded": 2477672,
+  "checkpointPublishes": 1,
+  "checkpointReads": 2,
+  "bindingWrites": 1,
+  "bindingReads": 2,
+  "authFailures": 0,
+  "oidcAuthSuccesses": 520
+}
+```
+
+### Round 2 Performance Insight (`archive` vs Sequential `cas`)
+
+Comparing Round 1 (`transport=archive`: **9** ZIP blobs) against Round 2 (`transport=cas`: **507** individual file blobs) over live GitHub Actions → Cloud Run → GCS WAN latency highlights a clear optimization opportunity:
+- `archive` mode restored all 9 artifacts in **`0.62s`** (1.41s capture), whereas `cas` mode currently executes 507 blob `PUT`/`GET` requests and 507 server-side GCS `ExistsObject` calls **sequentially** (`68.4s` cold upload, `12.8s` dedup query, `52.3s`–`61.8s` restore) and re-verifies RS256 OIDC JWT signatures on every request (`oidcAuthSuccesses=520`).
+- **Next optimization target:** Add bounded goroutine worker pools (e.g. `16` concurrent workers) to `ContentAddressedAdapter` (`cas.go`) and `handleCas` (`/cas/missing`), plus short-lived verified-JWT caching in `GitHubOIDCVerifier` (`oidc.go`), to bring `cas` WAN latency into the low single-digit seconds while retaining 100% file-level deduplication.
