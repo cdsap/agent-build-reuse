@@ -14,15 +14,19 @@ ENV_NAME="ephemeral"
 REGION="us-central1"
 NAMESPACE="default"
 TTL_DAYS="7"
+ENABLE_OIDC="false"
+OIDC_AUDIENCE="agent-build-reuse"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --project)   PROJECT_ID="$2"; shift 2 ;;
-    --repo)      GITHUB_REPO="$2"; shift 2 ;;
-    --env)       ENV_NAME="$2"; shift 2 ;;
-    --region)    REGION="$2"; shift 2 ;;
-    --namespace) NAMESPACE="$2"; shift 2 ;;
-    --ttl-days)  TTL_DAYS="$2"; shift 2 ;;
+    --project)       PROJECT_ID="$2"; shift 2 ;;
+    --repo)          GITHUB_REPO="$2"; shift 2 ;;
+    --env)           ENV_NAME="$2"; shift 2 ;;
+    --region)        REGION="$2"; shift 2 ;;
+    --namespace)     NAMESPACE="$2"; shift 2 ;;
+    --ttl-days)      TTL_DAYS="$2"; shift 2 ;;
+    --oidc)          ENABLE_OIDC="true"; shift 1 ;;
+    --oidc-audience) OIDC_AUDIENCE="$2"; shift 2 ;;
     *) echo "Unknown flag: $1" >&2; exit 1 ;;
   esac
 done
@@ -49,6 +53,8 @@ TF_VARS=(
   -var="github_repository=$GITHUB_REPO"
   -var="namespace=$NAMESPACE"
   -var="bucket_ttl_days=$TTL_DAYS"
+  -var="enable_github_oidc_auth=$ENABLE_OIDC"
+  -var="github_oidc_audience=$OIDC_AUDIENCE"
 )
 
 echo "==> [1/3] Bootstrapping GCP APIs, GCS bucket, Artifact Registry & secrets via Terraform..."

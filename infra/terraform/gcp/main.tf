@@ -176,6 +176,14 @@ resource "google_cloud_run_v2_service" "abr_server" {
         value = var.namespace
       }
       env {
+        name  = "ABR_OIDC_ENABLED"
+        value = var.enable_github_oidc_auth ? "true" : "false"
+      }
+      env {
+        name  = "ABR_OIDC_AUDIENCE"
+        value = var.github_oidc_audience
+      }
+      env {
         name = "ABR_PRODUCER_TOKEN"
         value_source {
           secret_key_ref {
