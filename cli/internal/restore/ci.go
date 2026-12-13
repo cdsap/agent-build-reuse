@@ -32,6 +32,12 @@ func DefaultCostPolicy(measuredSavingsMs, minNetGainMs int64) *CostPolicy {
 	}
 }
 
+const (
+	MatchModeExactCommit      = "EXACT_COMMIT"
+	MatchModeExactTree        = "EXACT_TREE"
+	MatchModeAncestorFallback = "ANCESTOR_FALLBACK"
+)
+
 type CiRestoreOptions struct {
 	RepositoryID                        string
 	Namespace                           string
@@ -41,6 +47,8 @@ type CiRestoreOptions struct {
 	ExternalInputs                      map[string]string
 	AllowExperimentalHistory            bool
 	FallbackToOutputsOnlyOnPathMismatch bool
+	FallbackAncestors                   int
+	FallbackCommitRefs                  []string
 	IncludePathPrefixes                 []string
 	CostPolicy                          *CostPolicy
 }
@@ -49,6 +57,8 @@ type CiRestoreResult struct {
 	Restored              bool
 	FallbackToNormalBuild bool
 	CheckpointID          string
+	MatchMode             string
+	MatchedCommitSHA      string
 	RestoredArtifacts     int
 	DeclinedArtifacts     map[string]string
 	SkippedBeforeDownload map[string]string
@@ -100,9 +110,16 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 	}
 	checkedOutTree := *checkedOutState.GitTreeSHA
 
+	matchMode := MatchModeExactCommit
+	matchedCommit := checkedOutCommit
+	expectedTree := checkedOutTree
+
 	binding, err := c.Lookup.FindByCommit(opts.RepositoryID, opts.Namespace, checkedOutCommit)
 	if err == nil && binding == nil {
 		binding, err = c.Lookup.FindByTree(opts.RepositoryID, opts.Namespace, checkedOutTree)
+		if err == nil && binding != nil {
+			matchMode = MatchModeExactTree
+		}
 	}
 	if err != nil {
 		if errors.Is(err, model.ErrUnauthorized) {
@@ -110,16 +127,45 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 		}
 		return CiRestoreResult{FallbackToNormalBuild: true, Reason: "REMOTE_STORE_UNAVAILABLE: " + err.Error()}
 	}
+
+	// ABR-30: Optional bounded nearest-ancestor fallback (e.g. GitHub PR merge commits -> HEAD^2).
+	if binding == nil && (opts.FallbackAncestors > 0 || len(opts.FallbackCommitRefs) > 0) {
+		candidates := id.ResolveFallbackCommits(checkedOutCommit, opts.FallbackAncestors, opts.FallbackCommitRefs)
+		for _, candCommit := range candidates {
+			candTree, treeErr := id.ComputeCommitTreeSHA(candCommit)
+			if treeErr != nil || candTree == "" {
+				continue
+			}
+			candBinding, lerr := c.Lookup.FindByCommit(opts.RepositoryID, opts.Namespace, candCommit)
+			if lerr == nil && candBinding == nil {
+				candBinding, lerr = c.Lookup.FindByTree(opts.RepositoryID, opts.Namespace, candTree)
+			}
+			if lerr != nil {
+				if errors.Is(lerr, model.ErrUnauthorized) {
+					return CiRestoreResult{FallbackToNormalBuild: true, Reason: "UNAUTHORIZED_STORE_ACCESS: " + lerr.Error()}
+				}
+				return CiRestoreResult{FallbackToNormalBuild: true, Reason: "REMOTE_STORE_UNAVAILABLE: " + lerr.Error()}
+			}
+			if candBinding != nil && candBinding.TreeSHA == candTree {
+				binding = candBinding
+				matchMode = MatchModeAncestorFallback
+				matchedCommit = candCommit
+				expectedTree = candTree
+				break
+			}
+		}
+	}
+
 	if binding == nil {
 		return CiRestoreResult{FallbackToNormalBuild: true, Reason: "NO_CHECKPOINT_BINDING"}
 	}
 
 	// Synthetic PR merge protection
-	if binding.TreeSHA != checkedOutTree {
+	if binding.TreeSHA != expectedTree {
 		return CiRestoreResult{
 			FallbackToNormalBuild: true,
 			CheckpointID:          binding.CheckpointID,
-			Reason:                fmt.Sprintf("SYNTHETIC_MERGE_TREE_MISMATCH: checkedOut=%s bound=%s", checkedOutTree, binding.TreeSHA),
+			Reason:                fmt.Sprintf("SYNTHETIC_MERGE_TREE_MISMATCH: checkedOut=%s bound=%s", expectedTree, binding.TreeSHA),
 		}
 	}
 
@@ -138,7 +184,7 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 		return CiRestoreResult{FallbackToNormalBuild: true, CheckpointID: binding.CheckpointID, Reason: "CHECKPOINT_MANIFEST_MISSING"}
 	}
 
-	if cp.SourceState.GitTreeSHA == nil || *cp.SourceState.GitTreeSHA != checkedOutTree ||
+	if cp.SourceState.GitTreeSHA == nil || *cp.SourceState.GitTreeSHA != expectedTree ||
 		cp.SourceState.ExternalInputsDigest != checkedOutState.ExternalInputsDigest {
 		return CiRestoreResult{
 			FallbackToNormalBuild: true,
@@ -265,6 +311,8 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 		Restored:              restoredAny,
 		FallbackToNormalBuild: !restoredAny,
 		CheckpointID:          cp.CheckpointID,
+		MatchMode:             matchMode,
+		MatchedCommitSHA:      matchedCommit,
 		RestoredArtifacts:     len(rep.RestoredArtifacts),
 		DeclinedArtifacts:     allDeclined,
 		SkippedBeforeDownload: skippedBefore,

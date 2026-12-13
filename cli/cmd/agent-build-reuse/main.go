@@ -600,6 +600,13 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 			pathPrefixes = append(pathPrefixes, filePaths...)
 		}
 	}
+	fallbackAncestors := 0
+	if faStr := cli.FlagValue(args, "--fallback-ancestors"); faStr != "" {
+		if v, err := strconv.Atoi(faStr); err == nil && v > 0 {
+			fallbackAncestors = v
+		}
+	}
+	fallbackCommits := cli.FlagValues(args, "--fallback-commit")
 
 	res := coord.RestoreForCheckedOutCommit(restore.CiRestoreOptions{
 		RepositoryID:             repoID,
@@ -608,11 +615,13 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 		Profile:                  profile,
 		Compatibility:            compat,
 		AllowExperimentalHistory: allowExperimental,
+		FallbackAncestors:        fallbackAncestors,
+		FallbackCommitRefs:       fallbackCommits,
 		IncludePathPrefixes:      pathPrefixes,
 		CostPolicy:               costPolicy,
 	})
-	fmt.Fprintf(stdout, "CI restore: restored=%v checkpoint=%s artifacts=%d reason=%s fallback=%v\n",
-		res.Restored, res.CheckpointID, res.RestoredArtifacts, res.Reason, res.FallbackToNormalBuild)
+	fmt.Fprintf(stdout, "CI restore: restored=%v checkpoint=%s matchMode=%s matchedCommit=%s artifacts=%d reason=%s fallback=%v\n",
+		res.Restored, res.CheckpointID, res.MatchMode, res.MatchedCommitSHA, res.RestoredArtifacts, res.Reason, res.FallbackToNormalBuild)
 	if len(res.DeclinedArtifacts) > 0 {
 		fmt.Fprintf(stdout, "CI restore declined: %v\n", res.DeclinedArtifacts)
 	}

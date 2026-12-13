@@ -97,6 +97,72 @@ func (w *WorkingTreeIdentity) RevParse(ref string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// ResolveFallbackCommits returns a deduplicated, priority-ordered list of candidate
+// ancestor commit SHAs to try when exact commit/tree lookup misses (e.g. GitHub Actions
+// pull_request synthetic merge commits where HEAD^2 is the PR head commit).
+func (w *WorkingTreeIdentity) ResolveFallbackCommits(headRef string, maxAncestors int, explicitRefs []string) []string {
+	if headRef == "" {
+		headRef = "HEAD"
+	}
+	headSHA, _ := w.RevParse(headRef)
+	seen := map[string]bool{}
+	if headSHA != "" {
+		seen[headSHA] = true
+	}
+	var out []string
+	add := func(sha string) {
+		sha = strings.TrimSpace(sha)
+		if sha == "" || seen[sha] {
+			return
+		}
+		seen[sha] = true
+		out = append(out, sha)
+	}
+
+	// 1. Explicit fallback refs first (e.g. --fallback-commit HEAD^2)
+	for _, ref := range explicitRefs {
+		if sha, err := w.RevParse(ref); err == nil {
+			add(sha)
+		}
+	}
+
+	if maxAncestors <= 0 {
+		return out
+	}
+
+	// 2. If headRef is a merge commit, prioritize secondary parents (HEAD^2 = PR head on GitHub).
+	var mergeSecondParents []string
+	if parentsLine, err := w.runGit(nil, "rev-list", "--parents", "-n", "1", headRef); err == nil {
+		fields := strings.Fields(parentsLine)
+		if len(fields) > 2 {
+			for _, p := range fields[2:] {
+				add(p)
+				mergeSecondParents = append(mergeSecondParents, p)
+			}
+		}
+	}
+
+	// 3. Walk bounded first-parent history of secondary merge parents (e.g. PR branch commits).
+	for _, p2 := range mergeSecondParents {
+		if maxAncestors > 1 {
+			if revOut, err := w.runGit(nil, "rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", maxAncestors), p2); err == nil {
+				for _, line := range strings.Split(revOut, "\n") {
+					add(line)
+				}
+			}
+		}
+	}
+
+	// 4. Walk bounded first-parent history of headRef itself (handles linear +1..N follow-up commits).
+	if revOut, err := w.runGit(nil, "rev-list", "--first-parent", fmt.Sprintf("--max-count=%d", maxAncestors+1), headRef); err == nil {
+		for _, line := range strings.Split(revOut, "\n") {
+			add(line)
+		}
+	}
+
+	return out
+}
+
 func (w *WorkingTreeIdentity) computeWorkingTreeSHA() (string, error) {
 	tmpFile, err := os.CreateTemp("", "abr-git-index-*.idx")
 	if err != nil {

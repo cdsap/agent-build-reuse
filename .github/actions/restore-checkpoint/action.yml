@@ -79,6 +79,14 @@ inputs:
     description: "Optional path to a newline-delimited file of module/path prefixes to restore selectively."
     required: false
     default: ""
+  fallback-ancestors:
+    description: "Optional max ancestor commits to check (prioritizing merge HEAD^2) when exact commit/tree misses (0 = exact only)."
+    required: false
+    default: "0"
+  fallback-commit:
+    description: "Optional explicit fallback Git commit ref/SHA to try if exact commit/tree misses."
+    required: false
+    default: ""
 
 outputs:
   restored:
@@ -87,6 +95,12 @@ outputs:
   checkpoint-id:
     description: "Restored checkpoint ID (if any)."
     value: ${{ steps.restore.outputs.checkpoint_id }}
+  match-mode:
+    description: "Checkpoint match mode (EXACT_COMMIT, EXACT_TREE, or ANCESTOR_FALLBACK)."
+    value: ${{ steps.restore.outputs.match_mode }}
+  matched-commit:
+    description: "Commit SHA that matched the restored checkpoint."
+    value: ${{ steps.restore.outputs.matched_commit }}
   restored-artifacts:
     description: "Number of restored state artifacts."
     value: ${{ steps.restore.outputs.restored_artifacts }}
@@ -165,6 +179,8 @@ runs:
         INPUT_OS_ARCH: ${{ inputs.os-arch }}
         INPUT_PATH_PREFIXES: ${{ inputs.path-prefixes }}
         INPUT_PATHS_FILE: ${{ inputs.paths-file }}
+        INPUT_FALLBACK_ANCESTORS: ${{ inputs.fallback-ancestors }}
+        INPUT_FALLBACK_COMMIT: ${{ inputs.fallback-commit }}
       run: |
         set -euo pipefail
         START_MS=$(date +%s%3N)
@@ -184,6 +200,12 @@ runs:
         if [[ "$INPUT_ALLOW_EXP" == "true" ]]; then
           ARGS+=(--allow-experimental-history)
         fi
+        if [[ -n "$INPUT_FALLBACK_ANCESTORS" && "$INPUT_FALLBACK_ANCESTORS" != "0" ]]; then
+          ARGS+=(--fallback-ancestors "$INPUT_FALLBACK_ANCESTORS")
+        fi
+        if [[ -n "$INPUT_FALLBACK_COMMIT" ]]; then
+          ARGS+=(--fallback-commit "$INPUT_FALLBACK_COMMIT")
+        fi
         if [[ -n "$INPUT_PATHS_FILE" ]]; then
           ARGS+=(--paths-file "$INPUT_PATHS_FILE")
         fi
@@ -202,11 +224,15 @@ runs:
 
         RESTORED=$(echo "$OUT" | sed -n 's/.*restored=\([^ ]*\).*/\1/p')
         CP_ID=$(echo "$OUT" | sed -n 's/.*checkpoint=\([^ ]*\).*/\1/p')
+        MATCH_MODE=$(echo "$OUT" | sed -n 's/.*matchMode=\([^ ]*\).*/\1/p')
+        MATCHED_COMMIT=$(echo "$OUT" | sed -n 's/.*matchedCommit=\([^ ]*\).*/\1/p')
         ARTIFACTS=$(echo "$OUT" | sed -n 's/.*artifacts=\([^ ]*\).*/\1/p')
         REASON=$(echo "$OUT" | sed -n 's/.*reason=\([^ ]*\).*/\1/p')
 
         echo "restored=${RESTORED:-false}" >> "$GITHUB_OUTPUT"
         echo "checkpoint_id=${CP_ID:-}" >> "$GITHUB_OUTPUT"
+        echo "match_mode=${MATCH_MODE:-}" >> "$GITHUB_OUTPUT"
+        echo "matched_commit=${MATCHED_COMMIT:-}" >> "$GITHUB_OUTPUT"
         echo "restored_artifacts=${ARTIFACTS:-0}" >> "$GITHUB_OUTPUT"
         echo "reason=${REASON:-UNKNOWN}" >> "$GITHUB_OUTPUT"
         echo "duration_ms=${DURATION_MS}" >> "$GITHUB_OUTPUT"
