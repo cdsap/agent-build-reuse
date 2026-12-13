@@ -100,3 +100,37 @@ Comparing Round 1 (`transport=archive`: **9** ZIP blobs) against Round 2 (`trans
 | Keyless GitHub OIDC JWT CAS restore (`520` OIDC requests) | `61,767 ms` | **`8,267 ms`** | **7.5x faster** (`0 ms` OIDC overhead) |
 
 All 5 jobs passed green (`0 EXECUTED / 6 UP-TO-DATE` on both static and keyless OIDC restore jobs; `1 EXECUTED / 5 FROM-CACHE` in `37s` on standard `HttpBuildCache`; `/v1/metrics` matched exact counters: `blobUploads=525`, `blobHits=1032`, `casMissingQueries=2`, `casMissingHits=507`, `oidcAuthSuccesses=520`, `authFailures=0`).
+
+---
+
+## Round 4: 120-Module `cdsap/ProjectGenerator` Scale E2E (`archive` vs `cas`, Keyless OIDC)
+
+- **PR & Workflow:** [PR #65](https://github.com/cdsap/agent-build-reuse/pull/65) (`78708ee`), workflow [`.github/workflows/gcp-e2e-120m.yml`](../../.github/workflows/gcp-e2e-120m.yml)
+- **Generated Project:** [`cdsap/ProjectGenerator`](https://github.com/cdsap/ProjectGenerator) `v0.7.3` (`--type jvm --shape rhombus --layers 5 --modules 120 --classes-module 10 --di none --gradle gradle_9_7_1`) → **`122` module directories** (`120` subprojects + `build-logic/convention` + app/root), **`129` captured state artifacts**, **`14,756` files** (`77.2 MB` uncompressed), **`489` Gradle tasks** (`assemble`), Temurin JDK `23`, fresh `ubuntu-latest` runners (`--no-daemon --no-configuration-cache`).
+- **Ephemeral Stack:** `abr-pg120-2592fb` (`cache-node` / `us-central1`, `ABR_OIDC_ENABLED=true`, `ABR_OIDC_AUDIENCE=agent-build-reuse`), deployed in one shot (`2m35s`) via `./scripts/deploy-gcp.sh --env pg120 --oidc` and torn down cleanly (`25 resources destroyed`, `2m09s`, zero orphaned buckets/services).
+- **All-Green 5/5 Live Runs:**
+  - **Run 1 (`transport=archive`):** [GitHub Actions Run `49061073608`](https://github.com/cdsap/agent-build-reuse/actions/runs/49061073608)
+  - **Run 2 (`transport=cas`):** [GitHub Actions Run `49061987789`](https://github.com/cdsap/agent-build-reuse/actions/runs/49061987789)
+
+### Verified 120-Module End-to-End Comparison (Cloud Run + GCS + GitHub Actions)
+
+| Mode / Transport | Run | Capture + Upload + Sign + Bind | Keyless OIDC WAN Restore | Gradle Build (`assemble`) | Total CI Time | Task Outcomes | GCS Footprint |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
+| **Cold CI (`--no-build-cache`)** | `49061073608` / `49061987789` | — | — | `127.2 s` / `101.2 s` | `127.2 s` / `101.2 s` | `369 EX / 121 UTD` | — |
+| **Warm GCS `HttpBuildCache`** (different path, read-only Basic Auth) | `49061073608` / `49061987789` | pushed during agent build | — | `109.7 s` / `100.9 s` | `109.7 s` / `100.9 s` | `246 EX / 122 FROM-CACHE` | `6.35 MB` (`521` cache entries) |
+| **Keyless OIDC Checkpoint (`transport=archive`, 129 ZIPs, 16 workers)** | [`49061073608`](https://github.com/cdsap/agent-build-reuse/actions/runs/49061073608) | **`2.75 s`** (`14.49 MB` ZIPs) | **`2.54 s`** (`129` ZIPs / `14,756` files) | **`78.9 s`** (`--no-build-cache`) | **`81.4 s`** (**-36.0%** vs cold, **-25.8%** vs HTTP cache) | **`0 EX / 489 UTD`** | **`20.9 MB`** (`895` objects incl. HTTP cache) |
+| **Keyless OIDC Checkpoint (`transport=cas`, 6,868 unique blobs, 32 workers)** | [`49061987789`](https://github.com/cdsap/agent-build-reuse/actions/runs/49061987789) | `29.3 s` (1st) / **`7.38 s`** (2nd dedup: `0` uploaded / `6,868` dedup) | `35.0 s` (`6,868` blobs + `129` manifests) | **`71.4 s`** (`--no-build-cache`) | `106.4 s` | **`0 EX / 489 UTD`** | `81.8 MB` cumulative (`+60.9 MB` raw CAS blobs) |
+
+### Live Cloud Run `/v1/metrics` Snapshots (120 Modules)
+
+- **After Run 1 (`transport=archive`):**
+  `blobUploads=129`, `blobHits=129`, `blobMisses=0`, `blobBytesUploaded=14487057`, `blobBytesDownloaded=14487057`, `cacheUploads=521`, `cacheHits=521`, `cacheBytesUploaded=6353603`, `checkpointPublishes=1`, `checkpointReads=1`, `bindingWrites=1`, `bindingReads=1`, `oidcAuthSuccesses=133`, `authFailures=0`.
+- **Cumulative After Run 2 (`transport=cas`):**
+  `blobUploads=7255`, `blobHits=7126`, `blobMisses=0`, `blobBytesUploaded=74438689`, `blobBytesDownloaded=71257617`, `casMissingQueries=2`, `casMissingMisses=6868`, `casMissingHits=6868`, `cacheUploads=972`, `cacheHits=1112`, `checkpointPublishes=2`, `checkpointReads=2`, `bindingWrites=2`, `bindingReads=2`, `oidcAuthSuccesses=7134`, `authFailures=0`.
+
+### Scale Takeaways at 120 Modules (`14,756` Files)
+
+1. **`transport=archive` dominates cold ephemeral CI runners at scale:** With 16-worker concurrent ZIP packing/uploading/downloading, all **129 artifacts (`14,756` files, `77.2 MB` → `14.5 MB` compressed)** captured in **`2.75 s`** and restored over WAN via keyless GitHub OIDC in **`2.54 s`**, delivering **`0 EXECUTED / 489 UP-TO-DATE`** (**36.0% faster** than Cold CI and **25.8% faster** than warm GCS `HttpBuildCache`, even on a fresh runner with empty `~/.gradle`).
+2. **`transport=cas` delivers massive file-level deduplication, but raw per-file WAN restore pays an RTT/compression penalty on cold runners:** `14,756` files collapsed into `6,868` unique blobs on the very first capture (`53.5%` intra-project file dedup, `77.2 MB → 53.6 MB`) and achieved **100% deduplication (`uploadedBlobs=0`, `0 B` uploaded in `7.38 s`)** on the 2nd capture. However, fetching `6,868` uncompressed individual blobs over WAN on a fresh runner with no local blob cache took `35.0 s` vs **`2.54 s`** for `129` compressed ZIPs (**13.8× faster** in `archive` mode).
+3. **Production transport recommendation:** Default to `--transport archive` for ephemeral cloud CI runners (fastest WAN restore & smallest GCS footprint); use `--transport cas` when producers push frequent incremental deltas or when persistent/self-hosted runners maintain a warm local CAS blob cache.
+4. **Zero-secret OIDC held up cleanly at 7,134 requests:** Cloud Run's bounded SHA-256 verified-JWT cache authenticated `7,134` keyless GitHub Actions OIDC requests across both runs with **`0` auth failures** and enforced **`HTTP 403`** on write attempts.
