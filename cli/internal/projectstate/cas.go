@@ -90,15 +90,19 @@ func IsCASArtifact(art model.StateArtifact) bool {
 	return art.Kind == KindCASFileManifest || art.Kind == KindIncrementalHistoryCAS
 }
 
-// RestoreMixed dispatches each StateArtifact in req to ContentAddressedAdapter or
-// ArchiveProjectStateAdapter according to its Kind, merging the combined report.
+// RestoreMixed dispatches each StateArtifact in req to ContentAddressedAdapter,
+// sharded output bundle restore, or ArchiveProjectStateAdapter according to its Kind,
+// merging the combined report.
 func RestoreMixed(bs store.BlobStore, req RestoreRequest) RestoreReport {
 	t0 := time.Now()
-	var archiveArts, casArts []model.StateArtifact
+	var archiveArts, shardedArts, casArts []model.StateArtifact
 	for _, art := range req.Artifacts {
-		if IsCASArtifact(art) {
+		switch {
+		case IsCASArtifact(art):
 			casArts = append(casArts, art)
-		} else {
+		case IsShardedArtifact(art):
+			shardedArts = append(shardedArts, art)
+		default:
 			archiveArts = append(archiveArts, art)
 		}
 	}
@@ -118,6 +122,11 @@ func RestoreMixed(bs store.BlobStore, req RestoreRequest) RestoreReport {
 		subReq := req
 		subReq.Artifacts = archiveArts
 		mergeInto(NewArchiveProjectStateAdapter(bs).Restore(subReq))
+	}
+	if len(shardedArts) > 0 {
+		subReq := req
+		subReq.Artifacts = shardedArts
+		mergeInto(NewArchiveProjectStateAdapter(bs).RestoreSharded(subReq))
 	}
 	if len(casArts) > 0 {
 		subReq := req
