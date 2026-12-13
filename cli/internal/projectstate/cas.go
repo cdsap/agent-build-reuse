@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -153,9 +154,13 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 		entries     []CASFileEntry
 	}
 
-	var roots []scannedRoot
-	blobPayloads := map[string][]byte{}
-
+	type validCASRoot struct {
+		logicalPath string
+		targetPath  string
+		isHist      bool
+		excludeKt   bool
+	}
+	var validRoots []validCASRoot
 	for _, rawLogical := range sortedPaths {
 		logicalPath, targetPath, isHist, excludeKt, skipReason := validateCaptureRoot(wsAbs, rawLogical, profile, req)
 		if skipReason != "" {
@@ -166,19 +171,81 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 			rep.SkippedPaths[key] = skipReason
 			continue
 		}
-
-		entries, payloads, err := scanCASRoot(wsAbs, targetPath, isHist, excludeKt)
-		if err != nil {
-			return CASCaptureReport{}, err
-		}
-		for d, data := range payloads {
-			blobPayloads[d] = data
-		}
-		roots = append(roots, scannedRoot{
+		validRoots = append(validRoots, validCASRoot{
 			logicalPath: logicalPath,
+			targetPath:  targetPath,
 			isHist:      isHist,
-			entries:     entries,
+			excludeKt:   excludeKt,
 		})
+	}
+
+	var roots []scannedRoot
+	blobPayloads := map[string][]byte{}
+
+	if len(validRoots) > 0 {
+		type scanOutcome struct {
+			entries  []CASFileEntry
+			payloads map[string][]byte
+		}
+		outcomes := make([]scanOutcome, len(validRoots))
+		scanWorkers := runtime.NumCPU() * 2
+		if scanWorkers < 4 {
+			scanWorkers = 4
+		}
+		if len(validRoots) < scanWorkers {
+			scanWorkers = len(validRoots)
+		}
+		jobCh := make(chan int, len(validRoots))
+		for i := range validRoots {
+			jobCh <- i
+		}
+		close(jobCh)
+
+		var (
+			wg       sync.WaitGroup
+			errMu    sync.Mutex
+			firstErr error
+		)
+		for w := 0; w < scanWorkers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobCh {
+					errMu.Lock()
+					failed := firstErr != nil
+					errMu.Unlock()
+					if failed {
+						return
+					}
+					vr := validRoots[idx]
+					entries, payloads, err := scanCASRoot(wsAbs, vr.targetPath, vr.isHist, vr.excludeKt)
+					if err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						errMu.Unlock()
+						return
+					}
+					outcomes[idx] = scanOutcome{entries: entries, payloads: payloads}
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return CASCaptureReport{}, firstErr
+		}
+		for idx, vr := range validRoots {
+			oc := outcomes[idx]
+			for d, data := range oc.payloads {
+				blobPayloads[d] = data
+			}
+			roots = append(roots, scannedRoot{
+				logicalPath: vr.logicalPath,
+				isHist:      vr.isHist,
+				entries:     oc.entries,
+			})
+		}
 	}
 
 	// Single-round-trip batched presence query across ALL unique file digests
@@ -500,16 +567,62 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 		wg.Wait()
 	}
 
-	// Stage 3: Stage and transactionally install each validated manifest in deterministic order.
-	for _, da := range decoded {
-		files, nbytes, rejectReason := a.restoreManifestTransactionally(wsAbs, da.logicalPath, da.manifest, blobCache, blobErrs)
-		if rejectReason != "" {
-			rep.DeclinedReasons[da.logicalPath] = rejectReason
+	// Stage 3: Stage and transactionally install validated manifests concurrently across disjoint roots.
+	type casRestoreOutcome struct {
+		files        int
+		nbytes       int64
+		rejectReason string
+	}
+	outcomes := make([]casRestoreOutcome, len(decoded))
+	if len(decoded) > 0 {
+		logicalPaths := make([]string, len(decoded))
+		for i, da := range decoded {
+			logicalPaths[i] = da.logicalPath
+		}
+		installOne := func(idx int) {
+			da := decoded[idx]
+			files, nbytes, rejectReason := a.restoreManifestTransactionally(wsAbs, da.logicalPath, da.manifest, blobCache, blobErrs)
+			outcomes[idx] = casRestoreOutcome{files: files, nbytes: nbytes, rejectReason: rejectReason}
+		}
+		if hasOverlappingRoots(logicalPaths) {
+			for idx := range decoded {
+				installOne(idx)
+			}
+		} else {
+			installWorkers := runtime.NumCPU() * 2
+			if installWorkers < 4 {
+				installWorkers = 4
+			}
+			if len(decoded) < installWorkers {
+				installWorkers = len(decoded)
+			}
+			jobCh := make(chan int, len(decoded))
+			for i := range decoded {
+				jobCh <- i
+			}
+			close(jobCh)
+			var wg sync.WaitGroup
+			for w := 0; w < installWorkers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for idx := range jobCh {
+						installOne(idx)
+					}
+				}()
+			}
+			wg.Wait()
+		}
+	}
+	for idx, da := range decoded {
+		oc := outcomes[idx]
+		if oc.rejectReason != "" {
+			rep.DeclinedReasons[da.logicalPath] = oc.rejectReason
 			continue
 		}
 		rep.RestoredArtifacts = append(rep.RestoredArtifacts, da.art)
-		rep.RestoredFiles += files
-		rep.RestoredBytes += nbytes
+		rep.RestoredFiles += oc.files
+		rep.RestoredBytes += oc.nbytes
 	}
 
 	rep.DurationMs = time.Since(t0).Milliseconds()
@@ -563,11 +676,11 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 		return 0, 0, reason
 	}
 
-	stagingRoot, err := os.MkdirTemp("", "abr-cas-restore-*")
+	stagingRoot, cleanupStaging, err := workspaceTempDir(wsAbs, "abr-cas-restore-*")
 	if err != nil {
 		return 0, 0, "STAGING_DIR_ERROR: " + err.Error()
 	}
-	defer os.RemoveAll(stagingRoot)
+	defer cleanupStaging()
 
 	var totalBytes int64
 	for _, entry := range manifest.Files {
@@ -601,7 +714,7 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 		}
 	}
 
-	if reject := installStagedRootTransactionally(stagingRoot, ownedLogicalRoot, ownedTarget); reject != "" {
+	if reject := installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, ownedTarget); reject != "" {
 		return 0, 0, reject
 	}
 	return len(manifest.Files), totalBytes, ""

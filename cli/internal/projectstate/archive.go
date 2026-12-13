@@ -286,55 +286,71 @@ func (a *ArchiveProjectStateAdapter) Restore(req RestoreRequest) RestoreReport {
 		valid = append(valid, validRestore{art: art, logicalPath: logicalPath})
 	}
 
-	type fetchedBlob struct {
-		data []byte
-		err  error
+	type restoreOutcome struct {
+		files        int
+		nbytes       int64
+		rejectReason string
 	}
-	fetched := make([]fetchedBlob, len(valid))
+	outcomes := make([]restoreOutcome, len(valid))
 	if len(valid) > 0 {
-		workers := a.workerCount(len(valid))
-		jobCh := make(chan int, len(valid))
-		for i := range valid {
-			jobCh <- i
+		logicalPaths := make([]string, len(valid))
+		for i, vr := range valid {
+			logicalPaths[i] = vr.logicalPath
 		}
-		close(jobCh)
-
-		var wg sync.WaitGroup
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobCh {
-					data, err := a.BlobStore.Get(valid[idx].art.BlobDigest)
-					fetched[idx] = fetchedBlob{data: data, err: err}
+		processOne := func(idx int) {
+			vr := valid[idx]
+			data, err := a.BlobStore.Get(vr.art.BlobDigest)
+			if err != nil {
+				if errors.Is(err, model.ErrCorruptedBlob) {
+					outcomes[idx] = restoreOutcome{rejectReason: "CORRUPTED_BLOB: " + err.Error()}
+				} else {
+					outcomes[idx] = restoreOutcome{rejectReason: "BLOB_READ_ERROR: " + err.Error()}
 				}
-			}()
+				return
+			}
+			if data == nil {
+				outcomes[idx] = restoreOutcome{rejectReason: "BLOB_MISSING"}
+				return
+			}
+			files, nbytes, rejectReason := a.extractAndInstallTransactionally(wsAbs, vr.logicalPath, data)
+			outcomes[idx] = restoreOutcome{files: files, nbytes: nbytes, rejectReason: rejectReason}
 		}
-		wg.Wait()
+
+		if hasOverlappingRoots(logicalPaths) {
+			for idx := range valid {
+				processOne(idx)
+			}
+		} else {
+			workers := a.workerCount(len(valid))
+			jobCh := make(chan int, len(valid))
+			for i := range valid {
+				jobCh <- i
+			}
+			close(jobCh)
+
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for idx := range jobCh {
+						processOne(idx)
+					}
+				}()
+			}
+			wg.Wait()
+		}
 	}
 
 	for idx, vr := range valid {
-		fb := fetched[idx]
-		if fb.err != nil {
-			if errors.Is(fb.err, model.ErrCorruptedBlob) {
-				rep.DeclinedReasons[vr.logicalPath] = "CORRUPTED_BLOB: " + fb.err.Error()
-			} else {
-				rep.DeclinedReasons[vr.logicalPath] = "BLOB_READ_ERROR: " + fb.err.Error()
-			}
-			continue
-		}
-		if fb.data == nil {
-			rep.DeclinedReasons[vr.logicalPath] = "BLOB_MISSING"
-			continue
-		}
-		files, nbytes, rejectReason := a.extractAndInstallTransactionally(wsAbs, vr.logicalPath, fb.data)
-		if rejectReason != "" {
-			rep.DeclinedReasons[vr.logicalPath] = rejectReason
+		oc := outcomes[idx]
+		if oc.rejectReason != "" {
+			rep.DeclinedReasons[vr.logicalPath] = oc.rejectReason
 			continue
 		}
 		rep.RestoredArtifacts = append(rep.RestoredArtifacts, vr.art)
-		rep.RestoredFiles += files
-		rep.RestoredBytes += nbytes
+		rep.RestoredFiles += oc.files
+		rep.RestoredBytes += oc.nbytes
 	}
 
 	rep.DurationMs = time.Since(t0).Milliseconds()
@@ -347,11 +363,11 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		return 0, 0, "OWNED_ROOT_ESCAPES_WORKSPACE"
 	}
 
-	stagingRoot, err := os.MkdirTemp("", "abr-state-restore-*")
+	stagingRoot, cleanupStaging, err := workspaceTempDir(wsAbs, "abr-state-restore-*")
 	if err != nil {
 		return 0, 0, "STAGING_DIR_ERROR: " + err.Error()
 	}
-	defer os.RemoveAll(stagingRoot)
+	defer cleanupStaging()
 
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
@@ -419,7 +435,7 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		fileCount++
 	}
 
-	if reject := installStagedRootTransactionally(stagingRoot, ownedLogicalRoot, ownedTarget); reject != "" {
+	if reject := installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, ownedTarget); reject != "" {
 		return 0, 0, reject
 	}
 	return fileCount, totalUncompressed, ""
@@ -461,12 +477,12 @@ func validateCaptureRoot(wsAbs, rawLogical, profile string, req CaptureRequest) 
 	return lp, tp, isHist, excludeKt, ""
 }
 
-func installStagedRootTransactionally(stagingRoot, ownedLogicalRoot, ownedTarget string) string {
-	backupDir, err := os.MkdirTemp("", "abr-state-backup-*")
+func installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, ownedTarget string) string {
+	backupDir, cleanupBackup, err := workspaceTempDir(wsAbs, "abr-state-backup-*")
 	if err != nil {
 		return "BACKUP_DIR_ERROR: " + err.Error()
 	}
-	defer os.RemoveAll(backupDir)
+	defer cleanupBackup()
 
 	stagedOwned := filepath.Join(stagingRoot, filepath.FromSlash(ownedLogicalRoot))
 	backupOwned := filepath.Join(backupDir, "previous")
