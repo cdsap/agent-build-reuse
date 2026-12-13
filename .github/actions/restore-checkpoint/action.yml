@@ -87,6 +87,14 @@ inputs:
     description: "Optional explicit fallback Git commit ref/SHA to try if exact commit/tree misses."
     required: false
     default: ""
+  local-cas-dir:
+    description: "Optional local persistent CAS blob cache directory (recommended for self-hosted or cached CI runners)."
+    required: false
+    default: ""
+  local-cas-max-bytes:
+    description: "Optional max byte cap for local-cas-dir LRU pruning (0 = unlimited)."
+    required: false
+    default: "0"
 
 outputs:
   restored:
@@ -181,6 +189,8 @@ runs:
         INPUT_PATHS_FILE: ${{ inputs.paths-file }}
         INPUT_FALLBACK_ANCESTORS: ${{ inputs.fallback-ancestors }}
         INPUT_FALLBACK_COMMIT: ${{ inputs.fallback-commit }}
+        INPUT_LOCAL_CAS_DIR: ${{ inputs.local-cas-dir }}
+        INPUT_LOCAL_CAS_MAX_BYTES: ${{ inputs.local-cas-max-bytes }}
       run: |
         set -euo pipefail
         START_MS=$(date +%s%3N)
@@ -205,6 +215,12 @@ runs:
         fi
         if [[ -n "$INPUT_FALLBACK_COMMIT" ]]; then
           ARGS+=(--fallback-commit "$INPUT_FALLBACK_COMMIT")
+        fi
+        if [[ -n "$INPUT_LOCAL_CAS_DIR" ]]; then
+          ARGS+=(--local-cas-dir "$INPUT_LOCAL_CAS_DIR")
+        fi
+        if [[ -n "$INPUT_LOCAL_CAS_MAX_BYTES" && "$INPUT_LOCAL_CAS_MAX_BYTES" != "0" ]]; then
+          ARGS+=(--local-cas-max-bytes "$INPUT_LOCAL_CAS_MAX_BYTES")
         fi
         if [[ -n "$INPUT_PATHS_FILE" ]]; then
           ARGS+=(--paths-file "$INPUT_PATHS_FILE")
