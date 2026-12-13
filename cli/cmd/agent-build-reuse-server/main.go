@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,6 +33,9 @@ type ServerConfig struct {
 	OIDCAudience     string
 	OIDCAllowedRepos []string
 	OIDCNamespace    string
+
+	DirectGCSThresholdBytes int64
+	SignerServiceAccount    string
 }
 
 func main() {
@@ -101,19 +105,28 @@ func loadConfigFromFlagsAndEnv(args []string) (ServerConfig, error) {
 		allowedRepos = append(allowedRepos, repoID)
 	}
 
+	var directThreshold int64
+	if raw := strings.TrimSpace(os.Getenv("ABR_DIRECT_GCS_THRESHOLD_BYTES")); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil && v > 0 {
+			directThreshold = v
+		}
+	}
+
 	return ServerConfig{
-		Port:             *port,
-		GCSBucket:        strings.TrimSpace(*gcsBucket),
-		GCSPrefix:        *gcsPrefix,
-		StorageDir:       *storageDir,
-		SigningSecret:    *signingSecret,
-		Tokens:           tokens,
-		OIDCEnabled:      *oidcEnabled,
-		OIDCIssuer:       *oidcIssuer,
-		OIDCJWKSURL:      *oidcJWKSURL,
-		OIDCAudience:     *oidcAudience,
-		OIDCAllowedRepos: allowedRepos,
-		OIDCNamespace:    envOr("ABR_NAMESPACE", "default"),
+		Port:                    *port,
+		GCSBucket:               strings.TrimSpace(*gcsBucket),
+		GCSPrefix:               *gcsPrefix,
+		StorageDir:              *storageDir,
+		SigningSecret:           *signingSecret,
+		Tokens:                  tokens,
+		OIDCEnabled:             *oidcEnabled,
+		OIDCIssuer:              *oidcIssuer,
+		OIDCJWKSURL:             *oidcJWKSURL,
+		OIDCAudience:            *oidcAudience,
+		OIDCAllowedRepos:        allowedRepos,
+		OIDCNamespace:           envOr("ABR_NAMESPACE", "default"),
+		DirectGCSThresholdBytes: directThreshold,
+		SignerServiceAccount:    strings.TrimSpace(os.Getenv("ABR_SIGNER_SERVICE_ACCOUNT")),
 	}, nil
 }
 
@@ -125,6 +138,9 @@ func buildScopedServer(cfg ServerConfig) (*server.ScopedServer, string, error) {
 	var backendDesc string
 	if cfg.GCSBucket != "" {
 		gcs := store.NewGCSObjectStore(cfg.GCSBucket, cfg.GCSPrefix)
+		if cfg.DirectGCSThresholdBytes > 0 && cfg.SignerServiceAccount != "" {
+			gcs.Signer = store.NewIAMCredentialsBlobSigner(cfg.SignerServiceAccount, gcs.TokenProvider)
+		}
 		objStore = gcs
 		backendDesc = fmt.Sprintf("GCS backend: gs://%s/%s", gcs.Bucket, gcs.Prefix)
 	} else {
@@ -133,6 +149,9 @@ func buildScopedServer(cfg ServerConfig) (*server.ScopedServer, string, error) {
 	}
 
 	srv := server.NewScopedServer(objStore, cfg.Tokens, cfg.SigningSecret)
+	if cfg.DirectGCSThresholdBytes > 0 {
+		srv.DirectDownloadThresholdBytes = cfg.DirectGCSThresholdBytes
+	}
 	if cfg.OIDCEnabled {
 		verifier := server.NewGitHubOIDCVerifier(cfg.OIDCAudience, cfg.OIDCAllowedRepos, cfg.OIDCNamespace)
 		if cfg.OIDCIssuer != "" {

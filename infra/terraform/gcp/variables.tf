@@ -78,3 +78,15 @@ variable "github_oidc_audience" {
   type        = string
   default     = "agent-build-reuse"
 }
+
+variable "enable_direct_gcs_redirects" {
+  description = "Enable HTTP 307 GCS V4 Signed URL redirects for large blob GETs to offload bulk transfer from Cloud Run."
+  type        = bool
+  default     = false
+}
+
+variable "direct_gcs_threshold_bytes" {
+  description = "Minimum blob size in bytes to redirect directly to GCS when enable_direct_gcs_redirects is true."
+  type        = number
+  default     = 4194304
+}

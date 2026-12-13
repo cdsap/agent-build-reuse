@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
 	"github.com/cdsap/agent-build-reuse/cli/internal/store"
@@ -202,6 +203,38 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 		s.respondText(w, r, tok.Subject, http.StatusCreated, digest)
 
 	case http.MethodGet:
+		// ABR-40: Optional direct-to-GCS V4 Signed URL 307 redirect for large blobs.
+		if s.DirectDownloadThresholdBytes > 0 {
+			if su, ok := s.Objects.(store.SignedURLObjectStore); ok {
+				sz, exists, err := su.ObjectSize(objKey)
+				if err != nil {
+					s.mapError(w, r, tok.Subject, err)
+					return
+				}
+				if !exists {
+					s.Metrics.BlobMisses.Add(1)
+					s.respondText(w, r, tok.Subject, http.StatusNotFound, "Not found")
+					return
+				}
+				if sz >= s.DirectDownloadThresholdBytes {
+					ttl := s.DirectDownloadTTL
+					if ttl <= 0 {
+						ttl = 5 * time.Minute
+					}
+					if signedURL, serr := su.SignedDownloadURL(objKey, ttl); serr == nil && signedURL != "" {
+						s.markBlobExists(objKey)
+						s.Metrics.BlobHits.Add(1)
+						s.Metrics.BlobBytesDownloaded.Add(sz)
+						s.Metrics.DirectRedirects.Add(1)
+						s.recordAudit(tok.Subject, r.Method, r.URL.Path, http.StatusTemporaryRedirect)
+						w.Header().Set("Location", signedURL)
+						w.Header().Set("Cache-Control", "private, no-store")
+						w.WriteHeader(http.StatusTemporaryRedirect)
+						return
+					}
+				}
+			}
+		}
 		if streaming, ok := s.Objects.(store.StreamingObjectStore); ok {
 			rc, _, err := streaming.GetObjectStream(objKey)
 			if err != nil {

@@ -8,7 +8,8 @@ locals {
     "cloudbuild.googleapis.com",
     "iam.googleapis.com",
   ])
-  wif_apis = var.enable_github_wif ? toset(["iamcredentials.googleapis.com", "sts.googleapis.com"]) : toset([])
+  wif_apis    = var.enable_github_wif ? toset(["iamcredentials.googleapis.com", "sts.googleapis.com"]) : toset([])
+  signer_apis = var.enable_direct_gcs_redirects ? toset(["iamcredentials.googleapis.com"]) : toset([])
 }
 
 resource "random_id" "stack" {
@@ -16,7 +17,7 @@ resource "random_id" "stack" {
 }
 
 resource "google_project_service" "enabled" {
-  for_each           = setunion(local.base_apis, local.wif_apis)
+  for_each           = setunion(local.base_apis, local.wif_apis, local.signer_apis)
   project            = var.project_id
   service            = each.value
   disable_on_destroy = false
@@ -78,6 +79,13 @@ resource "google_storage_bucket_iam_member" "server_bucket_admin" {
   bucket = google_storage_bucket.abr.name
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${google_service_account.server.email}"
+}
+
+resource "google_service_account_iam_member" "server_self_signer" {
+  count              = var.enable_direct_gcs_redirects ? 1 : 0
+  service_account_id = google_service_account.server.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:${google_service_account.server.email}"
 }
 
 # 4. Scoped bearer tokens & HMAC-SHA256 signing secret stored in Secret Manager
@@ -182,6 +190,14 @@ resource "google_cloud_run_v2_service" "abr_server" {
       env {
         name  = "ABR_OIDC_AUDIENCE"
         value = var.github_oidc_audience
+      }
+      env {
+        name  = "ABR_DIRECT_GCS_THRESHOLD_BYTES"
+        value = var.enable_direct_gcs_redirects ? tostring(var.direct_gcs_threshold_bytes) : "0"
+      }
+      env {
+        name  = "ABR_SIGNER_SERVICE_ACCOUNT"
+        value = var.enable_direct_gcs_redirects ? google_service_account.server.email : ""
       }
       env {
         name = "ABR_PRODUCER_TOKEN"
