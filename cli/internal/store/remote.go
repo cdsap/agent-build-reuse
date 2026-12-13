@@ -72,17 +72,24 @@ func newPooledTransport() *http.Transport {
 
 func (r *HttpRemoteCheckpointStore) Put(data []byte) (model.BlobRef, error) {
 	digest := model.SHA256Bytes(data)
-	hexPart, err := model.SHA256Hex(digest)
+	return r.PutStream(bytes.NewReader(data), digest, int64(len(data)))
+}
+
+func (r *HttpRemoteCheckpointStore) PutStream(rd io.Reader, expectedDigest string, sizeBytes int64) (model.BlobRef, error) {
+	hexPart, err := model.SHA256Hex(expectedDigest)
 	if err != nil {
 		return model.BlobRef{}, err
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
-	req, err := r.newRequest(http.MethodPut, url, bytes.NewReader(data))
+	req, err := r.newRequest(http.MethodPut, url, rd)
 	if err != nil {
 		return model.BlobRef{}, err
 	}
+	if sizeBytes >= 0 {
+		req.ContentLength = sizeBytes
+	}
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("X-ABR-Digest", digest)
+	req.Header.Set("X-ABR-Digest", expectedDigest)
 
 	resp, body, err := r.do(req)
 	if err != nil {
@@ -90,13 +97,45 @@ func (r *HttpRemoteCheckpointStore) Put(data []byte) (model.BlobRef, error) {
 	}
 	switch resp.StatusCode {
 	case 200, 201, 204:
-		return model.BlobRef{Digest: digest, SizeBytes: int64(len(data))}, nil
+		return model.BlobRef{Digest: expectedDigest, SizeBytes: sizeBytes}, nil
 	case 401, 403:
 		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
 	case 409:
 		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrConflict, resp.StatusCode, string(body))
 	default:
 		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
+func (r *HttpRemoteCheckpointStore) GetStream(digest string) (io.ReadCloser, error) {
+	hexPart, err := model.SHA256Hex(digest)
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
+	req, err := r.newRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := r.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: remote checkpoint store unreachable: %v", model.ErrStorage, err)
+	}
+	switch resp.StatusCode {
+	case 200:
+		return resp.Body, nil
+	case 404:
+		_ = resp.Body.Close()
+		return nil, nil
+	case 401, 403:
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w: blob GET (%d)", model.ErrUnauthorized, resp.StatusCode)
+	case 422:
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w: remote reported corrupted blob %s", model.ErrCorruptedBlob, digest)
+	default:
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w: blob GET (%d)", model.ErrStorage, resp.StatusCode)
 	}
 }
 

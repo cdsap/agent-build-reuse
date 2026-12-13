@@ -554,21 +554,23 @@ func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool
 				return nil, 0, 0, err
 			}
 		} else if info.Mode().IsRegular() {
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return nil, 0, 0, err
-			}
 			hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
 			hdr.Modified = time.Unix(0, 0).UTC()
 			w, err := zw.CreateHeader(hdr)
 			if err != nil {
 				return nil, 0, 0, err
 			}
-			if _, err := w.Write(data); err != nil {
+			f, err := os.Open(p)
+			if err != nil {
 				return nil, 0, 0, err
 			}
+			n, copyErr := io.Copy(w, f)
+			_ = f.Close()
+			if copyErr != nil {
+				return nil, 0, 0, copyErr
+			}
 			files++
-			uncompressed += int64(len(data))
+			uncompressed += n
 		}
 	}
 	if err := zw.Close(); err != nil {

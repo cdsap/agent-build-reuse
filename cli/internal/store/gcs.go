@@ -25,6 +25,14 @@ type ObjectStore interface {
 	ExistsObject(key string) (bool, error)
 }
 
+// StreamingObjectStore extends ObjectStore with streaming reads and writes to avoid
+// buffering large blobs in memory on memory-constrained servers (e.g. Cloud Run 512Mi).
+type StreamingObjectStore interface {
+	ObjectStore
+	GetObjectStream(key string) (io.ReadCloser, int64, error)
+	PutObjectIfAbsentStream(key string, r io.Reader, size int64, contentType string) error
+}
+
 // LocalObjectStore persists objects under a local filesystem directory.
 type LocalObjectStore struct {
 	RootDir string
@@ -80,6 +88,101 @@ func (l *LocalObjectStore) ExistsObject(key string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func (l *LocalObjectStore) GetObjectStream(key string) (io.ReadCloser, int64, error) {
+	p, err := l.resolvePath(key)
+	if err != nil {
+		return nil, 0, err
+	}
+	f, err := os.Open(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, err
+	}
+	return f, info.Size(), nil
+}
+
+func (l *LocalObjectStore) PutObjectIfAbsentStream(key string, r io.Reader, _ int64, _ string) error {
+	p, err := l.resolvePath(key)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(p); err == nil {
+		// Content-addressed immutable check: verify byte equality streaming.
+		existing, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer existing.Close()
+		same, err := readersEqual(existing, r)
+		if err != nil {
+			return err
+		}
+		if same {
+			return nil
+		}
+		return fmt.Errorf("%w: immutable object %s already exists with different content", model.ErrConflict, key)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".abr-stream-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := io.Copy(tmp, r); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Link(tmpName, p); err != nil {
+		_ = os.Remove(tmpName)
+		if os.IsExist(err) {
+			return nil
+		}
+		return err
+	}
+	_ = os.Remove(tmpName)
+	return nil
+}
+
+func readersEqual(a, b io.Reader) (bool, error) {
+	bufA := make([]byte, 32*1024)
+	bufB := make([]byte, 32*1024)
+	for {
+		nA, errA := io.ReadFull(a, bufA)
+		nB, errB := io.ReadFull(b, bufB)
+		if nA != nB || !bytes.Equal(bufA[:nA], bufB[:nB]) {
+			return false, nil
+		}
+		eofA := errA == io.EOF || errA == io.ErrUnexpectedEOF
+		eofB := errB == io.EOF || errB == io.ErrUnexpectedEOF
+		if eofA && eofB {
+			return true, nil
+		}
+		if errA != nil && !eofA {
+			return false, errA
+		}
+		if errB != nil && !eofB {
+			return false, errB
+		}
+		if eofA != eofB {
+			return false, nil
+		}
+	}
 }
 
 // TokenProvider supplies Google OAuth2 bearer tokens (Cloud Run/GCE metadata server or static env).
@@ -200,6 +303,52 @@ func (g *GCSObjectStore) GetObject(key string) ([]byte, error) {
 	}
 }
 
+func (g *GCSObjectStore) GetObjectStream(key string) (io.ReadCloser, int64, error) {
+	obj := url.PathEscape(g.fullKey(key))
+	endpoint := fmt.Sprintf("%s/storage/v1/b/%s/o/%s?alt=media", strings.TrimRight(g.BaseURL, "/"), url.PathEscape(g.Bucket), obj)
+	resp, err := g.doRequestStream(http.MethodGet, endpoint, nil, -1, "")
+	if err != nil {
+		return nil, 0, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		return resp.Body, resp.ContentLength, nil
+	case 404:
+		_ = resp.Body.Close()
+		return nil, 0, nil
+	default:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, 0, fmt.Errorf("%w: GCS GET %s failed (%d): %s", model.ErrStorage, key, resp.StatusCode, string(body))
+	}
+}
+
+func (g *GCSObjectStore) PutObjectIfAbsentStream(key string, r io.Reader, size int64, contentType string) error {
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	q := url.Values{}
+	q.Set("uploadType", "media")
+	q.Set("name", g.fullKey(key))
+	q.Set("ifGenerationMatch", "0")
+	endpoint := fmt.Sprintf("%s/upload/storage/v1/b/%s/o?%s", strings.TrimRight(g.BaseURL, "/"), url.PathEscape(g.Bucket), q.Encode())
+	resp, err := g.doRequestStream(http.MethodPost, endpoint, r, size, contentType)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	switch resp.StatusCode {
+	case 200, 201:
+		return nil
+	case 412:
+		// For content-addressed blobs verified by digest prior to upload, 412 means the exact blob already exists.
+		return fmt.Errorf("%w: GCS object %s already exists", model.ErrConflict, key)
+	default:
+		return fmt.Errorf("%w: GCS PUT %s failed (%d): %s", model.ErrStorage, key, resp.StatusCode, string(body))
+	}
+}
+
 func (g *GCSObjectStore) ExistsObject(key string) (bool, error) {
 	obj := url.PathEscape(g.fullKey(key))
 	endpoint := fmt.Sprintf("%s/storage/v1/b/%s/o/%s?fields=name", strings.TrimRight(g.BaseURL, "/"), url.PathEscape(g.Bucket), obj)
@@ -260,15 +409,18 @@ func (g *GCSObjectStore) putInternal(key string, data []byte, contentType string
 	}
 }
 
-func (g *GCSObjectStore) doRequest(method, endpoint string, body io.Reader, contentType string) (*http.Response, []byte, error) {
+func (g *GCSObjectStore) doRequestStream(method, endpoint string, body io.Reader, contentLength int64, contentType string) (*http.Response, error) {
 	req, err := http.NewRequest(method, endpoint, body)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	if contentLength >= 0 {
+		req.ContentLength = contentLength
 	}
 	if g.TokenProvider != nil {
 		tok, err := g.TokenProvider.AccessToken()
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %v", model.ErrStorage, err)
+			return nil, fmt.Errorf("%w: %v", model.ErrStorage, err)
 		}
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
@@ -279,7 +431,15 @@ func (g *GCSObjectStore) doRequest(method, endpoint string, body io.Reader, cont
 	}
 	resp, err := g.Client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: GCS request failed: %v", model.ErrStorage, err)
+		return nil, fmt.Errorf("%w: GCS request failed: %v", model.ErrStorage, err)
+	}
+	return resp, nil
+}
+
+func (g *GCSObjectStore) doRequest(method, endpoint string, body io.Reader, contentType string) (*http.Response, []byte, error) {
+	resp, err := g.doRequestStream(method, endpoint, body, -1, contentType)
+	if err != nil {
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)

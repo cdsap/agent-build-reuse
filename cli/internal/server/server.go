@@ -34,9 +34,10 @@ type ScopedServer struct {
 	Objects         store.ObjectStore
 	Tokens          []ScopedToken
 	OIDCVerifier    *GitHubOIDCVerifier
-	SigningSecret   string
-	MaxBodyBytes    int64
-	MaxAuditEntries int // <= 0 streams to Logger without retaining entries in memory
+	SigningSecret           string
+	MaxBodyBytes            int64
+	BlobSpoolThresholdBytes int64 // payloads larger than this spool to disk while hashing (default 4 MiB)
+	MaxAuditEntries         int   // <= 0 streams to Logger without retaining entries in memory
 	Logger          *log.Logger
 	Metrics         ServerMetrics
 
