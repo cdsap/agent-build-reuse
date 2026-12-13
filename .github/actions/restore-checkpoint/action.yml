@@ -71,6 +71,14 @@ inputs:
     description: "Path to the agent-build-reuse Go cli/ source directory when neither cli-binary nor cli-version is provided."
     required: false
     default: "cli"
+  path-prefixes:
+    description: "Optional newline- or comma-separated list of module/path prefixes (e.g. :core:model or app/build) to restore selectively."
+    required: false
+    default: ""
+  paths-file:
+    description: "Optional path to a newline-delimited file of module/path prefixes to restore selectively."
+    required: false
+    default: ""
 
 outputs:
   restored:
@@ -155,6 +163,8 @@ runs:
         INPUT_JAVA_VENDOR: ${{ inputs.java-vendor }}
         INPUT_OS_FAMILY: ${{ inputs.os-family }}
         INPUT_OS_ARCH: ${{ inputs.os-arch }}
+        INPUT_PATH_PREFIXES: ${{ inputs.path-prefixes }}
+        INPUT_PATHS_FILE: ${{ inputs.paths-file }}
       run: |
         set -euo pipefail
         START_MS=$(date +%s%3N)
@@ -173,6 +183,16 @@ runs:
         )
         if [[ "$INPUT_ALLOW_EXP" == "true" ]]; then
           ARGS+=(--allow-experimental-history)
+        fi
+        if [[ -n "$INPUT_PATHS_FILE" ]]; then
+          ARGS+=(--paths-file "$INPUT_PATHS_FILE")
+        fi
+        if [[ -n "$INPUT_PATH_PREFIXES" ]]; then
+          while IFS= read -r item; do
+            item="$(echo "$item" | xargs)"
+            [[ -z "$item" ]] && continue
+            ARGS+=(--path-prefix "$item")
+          done < <(printf '%s\n' "$INPUT_PATH_PREFIXES" | tr ',' '\n')
         fi
 
         OUT="$("$ABR_BIN" "${ARGS[@]}")"
