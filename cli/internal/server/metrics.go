@@ -12,6 +12,8 @@ type ServerMetrics struct {
 	CasMissingQueries    atomic.Int64
 	CasMissingHits       atomic.Int64
 	CasMissingMisses     atomic.Int64
+	CasBatchPuts         atomic.Int64
+	CasBatchGets         atomic.Int64
 	CacheUploads         atomic.Int64
 	CacheHits            atomic.Int64
 	CacheMisses          atomic.Int64
@@ -35,6 +37,8 @@ type MetricsSnapshot struct {
 	CasMissingQueries    int64 `json:"casMissingQueries"`
 	CasMissingHits       int64 `json:"casMissingHits"`
 	CasMissingMisses     int64 `json:"casMissingMisses"`
+	CasBatchPuts         int64 `json:"casBatchPuts"`
+	CasBatchGets         int64 `json:"casBatchGets"`
 	CacheUploads         int64 `json:"cacheUploads"`
 	CacheHits            int64 `json:"cacheHits"`
 	CacheMisses          int64 `json:"cacheMisses"`
@@ -58,6 +62,8 @@ func (m *ServerMetrics) Snapshot() MetricsSnapshot {
 		CasMissingQueries:    m.CasMissingQueries.Load(),
 		CasMissingHits:       m.CasMissingHits.Load(),
 		CasMissingMisses:     m.CasMissingMisses.Load(),
+		CasBatchPuts:         m.CasBatchPuts.Load(),
+		CasBatchGets:         m.CasBatchGets.Load(),
 		CacheUploads:         m.CacheUploads.Load(),
 		CacheHits:            m.CacheHits.Load(),
 		CacheMisses:          m.CacheMisses.Load(),

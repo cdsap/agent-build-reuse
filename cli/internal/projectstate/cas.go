@@ -25,6 +25,10 @@ const (
 	KindIncrementalHistoryCAS = "INCREMENTAL_HISTORY_CAS_MANIFEST"
 	DefaultCASConcurrency     = 32
 	DefaultMaxCASCacheBytes   = 64 * 1024 * 1024 // 64 MiB in-memory cap before spilling to workspace tmp
+	casBatchUploadMaxBlobs    = 256
+	casBatchUploadMaxBytes    = 4 * 1024 * 1024 // 4 MiB uncompressed per batch PUT
+	casBatchDownloadMaxBlobs  = 256
+	casBatchWorkerConcurrency = 8
 )
 
 // CASFileEntry describes one regular file stored by SHA-256 content digest.
@@ -286,32 +290,99 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 	}
 
 	if len(toUpload) > 0 {
-		workers := a.workerCount(len(toUpload))
-		jobCh := make(chan string, len(toUpload))
-		for _, d := range toUpload {
-			jobCh <- d
-		}
-		close(jobCh)
+		batchStore, hasBatch := a.BlobStore.(store.BatchBlobTransferStore)
+		if hasBatch {
+			// Group small/medium files into size-capped batches for compressed batch-put;
+			// upload oversized individual files directly via single-blob streaming Put.
+			var (
+				batches    [][]string
+				curBatch   []string
+				curBytes   int64
+				oversized  []string
+			)
+			for _, d := range toUpload {
+				sz := blobSources[d].size
+				if sz > casBatchUploadMaxBytes {
+					oversized = append(oversized, d)
+					continue
+				}
+				if len(curBatch) >= casBatchUploadMaxBlobs || (len(curBatch) > 0 && curBytes+sz > casBatchUploadMaxBytes) {
+					batches = append(batches, curBatch)
+					curBatch = nil
+					curBytes = 0
+				}
+				curBatch = append(curBatch, d)
+				curBytes += sz
+			}
+			if len(curBatch) > 0 {
+				batches = append(batches, curBatch)
+			}
 
-		var (
-			wg            sync.WaitGroup
-			errMu         sync.Mutex
-			firstErr      error
-			uploadedBlobs atomic.Int64
-			uploadedBytes atomic.Int64
-		)
-		streamingStore, hasStream := a.BlobStore.(store.StreamingBlobStore)
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for d := range jobCh {
-					errMu.Lock()
-					failed := firstErr != nil
-					errMu.Unlock()
-					if failed {
-						return
-					}
+			var (
+				wg            sync.WaitGroup
+				errMu         sync.Mutex
+				firstErr      error
+				uploadedBlobs atomic.Int64
+				uploadedBytes atomic.Int64
+			)
+			if len(batches) > 0 {
+				workers := casBatchWorkerConcurrency
+				if len(batches) < workers {
+					workers = len(batches)
+				}
+				bCh := make(chan []string, len(batches))
+				for _, b := range batches {
+					bCh <- b
+				}
+				close(bCh)
+				for i := 0; i < workers; i++ {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for batchDigests := range bCh {
+							errMu.Lock()
+							failed := firstErr != nil
+							errMu.Unlock()
+							if failed {
+								return
+							}
+							payloads := make(map[string][]byte, len(batchDigests))
+							var bBytes int64
+							for _, d := range batchDigests {
+								sf := blobSources[d]
+								data, err := os.ReadFile(sf.path)
+								if err != nil {
+									errMu.Lock()
+									if firstErr == nil {
+										firstErr = err
+									}
+									errMu.Unlock()
+									return
+								}
+								payloads[d] = data
+								bBytes += int64(len(data))
+							}
+							if err := batchStore.PutBatch(payloads); err != nil {
+								errMu.Lock()
+								if firstErr == nil {
+									firstErr = err
+								}
+								errMu.Unlock()
+								return
+							}
+							uploadedBlobs.Add(int64(len(batchDigests)))
+							uploadedBytes.Add(bBytes)
+						}
+					}()
+				}
+				wg.Wait()
+			}
+			if firstErr != nil {
+				return CASCaptureReport{}, firstErr
+			}
+			if len(oversized) > 0 {
+				streamingStore, hasStream := a.BlobStore.(store.StreamingBlobStore)
+				for _, d := range oversized {
 					sf := blobSources[d]
 					var putErr error
 					if hasStream {
@@ -331,24 +402,79 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 						}
 					}
 					if putErr != nil {
-						errMu.Lock()
-						if firstErr == nil {
-							firstErr = putErr
-						}
-						errMu.Unlock()
-						return
+						return CASCaptureReport{}, putErr
 					}
 					uploadedBlobs.Add(1)
 					uploadedBytes.Add(sf.size)
 				}
-			}()
+			}
+			rep.UploadedBlobs += int(uploadedBlobs.Load())
+			rep.UploadedBytes += uploadedBytes.Load()
+		} else {
+			workers := a.workerCount(len(toUpload))
+			jobCh := make(chan string, len(toUpload))
+			for _, d := range toUpload {
+				jobCh <- d
+			}
+			close(jobCh)
+
+			var (
+				wg            sync.WaitGroup
+				errMu         sync.Mutex
+				firstErr      error
+				uploadedBlobs atomic.Int64
+				uploadedBytes atomic.Int64
+			)
+			streamingStore, hasStream := a.BlobStore.(store.StreamingBlobStore)
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for d := range jobCh {
+						errMu.Lock()
+						failed := firstErr != nil
+						errMu.Unlock()
+						if failed {
+							return
+						}
+						sf := blobSources[d]
+						var putErr error
+						if hasStream {
+							f, err := os.Open(sf.path)
+							if err != nil {
+								putErr = err
+							} else {
+								_, putErr = streamingStore.PutStream(f, d, sf.size)
+								_ = f.Close()
+							}
+						} else {
+							data, err := os.ReadFile(sf.path)
+							if err != nil {
+								putErr = err
+							} else {
+								_, putErr = a.BlobStore.Put(data)
+							}
+						}
+						if putErr != nil {
+							errMu.Lock()
+							if firstErr == nil {
+								firstErr = putErr
+							}
+							errMu.Unlock()
+							return
+						}
+						uploadedBlobs.Add(1)
+						uploadedBytes.Add(sf.size)
+					}
+				}()
+			}
+			wg.Wait()
+			if firstErr != nil {
+				return CASCaptureReport{}, firstErr
+			}
+			rep.UploadedBlobs += int(uploadedBlobs.Load())
+			rep.UploadedBytes += uploadedBytes.Load()
 		}
-		wg.Wait()
-		if firstErr != nil {
-			return CASCaptureReport{}, firstErr
-		}
-		rep.UploadedBlobs += int(uploadedBlobs.Load())
-		rep.UploadedBytes += uploadedBytes.Load()
 	}
 
 	if len(roots) > 0 {
@@ -590,24 +716,68 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 	pool.SetRefCounts(refCounts)
 
 	if len(uniqueFileDigests) > 0 {
-		workers := a.workerCount(len(uniqueFileDigests))
-		jobCh := make(chan string, len(uniqueFileDigests))
-		for _, d := range uniqueFileDigests {
-			jobCh <- d
-		}
-		close(jobCh)
-		var wg sync.WaitGroup
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for d := range jobCh {
-					data, err := a.BlobStore.Get(d)
-					pool.Put(d, data, err)
+		if batchStore, hasBatch := a.BlobStore.(store.BatchBlobTransferStore); hasBatch {
+			var chunks [][]string
+			for i := 0; i < len(uniqueFileDigests); i += casBatchDownloadMaxBlobs {
+				end := i + casBatchDownloadMaxBlobs
+				if end > len(uniqueFileDigests) {
+					end = len(uniqueFileDigests)
 				}
-			}()
+				chunks = append(chunks, uniqueFileDigests[i:end])
+			}
+			workers := casBatchWorkerConcurrency
+			if len(chunks) < workers {
+				workers = len(chunks)
+			}
+			cCh := make(chan []string, len(chunks))
+			for _, ch := range chunks {
+				cCh <- ch
+			}
+			close(cCh)
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for ch := range cCh {
+						gotMap, err := batchStore.GetBatch(ch)
+						if err != nil {
+							// Isolate per-digest errors (e.g. a single corrupted blob) without tainting sibling manifests.
+							for _, d := range ch {
+								data, gerr := a.BlobStore.Get(d)
+								pool.Put(d, data, gerr)
+							}
+							continue
+						}
+						for _, d := range ch {
+							if data, ok := gotMap[d]; ok {
+								pool.Put(d, data, nil)
+							}
+						}
+					}
+				}()
+			}
+			wg.Wait()
+		} else {
+			workers := a.workerCount(len(uniqueFileDigests))
+			jobCh := make(chan string, len(uniqueFileDigests))
+			for _, d := range uniqueFileDigests {
+				jobCh <- d
+			}
+			close(jobCh)
+			var wg sync.WaitGroup
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for d := range jobCh {
+						data, err := a.BlobStore.Get(d)
+						pool.Put(d, data, err)
+					}
+				}()
+			}
+			wg.Wait()
 		}
-		wg.Wait()
 	}
 
 	// Stage 3: Stage and transactionally install validated manifests concurrently across disjoint roots.
