@@ -370,8 +370,18 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 				len(rep.Artifacts), profile, rep.TotalFiles, rep.TotalUncompressedBytes,
 				casRep.UploadedBlobs, casRep.DeduplicatedBlobs, casRep.UploadedBytes, casRep.DeduplicatedBytes, rep.DurationMs)
 		} else {
+			bundleShards := 0
+			if bsStr := cli.FlagValue(rest, "--bundle-shards"); bsStr != "" {
+				if v, err := strconv.Atoi(bsStr); err == nil && v > 0 {
+					bundleShards = v
+				}
+			}
 			var err error
-			rep, err = projectstate.NewArchiveProjectStateAdapter(blobStore).Capture(capReq)
+			if bundleShards > 0 {
+				rep, err = projectstate.NewArchiveProjectStateAdapter(blobStore).CaptureSharded(capReq, bundleShards)
+			} else {
+				rep, err = projectstate.NewArchiveProjectStateAdapter(blobStore).Capture(capReq)
+			}
 			if err != nil {
 				fmt.Fprintln(stderr, "Capture failed:", err)
 				return 1
