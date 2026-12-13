@@ -244,41 +244,7 @@ jobs:
           set -euo pipefail
           TRANSPORT="${{ inputs.transport || 'archive' }}"
 
-          PATH_ARGS=()
-          while IFS= read -r mod; do
-            [[ -z "$mod" ]] && continue
-            if [[ -d "${mod}/build" ]]; then
-              PATH_ARGS+=(--path "${mod}/build")
-            fi
-          done < "${RUNNER_TEMP}/bundle/modules.txt"
-
-          # Root Gradle execution history
-          for rel in \
-            ".gradle/${GRADLE_VERSION}/executionHistory" \
-            ".gradle/${GRADLE_VERSION}/fileHashes" \
-            ".gradle/${GRADLE_VERSION}/fileChanges" \
-            ".gradle/${GRADLE_VERSION}/checksums" \
-            ".gradle/buildOutputCleanup"; do
-            if [[ -d "$rel" ]]; then
-              PATH_ARGS+=(--path "$rel")
-            fi
-          done
-
-          # Included build-logic Gradle execution history (if generated)
-          if [[ -d "build-logic/.gradle" ]]; then
-            for rel in \
-              "build-logic/.gradle/${GRADLE_VERSION}/executionHistory" \
-              "build-logic/.gradle/${GRADLE_VERSION}/fileHashes" \
-              "build-logic/.gradle/${GRADLE_VERSION}/fileChanges" \
-              "build-logic/.gradle/${GRADLE_VERSION}/checksums" \
-              "build-logic/.gradle/buildOutputCleanup"; do
-              if [[ -d "$rel" ]]; then
-                PATH_ARGS+=(--path "$rel")
-              fi
-            done
-          fi
-
-          echo "Capturing $(( ${#PATH_ARGS[@]} / 2 )) logical paths via transport=${TRANSPORT}..."
+          echo "Auto-discovering and capturing all 120 modules + Gradle history via transport=${TRANSPORT}..."
 
           START_MS=$(date +%s%3N)
           "$RUNNER_TEMP/agent-build-reuse" project-state capture \
@@ -287,12 +253,12 @@ jobs:
             --transport "$TRANSPORT" \
             --profile incremental-experimental \
             --quiesce \
+            --auto-discover-gradle \
             --gradle-version "$GRADLE_VERSION" \
             --java-major "$JAVA_MAJOR" \
             --java-vendor "$JAVA_VENDOR" \
             --os-family linux \
             --os-arch amd64 \
-            "${PATH_ARGS[@]}" \
             --remote "$ABR_SERVER_URL" \
             --publish-checkpoint \
             --bind-commit HEAD | tee /tmp/capture.log
@@ -309,12 +275,12 @@ jobs:
               --namespace default \
               --transport cas \
               --profile incremental-experimental \
+              --auto-discover-gradle \
               --gradle-version "$GRADLE_VERSION" \
               --java-major "$JAVA_MAJOR" \
               --java-vendor "$JAVA_VENDOR" \
               --os-family linux \
               --os-arch amd64 \
-              "${PATH_ARGS[@]}" \
               --remote "$ABR_SERVER_URL" | tee /tmp/capture-dedup.log
             DEDUP_END_MS=$(date +%s%3N)
             DEDUP_MS=$((DEDUP_END_MS - DEDUP_START_MS))
