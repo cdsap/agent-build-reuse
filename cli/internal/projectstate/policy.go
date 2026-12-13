@@ -150,3 +150,54 @@ func mapsEqual(a, b map[string]string) bool {
 	}
 	return true
 }
+
+// NormalizePathPrefix turns a user-supplied module or relative path filter
+// (e.g. ":core:model", "core/model/", "core/model/build") into a clean slash prefix.
+func NormalizePathPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, ":") {
+		s = strings.ReplaceAll(strings.TrimLeft(s, ":"), ":", "/")
+	}
+	s = strings.ReplaceAll(s, "\\", "/")
+	return strings.Trim(s, "/")
+}
+
+// FilterArtifactsByPrefixes selects only artifacts matching any of prefixes (or Gradle
+// history paths when keepGradleHistory is true). When prefixes is empty, all artifacts
+// are returned unchanged.
+func FilterArtifactsByPrefixes(artifacts []model.StateArtifact, prefixes []string, keepGradleHistory bool) ([]model.StateArtifact, map[string]string) {
+	norm := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		if np := NormalizePathPrefix(p); np != "" {
+			norm = append(norm, np)
+		}
+	}
+	if len(norm) == 0 {
+		return artifacts, nil
+	}
+	matched := make([]model.StateArtifact, 0, len(artifacts))
+	filteredOut := map[string]string{}
+	for _, art := range artifacts {
+		lp := strings.Trim(strings.ReplaceAll(art.LogicalPath, "\\", "/"), "/")
+		if keepGradleHistory && isGradleHistoryPath(lp) {
+			matched = append(matched, art)
+			continue
+		}
+		ok := false
+		for _, p := range norm {
+			if lp == p || strings.HasPrefix(lp, p+"/") {
+				ok = true
+				break
+			}
+		}
+		if ok {
+			matched = append(matched, art)
+		} else {
+			filteredOut[art.LogicalPath] = "FILTERED_OUT_BY_PATH_PREFIX"
+		}
+	}
+	return matched, filteredOut
+}

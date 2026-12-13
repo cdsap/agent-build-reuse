@@ -431,14 +431,25 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			fmt.Fprintf(stderr, "Checkpoint not found: %s\n", cpID)
 			return 1
 		}
+		allowExp := cli.HasFlag(rest, "--allow-experimental-history")
+		prefixes := cli.FlagValues(rest, "--path-prefix")
+		if pathsFile := cli.FlagValue(rest, "--paths-file"); pathsFile != "" {
+			filePaths, err := projectstate.ReadPathsFile(pathsFile)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed reading --paths-file:", err)
+				return 1
+			}
+			prefixes = append(prefixes, filePaths...)
+		}
+		selectedArts, filteredOut := projectstate.FilterArtifactsByPrefixes(cp.StateArtifacts, prefixes, allowExp)
 		rep := projectstate.RestoreMixed(blobStore, projectstate.RestoreRequest{
 			WorkspaceDir:             workingDir,
-			Artifacts:                cp.StateArtifacts,
+			Artifacts:                selectedArts,
 			CurrentCompatibility:     compat,
-			AllowExperimentalHistory: cli.HasFlag(rest, "--allow-experimental-history"),
+			AllowExperimentalHistory: allowExp,
 		})
-		fmt.Fprintf(stdout, "Restored %d/%d artifact(s) files=%d bytes=%dB durationMs=%d\n",
-			len(rep.RestoredArtifacts), len(cp.StateArtifacts), rep.RestoredFiles, rep.RestoredBytes, rep.DurationMs)
+		fmt.Fprintf(stdout, "Restored %d/%d artifact(s) filtered=%d files=%d bytes=%dB durationMs=%d\n",
+			len(rep.RestoredArtifacts), len(cp.StateArtifacts), len(filteredOut), rep.RestoredFiles, rep.RestoredBytes, rep.DurationMs)
 		if len(rep.DeclinedReasons) > 0 {
 			fmt.Fprintf(stdout, "Declined: %v\n", rep.DeclinedReasons)
 		}
@@ -583,6 +594,13 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 		coord = restore.NewCiRestoreCoordinator(workingDir, localStore, localStore, localStore)
 	}
 
+	pathPrefixes := cli.FlagValues(args, "--path-prefix")
+	if pathsFile := cli.FlagValue(args, "--paths-file"); pathsFile != "" {
+		if filePaths, err := projectstate.ReadPathsFile(pathsFile); err == nil {
+			pathPrefixes = append(pathPrefixes, filePaths...)
+		}
+	}
+
 	res := coord.RestoreForCheckedOutCommit(restore.CiRestoreOptions{
 		RepositoryID:             repoID,
 		Namespace:                namespace,
@@ -590,6 +608,7 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 		Profile:                  profile,
 		Compatibility:            compat,
 		AllowExperimentalHistory: allowExperimental,
+		IncludePathPrefixes:      pathPrefixes,
 		CostPolicy:               costPolicy,
 	})
 	fmt.Fprintf(stdout, "CI restore: restored=%v checkpoint=%s artifacts=%d reason=%s fallback=%v\n",

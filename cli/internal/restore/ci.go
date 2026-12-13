@@ -41,6 +41,7 @@ type CiRestoreOptions struct {
 	ExternalInputs                      map[string]string
 	AllowExperimentalHistory            bool
 	FallbackToOutputsOnlyOnPathMismatch bool
+	IncludePathPrefixes                 []string
 	CostPolicy                          *CostPolicy
 }
 
@@ -158,12 +159,17 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 	wsAbs, _ := filepath.Abs(c.WorkspaceDir)
 	curWsDigest := model.SHA256String(filepath.Clean(wsAbs))
 
-	// ABR-15: Pre-download compatibility & workspace-path check (zero HTTP blob GETs on mismatch).
+	// ABR-15 + ABR-39: Pre-download path-prefix filter and compatibility check (zero HTTP blob GETs on mismatch/filter).
 	skippedBefore := map[string]string{}
+	filteredEligible, filteredOut := projectstate.FilterArtifactsByPrefixes(eligible, opts.IncludePathPrefixes, effectiveAllowExp)
+	for k, v := range filteredOut {
+		skippedBefore[k] = v
+	}
+
 	var compatible []model.StateArtifact
 	historyPathMismatch := false
 
-	for _, art := range eligible {
+	for _, art := range filteredEligible {
 		if failReason := projectstate.CheckArtifactCompatibility(art, opts.Compatibility, curWsDigest, effectiveAllowExp); failReason != "" {
 			skippedBefore[art.LogicalPath] = failReason
 			if failReason == "INCOMPATIBLE_WORKSPACE_PATH" &&
