@@ -21,12 +21,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 23
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Run ProjectGenerator JVM scale benchmark
         run: >
           python3 benchmarks/scripts/run_projectgenerator_benchmark.py
@@ -38,7 +38,7 @@ jobs:
           --repetitions "${{ inputs.repetitions || '3' }}"
       - name: Print summary report
         run: cat "benchmarks/results/abr13-pg-jvm-${{ inputs.jvm_modules || '25' }}m-report.md" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: abr13-linux-pg-jvm-results
           path: benchmarks/results/
@@ -47,8 +47,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 23
@@ -58,7 +58,7 @@ jobs:
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Run ProjectGenerator Android scale benchmark
         run: >
           python3 benchmarks/scripts/run_projectgenerator_benchmark.py
@@ -70,7 +70,7 @@ jobs:
           --repetitions "${{ inputs.repetitions || '3' }}"
       - name: Print summary report
         run: cat "benchmarks/results/abr13-pg-android-${{ inputs.android_modules || '20' }}m-report.md" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: abr13-linux-pg-android-results
           path: benchmarks/results/
