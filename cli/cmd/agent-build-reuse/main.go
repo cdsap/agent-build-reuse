@@ -441,13 +441,28 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			}
 			prefixes = append(prefixes, filePaths...)
 		}
+		restoreBlobStore := blobStore
+		var localCASCache *store.CachingBlobStore
+		if casDir := strings.TrimSpace(cli.FlagValue(rest, "--local-cas-dir")); casDir != "" {
+			var maxBytes int64
+			if mbStr := cli.FlagValue(rest, "--local-cas-max-bytes"); mbStr != "" {
+				if v, err := strconv.ParseInt(mbStr, 10, 64); err == nil && v > 0 {
+					maxBytes = v
+				}
+			}
+			localCASCache = store.NewCachingBlobStore(blobStore, casDir, maxBytes)
+			restoreBlobStore = localCASCache
+		}
 		selectedArts, filteredOut := projectstate.FilterArtifactsByPrefixes(cp.StateArtifacts, prefixes, allowExp)
-		rep := projectstate.RestoreMixed(blobStore, projectstate.RestoreRequest{
+		rep := projectstate.RestoreMixed(restoreBlobStore, projectstate.RestoreRequest{
 			WorkspaceDir:             workingDir,
 			Artifacts:                selectedArts,
 			CurrentCompatibility:     compat,
 			AllowExperimentalHistory: allowExp,
 		})
+		if localCASCache != nil {
+			_, _, _ = localCASCache.Prune()
+		}
 		fmt.Fprintf(stdout, "Restored %d/%d artifact(s) filtered=%d files=%d bytes=%dB durationMs=%d\n",
 			len(rep.RestoredArtifacts), len(cp.StateArtifacts), len(filteredOut), rep.RestoredFiles, rep.RestoredBytes, rep.DurationMs)
 		if len(rep.DeclinedReasons) > 0 {
@@ -593,6 +608,17 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 		localStore := store.NewLocalFileStore(filepath.Join(stateDir, "store"))
 		coord = restore.NewCiRestoreCoordinator(workingDir, localStore, localStore, localStore)
 	}
+	var localCASCache *store.CachingBlobStore
+	if casDir := strings.TrimSpace(cli.FlagValue(args, "--local-cas-dir")); casDir != "" {
+		var maxBytes int64
+		if mbStr := cli.FlagValue(args, "--local-cas-max-bytes"); mbStr != "" {
+			if v, err := strconv.ParseInt(mbStr, 10, 64); err == nil && v > 0 {
+				maxBytes = v
+			}
+		}
+		localCASCache = store.NewCachingBlobStore(coord.BlobStore, casDir, maxBytes)
+		coord.BlobStore = localCASCache
+	}
 
 	pathPrefixes := cli.FlagValues(args, "--path-prefix")
 	if pathsFile := cli.FlagValue(args, "--paths-file"); pathsFile != "" {
@@ -620,6 +646,9 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 		IncludePathPrefixes:      pathPrefixes,
 		CostPolicy:               costPolicy,
 	})
+	if localCASCache != nil {
+		_, _, _ = localCASCache.Prune()
+	}
 	fmt.Fprintf(stdout, "CI restore: restored=%v checkpoint=%s matchMode=%s matchedCommit=%s artifacts=%d reason=%s fallback=%v\n",
 		res.Restored, res.CheckpointID, res.MatchMode, res.MatchedCommitSHA, res.RestoredArtifacts, res.Reason, res.FallbackToNormalBuild)
 	if len(res.DeclinedArtifacts) > 0 {
