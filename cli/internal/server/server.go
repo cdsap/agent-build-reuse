@@ -35,9 +35,11 @@ type ScopedServer struct {
 	Tokens                  []ScopedToken
 	OIDCVerifier            *GitHubOIDCVerifier
 	SigningSecret           string
-	MaxBodyBytes            int64
-	BlobSpoolThresholdBytes int64 // payloads larger than this spool to disk while hashing (default 4 MiB)
-	MaxCasMissingDigests    int   // max digests accepted per POST /cas/missing request (default 50,000)
+	MaxBodyBytes                 int64
+	BlobSpoolThresholdBytes      int64         // payloads larger than this spool to disk while hashing (default 4 MiB)
+	DirectDownloadThresholdBytes int64         // if > 0 and ObjectStore supports SignedURLObjectStore, 307 redirect GETs >= threshold directly to GCS
+	DirectDownloadTTL            time.Duration // signed URL validity window (default 5m)
+	MaxCasMissingDigests         int           // max digests accepted per POST /cas/missing request (default 50,000)
 	MaxAuditEntries         int   // <= 0 streams to Logger without retaining entries in memory
 	Logger                  *log.Logger
 	Metrics                 ServerMetrics

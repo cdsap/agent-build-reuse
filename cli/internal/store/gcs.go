@@ -259,6 +259,7 @@ type GCSObjectStore struct {
 	Prefix         string
 	BaseURL        string
 	TokenProvider  TokenProvider
+	Signer         BlobSigner
 	Client         *http.Client
 	RetryAttempts  int
 	RetryBaseDelay time.Duration

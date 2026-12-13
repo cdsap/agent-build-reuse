@@ -56,6 +56,17 @@ func NewHttpRemoteCheckpointStore(baseURL, repositoryID, namespace, bearerToken,
 		Client: &http.Client{
 			Timeout:   180 * time.Second,
 			Transport: newPooledTransport(),
+			// Strip Authorization header when following cross-host redirects (e.g. 307 to GCS V4 Signed URL)
+			// so scoped ABR bearer tokens or GitHub OIDC JWTs are never leaked to third-party hosts.
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("stopped after 5 redirects")
+				}
+				if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+					req.Header.Del("Authorization")
+				}
+				return nil
+			},
 		},
 		RetryAttempts:       defaultRetryMaxAttempts,
 		RetryBaseDelay:      defaultRetryBaseDelay,
