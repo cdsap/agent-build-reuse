@@ -1,12 +1,23 @@
 package store
 
-import "github.com/cdsap/agent-build-reuse/cli/internal/model"
+import (
+	"io"
+
+	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+)
 
 // BlobStore stores content-addressed immutable blobs keyed by sha256:<hex>.
 type BlobStore interface {
 	Put(data []byte) (model.BlobRef, error)
 	Get(digest string) ([]byte, error)
 	Exists(digest string) (bool, error)
+}
+
+// StreamingBlobStore extends BlobStore with streaming I/O for large payloads.
+type StreamingBlobStore interface {
+	BlobStore
+	PutStream(r io.Reader, expectedDigest string, sizeBytes int64) (model.BlobRef, error)
+	GetStream(digest string) (io.ReadCloser, error)
 }
 
 // BatchBlobPresenceStore extends BlobStore with single-round-trip missing-digest queries.

@@ -1,15 +1,136 @@
 package server
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"sort"
+	"strconv"
 	"sync"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+	"github.com/cdsap/agent-build-reuse/cli/internal/store"
 )
 
-const defaultCasMissingConcurrency = 32
+const (
+	defaultCasMissingConcurrency   = 32
+	defaultBlobSpoolThresholdBytes = 4 * 1024 * 1024 // 4 MiB
+)
+
+type spooledPayload struct {
+	mem    []byte
+	file   *os.File
+	size   int64
+	digest string
+}
+
+func (p *spooledPayload) Close() {
+	if p.file != nil {
+		name := p.file.Name()
+		_ = p.file.Close()
+		_ = os.Remove(name)
+		p.file = nil
+	}
+	p.mem = nil
+}
+
+func (p *spooledPayload) Reader() (io.Reader, error) {
+	if p.file != nil {
+		if _, err := p.file.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		return p.file, nil
+	}
+	return bytes.NewReader(p.mem), nil
+}
+
+// spoolAndHash reads up to limit bytes from r while computing SHA-256.
+// Payloads <= memThreshold stay in memory; larger payloads spill to a temp file so
+// memory-constrained servers (e.g. Cloud Run 512Mi) never OOM on large blobs.
+func spoolAndHash(r io.Reader, limit, memThreshold int64) (*spooledPayload, error) {
+	if limit <= 0 {
+		limit = 512 * 1024 * 1024
+	}
+	if memThreshold <= 0 {
+		memThreshold = defaultBlobSpoolThresholdBytes
+	}
+	hasher := sha256.New()
+	limited := io.LimitReader(r, limit+1)
+
+	var (
+		buf     bytes.Buffer
+		tmpFile *os.File
+		total   int64
+		scratch = make([]byte, 32*1024)
+	)
+	for {
+		n, err := limited.Read(scratch)
+		if n > 0 {
+			chunk := scratch[:n]
+			total += int64(n)
+			if total > limit {
+				if tmpFile != nil {
+					name := tmpFile.Name()
+					_ = tmpFile.Close()
+					_ = os.Remove(name)
+				}
+				return nil, fmt.Errorf("request body exceeds limit of %d bytes", limit)
+			}
+			_, _ = hasher.Write(chunk)
+			if tmpFile == nil && total > memThreshold {
+				tmpFile, err = os.CreateTemp("", "abr-srv-blob-*")
+				if err != nil {
+					return nil, err
+				}
+				if buf.Len() > 0 {
+					if _, werr := tmpFile.Write(buf.Bytes()); werr != nil {
+						name := tmpFile.Name()
+						_ = tmpFile.Close()
+						_ = os.Remove(name)
+						return nil, werr
+					}
+					buf.Reset()
+				}
+			}
+			if tmpFile != nil {
+				if _, werr := tmpFile.Write(chunk); werr != nil {
+					name := tmpFile.Name()
+					_ = tmpFile.Close()
+					_ = os.Remove(name)
+					return nil, werr
+				}
+			} else {
+				_, _ = buf.Write(chunk)
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if tmpFile != nil {
+				name := tmpFile.Name()
+				_ = tmpFile.Close()
+				_ = os.Remove(name)
+			}
+			return nil, err
+		}
+	}
+	p := &spooledPayload{
+		size:   total,
+		digest: model.SHA256Prefix + hex.EncodeToString(hasher.Sum(nil)),
+	}
+	if tmpFile != nil {
+		p.file = tmpFile
+	} else {
+		p.mem = buf.Bytes()
+	}
+	return p, nil
+}
 
 func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *ScopedToken, segments []string) {
 	if len(segments) != 5 || segments[3] != "sha256" {
@@ -30,25 +151,94 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 			s.respondText(w, r, tok.Subject, http.StatusForbidden, "Write role required")
 			return
 		}
-		data, err := s.readBodyLimited(r)
+		spooled, err := spoolAndHash(r.Body, s.MaxBodyBytes, s.BlobSpoolThresholdBytes)
 		if err != nil {
 			s.respondText(w, r, tok.Subject, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
-		actual := model.SHA256Bytes(data)
-		if actual != digest {
-			s.respondText(w, r, tok.Subject, http.StatusBadRequest, fmt.Sprintf("Digest mismatch: expected %s got %s", digest, actual))
+		defer spooled.Close()
+		if spooled.digest != digest {
+			s.respondText(w, r, tok.Subject, http.StatusBadRequest, fmt.Sprintf("Digest mismatch: expected %s got %s", digest, spooled.digest))
 			return
 		}
-		if err := s.Objects.PutObjectIfAbsent(objKey, data, "application/octet-stream"); err != nil {
-			s.mapError(w, r, tok.Subject, err)
-			return
+		if spooled.file != nil {
+			if streaming, ok := s.Objects.(store.StreamingObjectStore); ok {
+				rd, err := spooled.Reader()
+				if err != nil {
+					s.mapError(w, r, tok.Subject, err)
+					return
+				}
+				if err := streaming.PutObjectIfAbsentStream(objKey, rd, spooled.size, "application/octet-stream"); err != nil && !errors.Is(err, model.ErrConflict) {
+					s.mapError(w, r, tok.Subject, err)
+					return
+				}
+			} else {
+				rd, err := spooled.Reader()
+				if err != nil {
+					s.mapError(w, r, tok.Subject, err)
+					return
+				}
+				data, err := io.ReadAll(rd)
+				if err != nil {
+					s.mapError(w, r, tok.Subject, err)
+					return
+				}
+				if err := s.Objects.PutObjectIfAbsent(objKey, data, "application/octet-stream"); err != nil {
+					s.mapError(w, r, tok.Subject, err)
+					return
+				}
+			}
+		} else {
+			if err := s.Objects.PutObjectIfAbsent(objKey, spooled.mem, "application/octet-stream"); err != nil {
+				s.mapError(w, r, tok.Subject, err)
+				return
+			}
 		}
 		s.Metrics.BlobUploads.Add(1)
-		s.Metrics.BlobBytesUploaded.Add(int64(len(data)))
+		s.Metrics.BlobBytesUploaded.Add(spooled.size)
 		s.respondText(w, r, tok.Subject, http.StatusCreated, digest)
 
 	case http.MethodGet:
+		if streaming, ok := s.Objects.(store.StreamingObjectStore); ok {
+			rc, _, err := streaming.GetObjectStream(objKey)
+			if err != nil {
+				s.mapError(w, r, tok.Subject, err)
+				return
+			}
+			if rc == nil {
+				s.Metrics.BlobMisses.Add(1)
+				s.respondText(w, r, tok.Subject, http.StatusNotFound, "Not found")
+				return
+			}
+			spooled, err := spoolAndHash(rc, s.MaxBodyBytes, s.BlobSpoolThresholdBytes)
+			_ = rc.Close()
+			if err != nil {
+				s.mapError(w, r, tok.Subject, err)
+				return
+			}
+			defer spooled.Close()
+			if spooled.digest != digest {
+				s.respondText(w, r, tok.Subject, http.StatusUnprocessableEntity, fmt.Sprintf("Corrupted blob %s (actual %s)", digest, spooled.digest))
+				return
+			}
+			s.Metrics.BlobHits.Add(1)
+			s.Metrics.BlobBytesDownloaded.Add(spooled.size)
+			if spooled.file != nil {
+				rd, err := spooled.Reader()
+				if err != nil {
+					s.mapError(w, r, tok.Subject, err)
+					return
+				}
+				s.recordAudit(tok.Subject, r.Method, r.URL.Path, http.StatusOK)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Length", strconv.FormatInt(spooled.size, 10))
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.Copy(w, rd)
+				return
+			}
+			s.respondBytes(w, r, tok.Subject, http.StatusOK, spooled.mem, "application/octet-stream")
+			return
+		}
 		data, err := s.Objects.GetObject(objKey)
 		if err != nil {
 			s.mapError(w, r, tok.Subject, err)

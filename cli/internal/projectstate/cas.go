@@ -1,8 +1,11 @@
 package projectstate
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,6 +24,7 @@ const (
 	KindCASFileManifest       = "CAS_FILE_MANIFEST"
 	KindIncrementalHistoryCAS = "INCREMENTAL_HISTORY_CAS_MANIFEST"
 	DefaultCASConcurrency     = 32
+	DefaultMaxCASCacheBytes   = 64 * 1024 * 1024 // 64 MiB in-memory cap before spilling to workspace tmp
 )
 
 // CASFileEntry describes one regular file stored by SHA-256 content digest.
@@ -51,16 +55,18 @@ type CASCaptureReport struct {
 // content-addressed file blobs with single-round-trip batched presence queries
 // (store.BatchBlobPresenceStore.FindMissing) when backed by a remote CAS server.
 type ContentAddressedAdapter struct {
-	BlobStore   store.BlobStore
-	Limits      RestoreLimits
-	Concurrency int
+	BlobStore     store.BlobStore
+	Limits        RestoreLimits
+	Concurrency   int
+	MaxCacheBytes int64
 }
 
 func NewContentAddressedAdapter(bs store.BlobStore) *ContentAddressedAdapter {
 	return &ContentAddressedAdapter{
-		BlobStore:   bs,
-		Limits:      DefaultRestoreLimits(),
-		Concurrency: DefaultCASConcurrency,
+		BlobStore:     bs,
+		Limits:        DefaultRestoreLimits(),
+		Concurrency:   DefaultCASConcurrency,
+		MaxCacheBytes: DefaultMaxCASCacheBytes,
 	}
 }
 
@@ -179,13 +185,17 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 		})
 	}
 
+	type casSourceFile struct {
+		path string
+		size int64
+	}
 	var roots []scannedRoot
-	blobPayloads := map[string][]byte{}
+	blobSources := map[string]casSourceFile{}
 
 	if len(validRoots) > 0 {
 		type scanOutcome struct {
-			entries  []CASFileEntry
-			payloads map[string][]byte
+			entries []CASFileEntry
+			sources map[string]casSourceFile
 		}
 		outcomes := make([]scanOutcome, len(validRoots))
 		scanWorkers := runtime.NumCPU() * 2
@@ -218,7 +228,7 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 						return
 					}
 					vr := validRoots[idx]
-					entries, payloads, err := scanCASRoot(wsAbs, vr.targetPath, vr.isHist, vr.excludeKt)
+					entries, srcPaths, err := scanCASRoot(wsAbs, vr.targetPath, vr.isHist, vr.excludeKt)
 					if err != nil {
 						errMu.Lock()
 						if firstErr == nil {
@@ -227,7 +237,11 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 						errMu.Unlock()
 						return
 					}
-					outcomes[idx] = scanOutcome{entries: entries, payloads: payloads}
+					srcs := make(map[string]casSourceFile, len(srcPaths))
+					for d, sf := range srcPaths {
+						srcs[d] = casSourceFile{path: sf.path, size: sf.size}
+					}
+					outcomes[idx] = scanOutcome{entries: entries, sources: srcs}
 				}
 			}()
 		}
@@ -237,8 +251,8 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 		}
 		for idx, vr := range validRoots {
 			oc := outcomes[idx]
-			for d, data := range oc.payloads {
-				blobPayloads[d] = data
+			for d, sf := range oc.sources {
+				blobSources[d] = sf
 			}
 			roots = append(roots, scannedRoot{
 				logicalPath: vr.logicalPath,
@@ -249,8 +263,8 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 	}
 
 	// Single-round-trip batched presence query across ALL unique file digests
-	uniqueDigests := make([]string, 0, len(blobPayloads))
-	for d := range blobPayloads {
+	uniqueDigests := make([]string, 0, len(blobSources))
+	for d := range blobSources {
 		uniqueDigests = append(uniqueDigests, d)
 	}
 	sort.Strings(uniqueDigests)
@@ -262,10 +276,10 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 
 	var toUpload []string
 	for _, d := range uniqueDigests {
-		data := blobPayloads[d]
+		sf := blobSources[d]
 		if !missingSet[d] {
 			rep.DeduplicatedBlobs++
-			rep.DeduplicatedBytes += int64(len(data))
+			rep.DeduplicatedBytes += sf.size
 			continue
 		}
 		toUpload = append(toUpload, d)
@@ -286,6 +300,7 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 			uploadedBlobs atomic.Int64
 			uploadedBytes atomic.Int64
 		)
+		streamingStore, hasStream := a.BlobStore.(store.StreamingBlobStore)
 		for i := 0; i < workers; i++ {
 			wg.Add(1)
 			go func() {
@@ -297,17 +312,34 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 					if failed {
 						return
 					}
-					data := blobPayloads[d]
-					if _, err := a.BlobStore.Put(data); err != nil {
+					sf := blobSources[d]
+					var putErr error
+					if hasStream {
+						f, err := os.Open(sf.path)
+						if err != nil {
+							putErr = err
+						} else {
+							_, putErr = streamingStore.PutStream(f, d, sf.size)
+							_ = f.Close()
+						}
+					} else {
+						data, err := os.ReadFile(sf.path)
+						if err != nil {
+							putErr = err
+						} else {
+							_, putErr = a.BlobStore.Put(data)
+						}
+					}
+					if putErr != nil {
 						errMu.Lock()
 						if firstErr == nil {
-							firstErr = err
+							firstErr = putErr
 						}
 						errMu.Unlock()
 						return
 					}
 					uploadedBlobs.Add(1)
-					uploadedBytes.Add(int64(len(data)))
+					uploadedBytes.Add(sf.size)
 				}
 			}()
 		}
@@ -534,9 +566,29 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 		}
 	}
 
-	// Stage 2: Concurrently pre-fetch ALL unique file blobs across ALL decoded manifests in one pool.
-	blobCache := make(map[string][]byte, len(uniqueFileDigests))
-	blobErrs := make(map[string]error)
+	// Stage 2: Concurrently pre-fetch ALL unique file blobs into a bounded-RAM spill pool.
+	maxMem := a.MaxCacheBytes
+	if maxMem <= 0 {
+		maxMem = DefaultMaxCASCacheBytes
+	}
+	pool, cleanupPool, poolErr := newRestoreBlobPool(wsAbs, maxMem)
+	if poolErr != nil {
+		for _, da := range decoded {
+			rep.DeclinedReasons[da.logicalPath] = "STAGING_DIR_ERROR: " + poolErr.Error()
+		}
+		rep.DurationMs = time.Since(t0).Milliseconds()
+		return rep
+	}
+	defer cleanupPool()
+
+	refCounts := make(map[string]int, len(uniqueFileDigests))
+	for _, da := range decoded {
+		for _, entry := range da.manifest.Files {
+			refCounts[entry.BlobDigest]++
+		}
+	}
+	pool.SetRefCounts(refCounts)
+
 	if len(uniqueFileDigests) > 0 {
 		workers := a.workerCount(len(uniqueFileDigests))
 		jobCh := make(chan string, len(uniqueFileDigests))
@@ -544,23 +596,14 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 			jobCh <- d
 		}
 		close(jobCh)
-		var (
-			wg sync.WaitGroup
-			mu sync.Mutex
-		)
+		var wg sync.WaitGroup
 		for w := 0; w < workers; w++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				for d := range jobCh {
 					data, err := a.BlobStore.Get(d)
-					mu.Lock()
-					if err != nil {
-						blobErrs[d] = err
-					} else if data != nil {
-						blobCache[d] = data
-					}
-					mu.Unlock()
+					pool.Put(d, data, err)
 				}
 			}()
 		}
@@ -581,7 +624,7 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 		}
 		installOne := func(idx int) {
 			da := decoded[idx]
-			files, nbytes, rejectReason := a.restoreManifestTransactionally(wsAbs, da.logicalPath, da.manifest, blobCache, blobErrs)
+			files, nbytes, rejectReason := a.restoreManifestTransactionally(wsAbs, da.logicalPath, da.manifest, pool)
 			outcomes[idx] = casRestoreOutcome{files: files, nbytes: nbytes, rejectReason: rejectReason}
 		}
 		if hasOverlappingRoots(logicalPaths) {
@@ -667,7 +710,151 @@ func validateManifestPaths(ownedLogicalRoot string, manifest CASFileManifest, li
 	return ""
 }
 
-func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLogicalRoot string, manifest CASFileManifest, blobCache map[string][]byte, blobErrs map[string]error) (int, int64, string) {
+// restoreBlobPool bounds in-memory CAS blob caching to maxMemBytes, transparently
+// spilling overflow blobs to workspace-local temporary files and evicting entries
+// once all referencing manifests have consumed them.
+type restoreBlobPool struct {
+	mu          sync.Mutex
+	maxMemBytes int64
+	memUsed     int64
+	spillDir    string
+	memBlobs    map[string][]byte
+	spillFiles  map[string]string
+	blobSizes   map[string]int64
+	blobErrs    map[string]error
+	refCounts   map[string]int
+	spilledCnt  atomic.Int64
+}
+
+func newRestoreBlobPool(wsAbs string, maxMemBytes int64) (*restoreBlobPool, func(), error) {
+	dir, cleanup, err := workspaceTempDir(wsAbs, "abr-cas-pool-*")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return &restoreBlobPool{
+		maxMemBytes: maxMemBytes,
+		spillDir:    dir,
+		memBlobs:    map[string][]byte{},
+		spillFiles:  map[string]string{},
+		blobSizes:   map[string]int64{},
+		blobErrs:    map[string]error{},
+		refCounts:   map[string]int{},
+	}, cleanup, nil
+}
+
+func (p *restoreBlobPool) SetRefCounts(counts map[string]int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refCounts = counts
+}
+
+func (p *restoreBlobPool) Put(digest string, data []byte, err error) {
+	if err != nil {
+		p.mu.Lock()
+		p.blobErrs[digest] = err
+		p.mu.Unlock()
+		return
+	}
+	if data == nil {
+		return
+	}
+	sz := int64(len(data))
+	p.mu.Lock()
+	if p.memUsed+sz <= p.maxMemBytes {
+		p.memBlobs[digest] = data
+		p.blobSizes[digest] = sz
+		p.memUsed += sz
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+
+	hexPart, herr := model.SHA256Hex(digest)
+	if herr != nil {
+		hexPart = model.SHA256String(digest)
+	}
+	spillPath := filepath.Join(p.spillDir, hexPart)
+	if werr := os.WriteFile(spillPath, data, 0o600); werr != nil {
+		p.mu.Lock()
+		p.blobErrs[digest] = werr
+		p.mu.Unlock()
+		return
+	}
+	p.spilledCnt.Add(1)
+	p.mu.Lock()
+	p.spillFiles[digest] = spillPath
+	p.blobSizes[digest] = sz
+	p.mu.Unlock()
+}
+
+func (p *restoreBlobPool) WriteToFile(digest, dest string, mode os.FileMode) (int64, string) {
+	p.mu.Lock()
+	if err, hasErr := p.blobErrs[digest]; hasErr {
+		p.mu.Unlock()
+		if errors.Is(err, model.ErrCorruptedBlob) {
+			return 0, "CORRUPTED_BLOB: " + err.Error()
+		}
+		return 0, "BLOB_READ_ERROR: " + err.Error()
+	}
+	memData, inMem := p.memBlobs[digest]
+	spillPath, inSpill := p.spillFiles[digest]
+	sz := p.blobSizes[digest]
+	p.mu.Unlock()
+
+	if !inMem && !inSpill {
+		return 0, "BLOB_MISSING: " + digest
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return 0, "MKDIR_FAILED: " + err.Error()
+	}
+	if inMem {
+		if err := os.WriteFile(dest, memData, mode); err != nil {
+			return 0, "WRITE_FAILED: " + err.Error()
+		}
+	} else {
+		in, err := os.Open(spillPath)
+		if err != nil {
+			return 0, "BLOB_READ_ERROR: " + err.Error()
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			_ = in.Close()
+			return 0, "WRITE_FAILED: " + err.Error()
+		}
+		_, copyErr := io.Copy(out, in)
+		closeErr := out.Close()
+		_ = in.Close()
+		if copyErr != nil {
+			return 0, "WRITE_FAILED: " + copyErr.Error()
+		}
+		if closeErr != nil {
+			return 0, "WRITE_FAILED: " + closeErr.Error()
+		}
+	}
+
+	p.release(digest)
+	return sz, ""
+}
+
+func (p *restoreBlobPool) release(digest string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refCounts[digest] > 0 {
+		p.refCounts[digest]--
+	}
+	if p.refCounts[digest] == 0 {
+		if b, ok := p.memBlobs[digest]; ok {
+			p.memUsed -= int64(len(b))
+			delete(p.memBlobs, digest)
+		}
+		if sp, ok := p.spillFiles[digest]; ok {
+			_ = os.Remove(sp)
+			delete(p.spillFiles, digest)
+		}
+	}
+}
+
+func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLogicalRoot string, manifest CASFileManifest, pool *restoreBlobPool) (int, int64, string) {
 	ownedTarget := filepath.Clean(filepath.Join(wsAbs, filepath.FromSlash(ownedLogicalRoot)))
 	if !isSubPath(wsAbs, ownedTarget) {
 		return 0, 0, "OWNED_ROOT_ESCAPES_WORKSPACE"
@@ -684,33 +871,21 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 
 	var totalBytes int64
 	for _, entry := range manifest.Files {
-		if err, hasErr := blobErrs[entry.BlobDigest]; hasErr {
-			if errors.Is(err, model.ErrCorruptedBlob) {
-				return 0, 0, "CORRUPTED_BLOB: " + err.Error()
-			}
-			return 0, 0, "BLOB_READ_ERROR: " + err.Error()
-		}
-		data, ok := blobCache[entry.BlobDigest]
-		if !ok {
-			return 0, 0, "BLOB_MISSING: " + entry.BlobDigest
-		}
-		totalBytes += int64(len(data))
-		if totalBytes > a.Limits.MaxUncompressedBytesPerArtifact {
-			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
-		}
 		dest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(entry.Path)))
 		if !isSubPath(stagingRoot, dest) {
 			return 0, 0, "STAGING_ESCAPE: " + entry.Path
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			return 0, 0, "MKDIR_FAILED: " + err.Error()
 		}
 		mode := os.FileMode(0o644)
 		if entry.Executable {
 			mode = 0o755
 		}
-		if err := os.WriteFile(dest, data, mode); err != nil {
-			return 0, 0, "WRITE_FAILED: " + err.Error()
+		n, rejectReason := pool.WriteToFile(entry.BlobDigest, dest, mode)
+		if rejectReason != "" {
+			return 0, 0, rejectReason
+		}
+		totalBytes += n
+		if totalBytes > a.Limits.MaxUncompressedBytesPerArtifact {
+			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
 		}
 	}
 
@@ -720,7 +895,26 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 	return len(manifest.Files), totalBytes, ""
 }
 
-func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) ([]CASFileEntry, map[string][]byte, error) {
+type scannedFileMeta struct {
+	path string
+	size int64
+}
+
+func hashFileStreaming(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return model.SHA256Prefix + hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) ([]CASFileEntry, map[string]scannedFileMeta, error) {
 	var paths []string
 	err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -738,7 +932,7 @@ func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) 
 	sort.Strings(paths)
 
 	var entries []CASFileEntry
-	payloads := map[string][]byte{}
+	sources := map[string]scannedFileMeta{}
 	for _, p := range paths {
 		rel, err := filepath.Rel(wsAbs, p)
 		if err != nil {
@@ -752,18 +946,17 @@ func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) 
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		data, err := os.ReadFile(p)
+		digest, sz, err := hashFileStreaming(p)
 		if err != nil {
 			return nil, nil, err
 		}
-		digest := model.SHA256Bytes(data)
-		payloads[digest] = data
+		sources[digest] = scannedFileMeta{path: p, size: sz}
 		entries = append(entries, CASFileEntry{
 			Path:       rel,
 			BlobDigest: digest,
-			SizeBytes:  int64(len(data)),
+			SizeBytes:  sz,
 			Executable: info.Mode().Perm()&0o111 != 0,
 		})
 	}
-	return entries, payloads, nil
+	return entries, sources, nil
 }
