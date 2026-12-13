@@ -322,8 +322,28 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			return 1
 		}
 		paths := cli.FlagValues(rest, "--path")
+		if pathsFile := cli.FlagValue(rest, "--paths-file"); pathsFile != "" {
+			filePaths, err := projectstate.ReadPathsFile(pathsFile)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed reading --paths-file:", err)
+				return 1
+			}
+			paths = append(paths, filePaths...)
+		}
+		if cli.HasFlag(rest, "--auto-discover-gradle") {
+			explicitVer := cli.FlagValue(rest, "--gradle-version")
+			discovered, detectedVer, err := projectstate.DiscoverGradlePaths(workingDir, profile, explicitVer)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed auto-discovering Gradle paths:", err)
+				return 1
+			}
+			if explicitVer == "" && detectedVer != "" {
+				compat.GradleVersion = detectedVer
+			}
+			paths = append(paths, discovered...)
+		}
 		if len(paths) == 0 {
-			fmt.Fprintln(stderr, "At least one --path <relative-path> is required")
+			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, or --auto-discover-gradle is required")
 			return 1
 		}
 		if cli.HasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {
