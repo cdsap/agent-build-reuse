@@ -31,28 +31,52 @@ type AuditRecord struct {
 //
 // Backed by GCS (production) or local disk (development/testing).
 type ScopedServer struct {
-	Objects         store.ObjectStore
-	Tokens          []ScopedToken
-	OIDCVerifier    *GitHubOIDCVerifier
+	Objects                 store.ObjectStore
+	Tokens                  []ScopedToken
+	OIDCVerifier            *GitHubOIDCVerifier
 	SigningSecret           string
 	MaxBodyBytes            int64
 	BlobSpoolThresholdBytes int64 // payloads larger than this spool to disk while hashing (default 4 MiB)
+	MaxCasMissingDigests    int   // max digests accepted per POST /cas/missing request (default 50,000)
 	MaxAuditEntries         int   // <= 0 streams to Logger without retaining entries in memory
-	Logger          *log.Logger
-	Metrics         ServerMetrics
+	Logger                  *log.Logger
+	Metrics                 ServerMetrics
 
-	mu       sync.Mutex
-	auditLog []AuditRecord
+	knownBlobs *knownBlobSet
+	mu         sync.Mutex
+	auditLog   []AuditRecord
 }
 
 func NewScopedServer(objects store.ObjectStore, tokens []ScopedToken, signingSecret string) *ScopedServer {
 	return &ScopedServer{
-		Objects:         objects,
-		Tokens:          tokens,
-		SigningSecret:   signingSecret,
-		MaxBodyBytes:    512 * 1024 * 1024, // 512 MiB
-		MaxAuditEntries: DefaultMaxAuditEntries,
-		Logger:          log.Default(),
+		Objects:              objects,
+		Tokens:               tokens,
+		SigningSecret:        signingSecret,
+		MaxBodyBytes:         512 * 1024 * 1024, // 512 MiB
+		MaxCasMissingDigests: defaultMaxCasMissingDigests,
+		MaxAuditEntries:      DefaultMaxAuditEntries,
+		Logger:               log.Default(),
+		knownBlobs:           newKnownBlobSet(DefaultMaxKnownBlobs),
+	}
+}
+
+// blobExists checks the bounded positive presence cache before querying the underlying
+// ObjectStore. Because content-addressed SHA-256 blobs are immutable, positive hits are
+// permanently valid; negative (404) results are never cached.
+func (s *ScopedServer) blobExists(objKey string) (bool, error) {
+	if s.knownBlobs != nil && s.knownBlobs.Has(objKey) {
+		return true, nil
+	}
+	exists, err := s.Objects.ExistsObject(objKey)
+	if err == nil && exists && s.knownBlobs != nil {
+		s.knownBlobs.Add(objKey)
+	}
+	return exists, err
+}
+
+func (s *ScopedServer) markBlobExists(objKey string) {
+	if s.knownBlobs != nil {
+		s.knownBlobs.Add(objKey)
 	}
 }
 
