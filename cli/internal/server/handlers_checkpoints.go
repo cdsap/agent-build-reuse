@@ -89,7 +89,7 @@ func (s *ScopedServer) handleCheckpoint(w http.ResponseWriter, r *http.Request, 
 						if failed {
 							return
 						}
-						exists, err := s.Objects.ExistsObject(blobObjectKey(j.hexPart))
+						exists, err := s.blobExists(blobObjectKey(j.hexPart))
 						if err != nil {
 							mu.Lock()
 							if firstErr == nil {

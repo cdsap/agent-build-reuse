@@ -255,11 +255,13 @@ func (p *MetadataTokenProvider) AccessToken() (string, error) {
 // GCSObjectStore implements ObjectStore directly over the Google Cloud Storage JSON API
 // using pure Go stdlib (zero external SDK dependencies).
 type GCSObjectStore struct {
-	Bucket        string
-	Prefix        string
-	BaseURL       string
-	TokenProvider TokenProvider
-	Client        *http.Client
+	Bucket         string
+	Prefix         string
+	BaseURL        string
+	TokenProvider  TokenProvider
+	Client         *http.Client
+	RetryAttempts  int
+	RetryBaseDelay time.Duration
 }
 
 func NewGCSObjectStore(bucket, prefix string) *GCSObjectStore {
@@ -275,6 +277,8 @@ func NewGCSObjectStore(bucket, prefix string) *GCSObjectStore {
 			Timeout:   60 * time.Second,
 			Transport: newPooledTransport(),
 		},
+		RetryAttempts:  defaultRetryMaxAttempts,
+		RetryBaseDelay: defaultRetryBaseDelay,
 	}
 }
 
@@ -395,7 +399,7 @@ func (g *GCSObjectStore) putInternal(key string, data []byte, contentType string
 		q.Set("ifGenerationMatch", "0")
 	}
 	endpoint := fmt.Sprintf("%s/upload/storage/v1/b/%s/o?%s", strings.TrimRight(g.BaseURL, "/"), url.PathEscape(g.Bucket), q.Encode())
-	resp, body, err := g.doRequest(http.MethodPost, endpoint, bytes.NewReader(data), contentType)
+	resp, body, err := g.doRequestBytes(http.MethodPost, endpoint, data, contentType)
 	if err != nil {
 		return err
 	}
@@ -436,7 +440,36 @@ func (g *GCSObjectStore) doRequestStream(method, endpoint string, body io.Reader
 	return resp, nil
 }
 
+func (g *GCSObjectStore) doRequestBytes(method, endpoint string, payload []byte, contentType string) (*http.Response, []byte, error) {
+	resp, respBody, err := doWithRetry(g.Client, g.RetryAttempts, g.RetryBaseDelay, func() (*http.Request, error) {
+		req, err := http.NewRequest(method, endpoint, bytesReaderOrNil(payload))
+		if err != nil {
+			return nil, err
+		}
+		if g.TokenProvider != nil {
+			tok, err := g.TokenProvider.AccessToken()
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", model.ErrStorage, err)
+			}
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		return req, nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: GCS request failed: %v", model.ErrStorage, err)
+	}
+	return resp, respBody, nil
+}
+
 func (g *GCSObjectStore) doRequest(method, endpoint string, body io.Reader, contentType string) (*http.Response, []byte, error) {
+	if body == nil {
+		return g.doRequestBytes(method, endpoint, nil, contentType)
+	}
 	resp, err := g.doRequestStream(method, endpoint, body, -1, contentType)
 	if err != nil {
 		return nil, nil, err

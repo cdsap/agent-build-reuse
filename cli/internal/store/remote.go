@@ -1,20 +1,26 @@
 package store
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
 )
 
-// HttpRemoteCheckpointStore talks to ScopedHttpCheckpointServer over HTTP/1.1 with
-// scoped bearer auth, SHA-256 verification, batched CAS queries, and HMAC-SHA256 signatures.
+const (
+	DefaultCasMissingChunkSize = 1000
+	defaultCasChunkConcurrency = 4
+)
+
+// HttpRemoteCheckpointStore talks to ScopedHttpCheckpointServer over HTTP/2 with
+// scoped bearer auth, SHA-256 verification, chunked batched CAS queries, bounded retries,
+// and HMAC-SHA256 signatures.
 type HttpRemoteCheckpointStore struct {
 	BaseURL                string
 	RepositoryID           string
@@ -23,6 +29,9 @@ type HttpRemoteCheckpointStore struct {
 	SigningSecret          string
 	RequireSignedManifests bool
 	Client                 *http.Client
+	RetryAttempts          int
+	RetryBaseDelay         time.Duration
+	CasMissingChunkSize    int
 	repoKey                string
 }
 
@@ -48,7 +57,10 @@ func NewHttpRemoteCheckpointStore(baseURL, repositoryID, namespace, bearerToken,
 			Timeout:   180 * time.Second,
 			Transport: newPooledTransport(),
 		},
-		repoKey: rk,
+		RetryAttempts:       defaultRetryMaxAttempts,
+		RetryBaseDelay:      defaultRetryBaseDelay,
+		CasMissingChunkSize: DefaultCasMissingChunkSize,
+		repoKey:             rk,
 	}, nil
 }
 
@@ -72,7 +84,28 @@ func newPooledTransport() *http.Transport {
 
 func (r *HttpRemoteCheckpointStore) Put(data []byte) (model.BlobRef, error) {
 	digest := model.SHA256Bytes(data)
-	return r.PutStream(bytes.NewReader(data), digest, int64(len(data)))
+	hexPart, err := model.SHA256Hex(digest)
+	if err != nil {
+		return model.BlobRef{}, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
+	resp, body, err := r.doReplayable(http.MethodPut, url, data, map[string]string{
+		"Content-Type": "application/octet-stream",
+		"X-ABR-Digest": digest,
+	})
+	if err != nil {
+		return model.BlobRef{}, err
+	}
+	switch resp.StatusCode {
+	case 200, 201, 204:
+		return model.BlobRef{Digest: digest, SizeBytes: int64(len(data))}, nil
+	case 401, 403:
+		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	case 409:
+		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrConflict, resp.StatusCode, string(body))
+	default:
+		return model.BlobRef{}, fmt.Errorf("%w: blob PUT (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
 }
 
 func (r *HttpRemoteCheckpointStore) PutStream(rd io.Reader, expectedDigest string, sizeBytes int64) (model.BlobRef, error) {
@@ -145,11 +178,7 @@ func (r *HttpRemoteCheckpointStore) Get(digest string) ([]byte, error) {
 		return nil, err
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
-	req, err := r.newRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, body, err := r.do(req)
+	resp, body, err := r.doReplayable(http.MethodGet, url, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -177,11 +206,7 @@ func (r *HttpRemoteCheckpointStore) Exists(digest string) (bool, error) {
 		return false, err
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
-	req, err := r.newRequest(http.MethodHead, url, nil)
-	if err != nil {
-		return false, err
-	}
-	resp, _, err := r.do(req)
+	resp, _, err := r.doReplayable(http.MethodHead, url, nil, nil)
 	if err != nil {
 		return false, err
 	}
@@ -213,6 +238,74 @@ func (r *HttpRemoteCheckpointStore) FindMissing(digests []string) (map[string]bo
 		return map[string]bool{}, nil
 	}
 	sort.Strings(unique)
+
+	chunkSize := r.CasMissingChunkSize
+	if chunkSize <= 0 {
+		chunkSize = DefaultCasMissingChunkSize
+	}
+	if len(unique) <= chunkSize {
+		return r.findMissingChunk(unique)
+	}
+
+	var chunks [][]string
+	for i := 0; i < len(unique); i += chunkSize {
+		end := i + chunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunks = append(chunks, unique[i:end])
+	}
+
+	workers := defaultCasChunkConcurrency
+	if len(chunks) < workers {
+		workers = len(chunks)
+	}
+	jobCh := make(chan []string, len(chunks))
+	for _, ch := range chunks {
+		jobCh <- ch
+	}
+	close(jobCh)
+
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		merged   = make(map[string]bool)
+		firstErr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ch := range jobCh {
+				mu.Lock()
+				failed := firstErr != nil
+				mu.Unlock()
+				if failed {
+					return
+				}
+				part, err := r.findMissingChunk(ch)
+				mu.Lock()
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+				} else {
+					for d := range part {
+						merged[d] = true
+					}
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return merged, nil
+}
+
+func (r *HttpRemoteCheckpointStore) findMissingChunk(unique []string) (map[string]bool, error) {
 	payload, err := model.CanonicalMarshal(model.BatchMissingRequest{
 		SchemaVersion: model.SchemaVersionV1,
 		Digests:       unique,
@@ -221,12 +314,9 @@ func (r *HttpRemoteCheckpointStore) FindMissing(digests []string) (map[string]bo
 		return nil, err
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/cas/missing", r.BaseURL, r.repoKey, r.Namespace)
-	req, err := r.newRequest(http.MethodPost, url, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, body, err := r.do(req)
+	resp, body, err := r.doReplayable(http.MethodPost, url, payload, map[string]string{
+		"Content-Type": "application/json",
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -268,15 +358,11 @@ func (r *HttpRemoteCheckpointStore) PublishCheckpoint(cp model.Checkpoint) (stri
 	}
 	digest := model.SHA256Bytes(payload)
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/checkpoints/%s", r.BaseURL, rk, cp.Namespace, cp.CheckpointID)
-	req, err := r.newRequest(http.MethodPut, url, bytes.NewReader(payload))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	headers := map[string]string{"Content-Type": "application/json"}
 	if r.SigningSecret != "" {
-		req.Header.Set(model.SignatureHeader, model.SignManifest(r.SigningSecret, cp.RepositoryID, cp.Namespace, payload))
+		headers[model.SignatureHeader] = model.SignManifest(r.SigningSecret, cp.RepositoryID, cp.Namespace, payload)
 	}
-	resp, body, err := r.do(req)
+	resp, body, err := r.doReplayable(http.MethodPut, url, payload, headers)
 	if err != nil {
 		return "", err
 	}
@@ -306,11 +392,7 @@ func (r *HttpRemoteCheckpointStore) ReadCheckpoint(repositoryID, namespace, chec
 		return nil, err
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/checkpoints/%s", r.BaseURL, rk, namespace, checkpointID)
-	req, err := r.newRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, body, err := r.do(req)
+	resp, body, err := r.doReplayable(http.MethodGet, url, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -360,17 +442,13 @@ func (r *HttpRemoteCheckpointStore) BindCommit(binding model.CommitBinding, expe
 		return model.CommitBinding{}, err
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/bindings/commits/%s", r.BaseURL, rk, binding.Namespace, binding.CommitSHA)
-	req, err := r.newRequest(http.MethodPut, url, bytes.NewReader(payload))
-	if err != nil {
-		return model.CommitBinding{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	headers := map[string]string{"Content-Type": "application/json"}
 	if expectedPreviousRevision != nil {
-		req.Header.Set("If-Match", strconv.FormatInt(*expectedPreviousRevision, 10))
+		headers["If-Match"] = strconv.FormatInt(*expectedPreviousRevision, 10)
 	} else {
-		req.Header.Set("If-None-Match", "*")
+		headers["If-None-Match"] = "*"
 	}
-	resp, body, err := r.do(req)
+	resp, body, err := r.doReplayable(http.MethodPut, url, payload, headers)
 	if err != nil {
 		return model.CommitBinding{}, err
 	}
@@ -413,11 +491,7 @@ func (r *HttpRemoteCheckpointStore) FindByTree(repositoryID, namespace, treeSHA 
 }
 
 func (r *HttpRemoteCheckpointStore) fetchBinding(url string) (*model.CommitBinding, error) {
-	req, err := r.newRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, body, err := r.do(req)
+	resp, body, err := r.doReplayable(http.MethodGet, url, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -446,6 +520,23 @@ func (r *HttpRemoteCheckpointStore) newRequest(method, url string, body io.Reade
 		req.Header.Set("Authorization", "Bearer "+r.BearerToken)
 	}
 	return req, nil
+}
+
+func (r *HttpRemoteCheckpointStore) doReplayable(method, url string, payload []byte, headers map[string]string) (*http.Response, []byte, error) {
+	resp, body, err := doWithRetry(r.Client, r.RetryAttempts, r.RetryBaseDelay, func() (*http.Request, error) {
+		req, err := r.newRequest(method, url, bytesReaderOrNil(payload))
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		return req, nil
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: remote checkpoint store unreachable: %v", model.ErrStorage, err)
+	}
+	return resp, body, nil
 }
 
 func (r *HttpRemoteCheckpointStore) do(req *http.Request) (*http.Response, []byte, error) {

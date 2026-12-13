@@ -20,6 +20,7 @@ import (
 const (
 	defaultCasMissingConcurrency   = 32
 	defaultBlobSpoolThresholdBytes = 4 * 1024 * 1024 // 4 MiB
+	defaultMaxCasMissingDigests    = 50_000
 )
 
 type spooledPayload struct {
@@ -194,6 +195,7 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 				return
 			}
 		}
+		s.markBlobExists(objKey)
 		s.Metrics.BlobUploads.Add(1)
 		s.Metrics.BlobBytesUploaded.Add(spooled.size)
 		s.respondText(w, r, tok.Subject, http.StatusCreated, digest)
@@ -221,6 +223,7 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 				s.respondText(w, r, tok.Subject, http.StatusUnprocessableEntity, fmt.Sprintf("Corrupted blob %s (actual %s)", digest, spooled.digest))
 				return
 			}
+			s.markBlobExists(objKey)
 			s.Metrics.BlobHits.Add(1)
 			s.Metrics.BlobBytesDownloaded.Add(spooled.size)
 			if spooled.file != nil {
@@ -253,12 +256,13 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 			s.respondText(w, r, tok.Subject, http.StatusUnprocessableEntity, fmt.Sprintf("Corrupted blob %s (actual %s)", digest, actual))
 			return
 		}
+		s.markBlobExists(objKey)
 		s.Metrics.BlobHits.Add(1)
 		s.Metrics.BlobBytesDownloaded.Add(int64(len(data)))
 		s.respondBytes(w, r, tok.Subject, http.StatusOK, data, "application/octet-stream")
 
 	case http.MethodHead:
-		exists, err := s.Objects.ExistsObject(objKey)
+		exists, err := s.blobExists(objKey)
 		if err != nil {
 			s.mapError(w, r, tok.Subject, err)
 			return
@@ -289,6 +293,14 @@ func (s *ScopedServer) handleCas(w http.ResponseWriter, r *http.Request, tok *Sc
 		req, err := model.DecodeVersioned[model.BatchMissingRequest](body, model.SchemaVersionV1)
 		if err != nil {
 			s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
+			return
+		}
+		maxDigests := s.MaxCasMissingDigests
+		if maxDigests <= 0 {
+			maxDigests = defaultMaxCasMissingDigests
+		}
+		if len(req.Digests) > maxDigests {
+			s.respondText(w, r, tok.Subject, http.StatusBadRequest, fmt.Sprintf("Too many digests (%d > max %d); chunk requests client-side", len(req.Digests), maxDigests))
 			return
 		}
 		seen := map[string]bool{}
@@ -337,7 +349,7 @@ func (s *ScopedServer) handleCas(w http.ResponseWriter, r *http.Request, tok *Sc
 					if failed {
 						return
 					}
-					exists, err := s.Objects.ExistsObject(blobObjectKey(j.hexPart))
+					exists, err := s.blobExists(blobObjectKey(j.hexPart))
 					if err != nil {
 						mu.Lock()
 						if firstErr == nil {
