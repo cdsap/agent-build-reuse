@@ -29,10 +29,18 @@ func TestContentAddressedAdapterBatchedCasDeduplicationAndRestore(t *testing.T) 
 	srv.Logger = nil
 
 	var casMissingCalls atomic.Int32
+	var casBatchPutCalls atomic.Int32
+	var casBatchGetCalls atomic.Int32
 	var blobPutCalls atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cas/missing") {
 			casMissingCalls.Add(1)
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cas/batch-put") {
+			casBatchPutCalls.Add(1)
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cas/batch-get") {
+			casBatchGetCalls.Add(1)
 		}
 		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/blobs/sha256/") {
 			blobPutCalls.Add(1)
@@ -66,7 +74,7 @@ func TestContentAddressedAdapterBatchedCasDeduplicationAndRestore(t *testing.T) 
 
 	adapter := NewContentAddressedAdapter(remote)
 
-	// 1. First capture: 1 batched /cas/missing call, 5 unique file blobs + 1 manifest blob = 6 PUTs
+	// 1. First capture: 1 /cas/missing + 1 compressed /cas/batch-put (all 5 file blobs) + 1 manifest PUT
 	rep1, err := adapter.Capture(CaptureRequest{
 		WorkspaceDir:        ws,
 		Profile:             ProfileOutputsOnly,
@@ -82,11 +90,12 @@ func TestContentAddressedAdapterBatchedCasDeduplicationAndRestore(t *testing.T) 
 	if rep1.UploadedBlobs != 5 || rep1.DeduplicatedBlobs != 0 {
 		t.Fatalf("Capture 1 expected 5 uploaded / 0 deduplicated, got %d / %d", rep1.UploadedBlobs, rep1.DeduplicatedBlobs)
 	}
-	if casMissingCalls.Load() != 1 || blobPutCalls.Load() != 6 {
-		t.Fatalf("Capture 1 expected 1 /cas/missing and 6 PUTs, got %d and %d", casMissingCalls.Load(), blobPutCalls.Load())
+	if casMissingCalls.Load() != 1 || casBatchPutCalls.Load() != 1 || blobPutCalls.Load() != 1 {
+		t.Fatalf("Capture 1 expected 1 /cas/missing, 1 /cas/batch-put, 1 manifest PUT, got %d, %d, %d",
+			casMissingCalls.Load(), casBatchPutCalls.Load(), blobPutCalls.Load())
 	}
 
-	// 2. Modify 1 of 5 files -> second capture sends 1 /cas/missing call and uploads ONLY 1 file blob + 1 manifest = 2 PUTs!
+	// 2. Modify 1 of 5 files -> second capture sends 1 /cas/missing, 1 /cas/batch-put (1 file), 1 manifest PUT
 	_ = os.WriteFile(filepath.Join(libsDir, "lib-2.jar"), []byte("payload-2-updated"), 0o644)
 	rep2, err := adapter.Capture(CaptureRequest{
 		WorkspaceDir:        ws,
@@ -100,11 +109,12 @@ func TestContentAddressedAdapterBatchedCasDeduplicationAndRestore(t *testing.T) 
 	if rep2.UploadedBlobs != 1 || rep2.DeduplicatedBlobs != 4 {
 		t.Fatalf("Capture 2 expected 1 uploaded / 4 deduplicated, got %d / %d", rep2.UploadedBlobs, rep2.DeduplicatedBlobs)
 	}
-	if casMissingCalls.Load() != 2 || blobPutCalls.Load() != 8 {
-		t.Fatalf("Capture 2 expected 2 total /cas/missing and 8 total PUTs, got %d and %d", casMissingCalls.Load(), blobPutCalls.Load())
+	if casMissingCalls.Load() != 2 || casBatchPutCalls.Load() != 2 || blobPutCalls.Load() != 2 {
+		t.Fatalf("Capture 2 expected 2 /cas/missing, 2 /cas/batch-put, 2 manifest PUTs, got %d, %d, %d",
+			casMissingCalls.Load(), casBatchPutCalls.Load(), blobPutCalls.Load())
 	}
 
-	// 3. Restore into a clean CI workspace
+	// 3. Restore into a clean CI workspace via compressed /cas/batch-get
 	ciWs := filepath.Join(tmp, "ci-ws")
 	_ = os.MkdirAll(ciWs, 0o755)
 	restoreRep := adapter.Restore(RestoreRequest{
@@ -114,6 +124,9 @@ func TestContentAddressedAdapterBatchedCasDeduplicationAndRestore(t *testing.T) 
 	})
 	if len(restoreRep.RestoredArtifacts) != 1 || restoreRep.RestoredFiles != 5 {
 		t.Fatalf("unexpected restore report: %+v", restoreRep)
+	}
+	if casBatchGetCalls.Load() != 1 {
+		t.Fatalf("expected 1 compressed /cas/batch-get call on restore, got %d", casBatchGetCalls.Load())
 	}
 	got, err := os.ReadFile(filepath.Join(ciWs, "app/build/libs/lib-2.jar"))
 	if err != nil || string(got) != "payload-2-updated" {

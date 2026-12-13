@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
@@ -387,9 +388,222 @@ func (s *ScopedServer) handleCas(w http.ResponseWriter, r *http.Request, tok *Sc
 		s.respondBytes(w, r, tok.Subject, http.StatusOK, respBytes, "application/json")
 		return
 	}
+	if len(segments) == 4 && segments[3] == "batch-put" {
+		s.handleCasBatchPut(w, r, tok)
+		return
+	}
+	if len(segments) == 4 && segments[3] == "batch-get" {
+		s.handleCasBatchGet(w, r, tok)
+		return
+	}
 	if len(segments) == 6 && segments[3] == "blobs" && segments[4] == "sha256" {
 		s.handleBlob(w, r, tok, []string{segments[0], segments[1], "blobs", "sha256", segments[5]})
 		return
 	}
 	s.respondText(w, r, tok.Subject, http.StatusNotFound, "Invalid CAS path")
+}
+
+func (s *ScopedServer) handleCasBatchPut(w http.ResponseWriter, r *http.Request, tok *ScopedToken) {
+	if r.Method != http.MethodPost {
+		s.respondText(w, r, tok.Subject, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if !tok.HasRole(RoleProducerWrite) && !tok.HasRole(RolePromoterBind) {
+		s.respondText(w, r, tok.Subject, http.StatusForbidden, "Write role required")
+		return
+	}
+	raw, err := s.readBodyLimited(r)
+	if err != nil {
+		s.respondText(w, r, tok.Subject, http.StatusRequestEntityTooLarge, err.Error())
+		return
+	}
+	isGzip := strings.Contains(strings.ToLower(r.Header.Get("Content-Encoding")), "gzip")
+	blobs, err := model.DecodeCASBatch(raw, isGzip, model.DefaultCASBatchMaxBlobs, model.DefaultCASBatchMaxBytes)
+	if err != nil {
+		s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	type putJob struct {
+		digest string
+		objKey string
+		data   []byte
+	}
+	jobs := make([]putJob, 0, len(blobs))
+	for d, data := range blobs {
+		hexPart, err := model.SHA256Hex(d)
+		if err != nil {
+			s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
+			return
+		}
+		jobs = append(jobs, putJob{digest: d, objKey: blobObjectKey(hexPart), data: data})
+	}
+
+	if len(jobs) > 0 {
+		workers := defaultCasMissingConcurrency
+		if len(jobs) < workers {
+			workers = len(jobs)
+		}
+		jobCh := make(chan putJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
+		}
+		close(jobCh)
+		var (
+			wg       sync.WaitGroup
+			mu       sync.Mutex
+			firstErr error
+		)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobCh {
+					mu.Lock()
+					failed := firstErr != nil
+					mu.Unlock()
+					if failed {
+						return
+					}
+					if err := s.Objects.PutObjectIfAbsent(j.objKey, j.data, "application/octet-stream"); err != nil {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						mu.Unlock()
+						return
+					}
+					s.markBlobExists(j.objKey)
+					s.Metrics.BlobUploads.Add(1)
+					s.Metrics.BlobBytesUploaded.Add(int64(len(j.data)))
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			s.mapError(w, r, tok.Subject, firstErr)
+			return
+		}
+	}
+
+	s.Metrics.CasBatchPuts.Add(1)
+	s.respondBytes(w, r, tok.Subject, http.StatusCreated,
+		[]byte(fmt.Sprintf(`{"schemaVersion":%d,"stored":%d}`, model.SchemaVersionV1, len(jobs))),
+		"application/json")
+}
+
+func (s *ScopedServer) handleCasBatchGet(w http.ResponseWriter, r *http.Request, tok *ScopedToken) {
+	if r.Method != http.MethodPost {
+		s.respondText(w, r, tok.Subject, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	body, err := s.readBodyLimited(r)
+	if err != nil {
+		s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
+		return
+	}
+	req, err := model.DecodeVersioned[model.BatchMissingRequest](body, model.SchemaVersionV1)
+	if err != nil {
+		s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Digests) > model.DefaultCASBatchMaxBlobs {
+		s.respondText(w, r, tok.Subject, http.StatusBadRequest, fmt.Sprintf("Too many digests in batch-get (%d > max %d)", len(req.Digests), model.DefaultCASBatchMaxBlobs))
+		return
+	}
+
+	type getJob struct {
+		digest string
+		objKey string
+	}
+	seen := map[string]bool{}
+	jobs := make([]getJob, 0, len(req.Digests))
+	for _, d := range req.Digests {
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		hexPart, err := model.SHA256Hex(d)
+		if err != nil {
+			s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
+			return
+		}
+		jobs = append(jobs, getJob{digest: d, objKey: blobObjectKey(hexPart)})
+	}
+
+	found := make(map[string][]byte, len(jobs))
+	if len(jobs) > 0 {
+		workers := defaultCasMissingConcurrency
+		if len(jobs) < workers {
+			workers = len(jobs)
+		}
+		jobCh := make(chan getJob, len(jobs))
+		for _, j := range jobs {
+			jobCh <- j
+		}
+		close(jobCh)
+		var (
+			wg       sync.WaitGroup
+			mu       sync.Mutex
+			firstErr error
+		)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := range jobCh {
+					mu.Lock()
+					failed := firstErr != nil
+					mu.Unlock()
+					if failed {
+						return
+					}
+					data, err := s.Objects.GetObject(j.objKey)
+					if err != nil {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						mu.Unlock()
+						return
+					}
+					if data == nil {
+						s.Metrics.BlobMisses.Add(1)
+						continue
+					}
+					if actual := model.SHA256Bytes(data); actual != j.digest {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = fmt.Errorf("%w: corrupted blob %s (actual %s)", model.ErrCorruptedBlob, j.digest, actual)
+						}
+						mu.Unlock()
+						return
+					}
+					s.markBlobExists(j.objKey)
+					s.Metrics.BlobHits.Add(1)
+					s.Metrics.BlobBytesDownloaded.Add(int64(len(data)))
+					mu.Lock()
+					found[j.digest] = data
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			s.mapError(w, r, tok.Subject, firstErr)
+			return
+		}
+	}
+
+	useGzip := strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+	encoded, err := model.EncodeCASBatch(found, useGzip)
+	if err != nil {
+		s.respondText(w, r, tok.Subject, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.Metrics.CasBatchGets.Add(1)
+	if useGzip {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	s.respondBytes(w, r, tok.Subject, http.StatusOK, encoded, model.CASBatchContentType)
 }

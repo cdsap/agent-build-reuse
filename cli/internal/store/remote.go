@@ -338,6 +338,83 @@ func (r *HttpRemoteCheckpointStore) findMissingChunk(unique []string) (map[strin
 	}
 }
 
+// PutBatch uploads a batch of content-addressed blobs in one gzip-compressed HTTP request.
+func (r *HttpRemoteCheckpointStore) PutBatch(blobs map[string][]byte) error {
+	if len(blobs) == 0 {
+		return nil
+	}
+	encoded, err := model.EncodeCASBatch(blobs, true)
+	if err != nil {
+		return err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/cas/batch-put", r.BaseURL, r.repoKey, r.Namespace)
+	resp, body, err := r.doReplayable(http.MethodPost, url, encoded, map[string]string{
+		"Content-Type":     model.CASBatchContentType,
+		"Content-Encoding": "gzip",
+	})
+	if err != nil {
+		return err
+	}
+	switch resp.StatusCode {
+	case 200, 201, 204:
+		return nil
+	case 401, 403:
+		return fmt.Errorf("%w: CAS batch-put (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	case 409:
+		return fmt.Errorf("%w: CAS batch-put (%d): %s", model.ErrConflict, resp.StatusCode, string(body))
+	default:
+		return fmt.Errorf("%w: CAS batch-put (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
+// GetBatch downloads a batch of content-addressed blobs in one gzip-compressed HTTP request,
+// verifying every blob's SHA-256 digest on decode. Missing digests are omitted from the result map.
+func (r *HttpRemoteCheckpointStore) GetBatch(digests []string) (map[string][]byte, error) {
+	if len(digests) == 0 {
+		return map[string][]byte{}, nil
+	}
+	seen := make(map[string]struct{}, len(digests))
+	unique := make([]string, 0, len(digests))
+	for _, d := range digests {
+		if err := model.RequireValidSHA256(d); err != nil {
+			return nil, err
+		}
+		if _, ok := seen[d]; !ok {
+			seen[d] = struct{}{}
+			unique = append(unique, d)
+		}
+	}
+	sort.Strings(unique)
+	payload, err := model.CanonicalMarshal(model.BatchMissingRequest{
+		SchemaVersion: model.SchemaVersionV1,
+		Digests:       unique,
+	})
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/v1/repos/%s/%s/cas/batch-get", r.BaseURL, r.repoKey, r.Namespace)
+	resp, body, err := r.doReplayable(http.MethodPost, url, payload, map[string]string{
+		"Content-Type":    "application/json",
+		"Accept-Encoding": "gzip",
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		// Note: Go's net/http Transport disables auto-decompression whenever Accept-Encoding
+		// is explicitly set, so we decompress cleanly based on Content-Encoding header.
+		isGzip := strings.Contains(strings.ToLower(resp.Header.Get("Content-Encoding")), "gzip")
+		return model.DecodeCASBatch(body, isGzip, model.DefaultCASBatchMaxBlobs, model.DefaultCASBatchMaxBytes)
+	case 401, 403:
+		return nil, fmt.Errorf("%w: CAS batch-get (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	case 422:
+		return nil, fmt.Errorf("%w: remote reported corrupted blob in batch-get: %s", model.ErrCorruptedBlob, string(body))
+	default:
+		return nil, fmt.Errorf("%w: CAS batch-get (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
 func (r *HttpRemoteCheckpointStore) PublishCheckpoint(cp model.Checkpoint) (string, error) {
 	if cp.SchemaVersion == 0 {
 		cp.SchemaVersion = model.SchemaVersionV1

@@ -26,6 +26,13 @@ type BatchBlobPresenceStore interface {
 	FindMissing(digests []string) (map[string]bool, error)
 }
 
+// BatchBlobTransferStore extends BlobStore with compressed multi-blob upload and download.
+type BatchBlobTransferStore interface {
+	BlobStore
+	PutBatch(blobs map[string][]byte) error
+	GetBatch(digests []string) (map[string][]byte, error)
+}
+
 // ManifestStore publishes immutable checkpoints and manages atomic commit bindings.
 type ManifestStore interface {
 	PublishCheckpoint(cp model.Checkpoint) (string, error)
