@@ -7,9 +7,9 @@ viewport:
 cursor:
   visible: true
   clicks: true
-  color: "#38bdf8"
+  color: "#0f766e"
 wait_for: "#benchmarks"
-wait: 0.6
+wait: 0.7
 scenes:
   - name: android/nowinandroid Benchmarks
     do:
@@ -25,7 +25,7 @@ scenes:
     do:
       - click: "button.bench-tab[data-bench='jvm120']"
       - pause: 2.4
-  - name: CAS & Restore Scale Evolution
+  - name: CAS Scale Evolution
     do:
       - click: "button.bench-tab[data-bench='evolution']"
       - pause: 2.6
