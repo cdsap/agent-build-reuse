@@ -26,6 +26,7 @@ type ServerMetrics struct {
 	AuthFailures         atomic.Int64
 	OIDCAuthSuccesses    atomic.Int64
 	DirectRedirects      atomic.Int64
+	DirectUploadURLs     atomic.Int64
 }
 
 // MetricsSnapshot is the JSON payload returned by GET /v1/metrics.
@@ -52,6 +53,7 @@ type MetricsSnapshot struct {
 	AuthFailures         int64 `json:"authFailures"`
 	OIDCAuthSuccesses    int64 `json:"oidcAuthSuccesses"`
 	DirectRedirects      int64 `json:"directRedirects"`
+	DirectUploadURLs     int64 `json:"directUploadUrls"`
 }
 
 func (m *ServerMetrics) Snapshot() MetricsSnapshot {
@@ -78,5 +80,6 @@ func (m *ServerMetrics) Snapshot() MetricsSnapshot {
 		AuthFailures:         m.AuthFailures.Load(),
 		OIDCAuthSuccesses:    m.OIDCAuthSuccesses.Load(),
 		DirectRedirects:      m.DirectRedirects.Load(),
+		DirectUploadURLs:     m.DirectUploadURLs.Load(),
 	}
 }

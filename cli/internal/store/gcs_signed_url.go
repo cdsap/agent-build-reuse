@@ -28,6 +28,14 @@ type SignedURLObjectStore interface {
 	SignedDownloadURL(key string, expires time.Duration) (string, error)
 }
 
+// SignedUploadURLObjectStore is an optional ObjectStore extension allowing ScopedServer
+// to mint short-lived V4 Signed PUT URLs so large producer uploads bypass proxy request
+// body limits (e.g. Cloud Run's 32 MiB HTTP/1.1 cap) and stream directly to GCS.
+type SignedUploadURLObjectStore interface {
+	SignedURLObjectStore
+	SignedUploadURL(key string, expires time.Duration) (string, error)
+}
+
 // BlobSigner signs canonical V4 string-to-sign bytes using RSASSA-PKCS1-v1_5 + SHA-256.
 type BlobSigner interface {
 	ServiceAccountEmail() string
@@ -226,4 +234,12 @@ func (g *GCSObjectStore) SignedDownloadURL(key string, expires time.Duration) (s
 		return "", fmt.Errorf("GCS signer not configured")
 	}
 	return BuildGCSV4SignedURL(g.Signer, g.Bucket, g.fullKey(key), http.MethodGet, expires, time.Now())
+}
+
+// SignedUploadURL mints a short-lived GCS V4 Signed PUT URL for key when Signer is configured.
+func (g *GCSObjectStore) SignedUploadURL(key string, expires time.Duration) (string, error) {
+	if g.Signer == nil {
+		return "", fmt.Errorf("GCS signer not configured")
+	}
+	return BuildGCSV4SignedURL(g.Signer, g.Bucket, g.fullKey(key), http.MethodPut, expires, time.Now())
 }

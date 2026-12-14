@@ -58,8 +58,8 @@ type RestoreLimits struct {
 
 func DefaultRestoreLimits() RestoreLimits {
 	return RestoreLimits{
-		MaxUncompressedBytesPerArtifact: 512 * 1024 * 1024,
-		MaxEntriesPerArtifact:           100_000,
+		MaxUncompressedBytesPerArtifact: 2 * 1024 * 1024 * 1024,
+		MaxEntriesPerArtifact:           200_000,
 	}
 }
 
