@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -136,6 +137,10 @@ func spoolAndHash(r io.Reader, limit, memThreshold int64) (*spooledPayload, erro
 }
 
 func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *ScopedToken, segments []string) {
+	if len(segments) == 6 && segments[3] == "sha256" && segments[5] == "upload-url" {
+		s.handleBlobUploadURL(w, r, tok, segments[4])
+		return
+	}
 	if len(segments) != 5 || segments[3] != "sha256" {
 		s.respondText(w, r, tok.Subject, http.StatusNotFound, "Invalid blob path")
 		return
@@ -311,6 +316,60 @@ func (s *ScopedServer) handleBlob(w http.ResponseWriter, r *http.Request, tok *S
 	default:
 		s.respondText(w, r, tok.Subject, http.StatusMethodNotAllowed, "Method not allowed")
 	}
+}
+
+// handleBlobUploadURL mints a short-lived GCS V4 Signed PUT URL so large producer uploads
+// bypass HTTP proxy body limits (e.g. Cloud Run's 32 MiB HTTP/1.1 request cap) and stream
+// directly to GCS. If the content-addressed blob already exists, returns {"exists":true}.
+func (s *ScopedServer) handleBlobUploadURL(w http.ResponseWriter, r *http.Request, tok *ScopedToken, rawHex string) {
+	if r.Method != http.MethodPost {
+		s.respondText(w, r, tok.Subject, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if !tok.HasRole(RoleProducerWrite) && !tok.HasRole(RolePromoterBind) {
+		s.respondText(w, r, tok.Subject, http.StatusForbidden, "Write role required")
+		return
+	}
+	digest := model.SHA256Prefix + rawHex
+	hexPart, err := model.SHA256Hex(digest)
+	if err != nil {
+		s.respondText(w, r, tok.Subject, http.StatusBadRequest, err.Error())
+		return
+	}
+	su, ok := s.Objects.(store.SignedUploadURLObjectStore)
+	if !ok {
+		s.respondText(w, r, tok.Subject, http.StatusNotImplemented, "Direct signed upload not supported by backing store")
+		return
+	}
+	objKey := blobObjectKey(hexPart)
+	exists, err := s.blobExists(objKey)
+	if err != nil {
+		s.mapError(w, r, tok.Subject, err)
+		return
+	}
+	if exists {
+		payload, _ := json.Marshal(map[string]any{"exists": true})
+		w.Header().Set("Cache-Control", "private, no-store")
+		s.respondBytes(w, r, tok.Subject, http.StatusOK, payload, "application/json")
+		return
+	}
+	ttl := s.DirectDownloadTTL
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	signedURL, err := su.SignedUploadURL(objKey, ttl)
+	if err != nil || signedURL == "" {
+		s.respondText(w, r, tok.Subject, http.StatusNotImplemented, "Direct signed upload not configured")
+		return
+	}
+	s.Metrics.DirectUploadURLs.Add(1)
+	payload, _ := json.Marshal(map[string]any{
+		"exists":    false,
+		"uploadUrl": signedURL,
+		"method":    http.MethodPut,
+	})
+	w.Header().Set("Cache-Control", "private, no-store")
+	s.respondBytes(w, r, tok.Subject, http.StatusOK, payload, "application/json")
 }
 
 func (s *ScopedServer) handleCas(w http.ResponseWriter, r *http.Request, tok *ScopedToken, segments []string) {

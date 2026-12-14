@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,25 +15,27 @@ import (
 )
 
 const (
-	DefaultCasMissingChunkSize = 1000
-	defaultCasChunkConcurrency = 4
+	DefaultCasMissingChunkSize        = 1000
+	defaultCasChunkConcurrency        = 4
+	DefaultDirectUploadThresholdBytes = 4 * 1024 * 1024 // 4 MiB (well below Cloud Run's 32 MiB HTTP/1.1 cap)
 )
 
 // HttpRemoteCheckpointStore talks to ScopedHttpCheckpointServer over HTTP/2 with
 // scoped bearer auth, SHA-256 verification, chunked batched CAS queries, bounded retries,
 // and HMAC-SHA256 signatures.
 type HttpRemoteCheckpointStore struct {
-	BaseURL                string
-	RepositoryID           string
-	Namespace              string
-	BearerToken            string
-	SigningSecret          string
-	RequireSignedManifests bool
-	Client                 *http.Client
-	RetryAttempts          int
-	RetryBaseDelay         time.Duration
-	CasMissingChunkSize    int
-	repoKey                string
+	BaseURL                    string
+	RepositoryID               string
+	Namespace                  string
+	BearerToken                string
+	SigningSecret              string
+	RequireSignedManifests     bool
+	Client                     *http.Client
+	RetryAttempts              int
+	RetryBaseDelay             time.Duration
+	CasMissingChunkSize        int
+	DirectUploadThresholdBytes int64
+	repoKey                    string
 }
 
 func NewHttpRemoteCheckpointStore(baseURL, repositoryID, namespace, bearerToken, signingSecret string) (*HttpRemoteCheckpointStore, error) {
@@ -68,10 +71,11 @@ func NewHttpRemoteCheckpointStore(baseURL, repositoryID, namespace, bearerToken,
 				return nil
 			},
 		},
-		RetryAttempts:       defaultRetryMaxAttempts,
-		RetryBaseDelay:      defaultRetryBaseDelay,
-		CasMissingChunkSize: DefaultCasMissingChunkSize,
-		repoKey:             rk,
+		RetryAttempts:              defaultRetryMaxAttempts,
+		RetryBaseDelay:             defaultRetryBaseDelay,
+		CasMissingChunkSize:        DefaultCasMissingChunkSize,
+		DirectUploadThresholdBytes: DefaultDirectUploadThresholdBytes,
+		repoKey:                    rk,
 	}, nil
 }
 
@@ -93,11 +97,78 @@ func newPooledTransport() *http.Transport {
 	}
 }
 
+type directUploadURLResponse struct {
+	Exists    bool   `json:"exists"`
+	UploadURL string `json:"uploadUrl"`
+	Method    string `json:"method"`
+}
+
+// negotiateDirectUpload asks the server for a short-lived GCS V4 Signed PUT URL so large
+// blobs (>= DirectUploadThresholdBytes) stream directly to GCS and bypass proxy limits
+// such as Cloud Run's 32 MiB HTTP/1.1 request body cap.
+// Returns (resp, supported, err). When supported is false (404/501), caller falls back to PUT.
+func (r *HttpRemoteCheckpointStore) negotiateDirectUpload(hexPart string) (directUploadURLResponse, bool, error) {
+	endpoint := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s/upload-url", r.BaseURL, r.repoKey, r.Namespace, hexPart)
+	resp, body, err := r.doReplayable(http.MethodPost, endpoint, nil, nil)
+	if err != nil {
+		return directUploadURLResponse{}, false, err
+	}
+	switch resp.StatusCode {
+	case 200:
+		var parsed directUploadURLResponse
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return directUploadURLResponse{}, false, fmt.Errorf("%w: invalid upload-url response: %v", model.ErrStorage, err)
+		}
+		return parsed, true, nil
+	case 401, 403:
+		return directUploadURLResponse{}, false, fmt.Errorf("%w: blob upload-url (%d): %s", model.ErrUnauthorized, resp.StatusCode, string(body))
+	case 404, 405, 501:
+		return directUploadURLResponse{}, false, nil
+	default:
+		return directUploadURLResponse{}, false, fmt.Errorf("%w: blob upload-url (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+	}
+}
+
 func (r *HttpRemoteCheckpointStore) Put(data []byte) (model.BlobRef, error) {
 	digest := model.SHA256Bytes(data)
 	hexPart, err := model.SHA256Hex(digest)
 	if err != nil {
 		return model.BlobRef{}, err
+	}
+	if r.DirectUploadThresholdBytes > 0 && int64(len(data)) >= r.DirectUploadThresholdBytes {
+		info, supported, err := r.negotiateDirectUpload(hexPart)
+		if err != nil {
+			return model.BlobRef{}, err
+		}
+		if supported {
+			if info.Exists {
+				return model.BlobRef{Digest: digest, SizeBytes: int64(len(data))}, nil
+			}
+			if info.UploadURL != "" {
+				method := info.Method
+				if method == "" {
+					method = http.MethodPut
+				}
+				// Upload directly to GCS signed URL WITHOUT attaching ABR Authorization header.
+				resp, body, err := doWithRetry(r.Client, r.RetryAttempts, r.RetryBaseDelay, func() (*http.Request, error) {
+					req, reqErr := http.NewRequest(method, info.UploadURL, bytesReaderOrNil(data))
+					if reqErr != nil {
+						return nil, reqErr
+					}
+					req.Header.Set("Content-Type", "application/octet-stream")
+					return req, nil
+				})
+				if err != nil {
+					return model.BlobRef{}, fmt.Errorf("%w: direct signed blob PUT failed: %v", model.ErrStorage, err)
+				}
+				switch resp.StatusCode {
+				case 200, 201, 204:
+					return model.BlobRef{Digest: digest, SizeBytes: int64(len(data))}, nil
+				default:
+					return model.BlobRef{}, fmt.Errorf("%w: direct signed blob PUT (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+				}
+			}
+		}
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
 	resp, body, err := r.doReplayable(http.MethodPut, url, data, map[string]string{
@@ -123,6 +194,41 @@ func (r *HttpRemoteCheckpointStore) PutStream(rd io.Reader, expectedDigest strin
 	hexPart, err := model.SHA256Hex(expectedDigest)
 	if err != nil {
 		return model.BlobRef{}, err
+	}
+	if r.DirectUploadThresholdBytes > 0 && sizeBytes >= r.DirectUploadThresholdBytes {
+		info, supported, err := r.negotiateDirectUpload(hexPart)
+		if err != nil {
+			return model.BlobRef{}, err
+		}
+		if supported {
+			if info.Exists {
+				return model.BlobRef{Digest: expectedDigest, SizeBytes: sizeBytes}, nil
+			}
+			if info.UploadURL != "" {
+				method := info.Method
+				if method == "" {
+					method = http.MethodPut
+				}
+				req, reqErr := http.NewRequest(method, info.UploadURL, rd)
+				if reqErr != nil {
+					return model.BlobRef{}, reqErr
+				}
+				if sizeBytes >= 0 {
+					req.ContentLength = sizeBytes
+				}
+				req.Header.Set("Content-Type", "application/octet-stream")
+				resp, body, err := r.do(req)
+				if err != nil {
+					return model.BlobRef{}, err
+				}
+				switch resp.StatusCode {
+				case 200, 201, 204:
+					return model.BlobRef{Digest: expectedDigest, SizeBytes: sizeBytes}, nil
+				default:
+					return model.BlobRef{}, fmt.Errorf("%w: direct signed blob PUT (%d): %s", model.ErrStorage, resp.StatusCode, string(body))
+				}
+			}
+		}
 	}
 	url := fmt.Sprintf("%s/v1/repos/%s/%s/blobs/sha256/%s", r.BaseURL, r.repoKey, r.Namespace, hexPart)
 	req, err := r.newRequest(http.MethodPut, url, rd)
