@@ -100,17 +100,45 @@ func isForbiddenRoot(logicalPath, profile string) bool {
 }
 
 func isProtectedSourceRoot(logicalPath string) bool {
-	first := strings.Split(logicalPath, "/")[0]
-	if protectedTopLevel[first] {
+	segs := strings.Split(logicalPath, "/")
+	if len(segs) == 0 {
 		return true
 	}
-	if strings.HasSuffix(logicalPath, ".gradle") || strings.HasSuffix(logicalPath, ".gradle.kts") {
+	if protectedTopLevel[segs[0]] {
 		return true
 	}
-	if strings.Contains(logicalPath, "/src/") || strings.HasSuffix(logicalPath, "/src") {
-		return true
+	// Never allow .git injection or secret/key material anywhere, even inside build/.
+	for _, seg := range segs {
+		if seg == ".git" {
+			return true
+		}
 	}
 	if strings.HasSuffix(logicalPath, ".pem") || strings.HasSuffix(logicalPath, ".key") || strings.HasSuffix(logicalPath, ".env") {
+		return true
+	}
+
+	// Only check segments BEFORE the module's "build" output directory for source/script roots,
+	// so generated outputs inside build/ (e.g. Protobuf's `.../build/extracted-include-protos/main/src`
+	// or Kotlin DSL precompiled script outputs `.../build/.../*.gradle.kts`) are not falsely rejected.
+	buildIdx := -1
+	for i, seg := range segs {
+		if seg == "build" {
+			buildIdx = i
+			break
+		}
+	}
+	checkSegs := segs
+	checkPath := logicalPath
+	if buildIdx >= 0 {
+		checkSegs = segs[:buildIdx]
+		checkPath = strings.Join(checkSegs, "/")
+	}
+	for _, seg := range checkSegs {
+		if seg == "src" {
+			return true
+		}
+	}
+	if strings.HasSuffix(checkPath, ".gradle") || strings.HasSuffix(checkPath, ".gradle.kts") {
 		return true
 	}
 	return false
