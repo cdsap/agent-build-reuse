@@ -80,9 +80,9 @@ variable "github_oidc_audience" {
 }
 
 variable "enable_direct_gcs_redirects" {
-  description = "Enable HTTP 307 GCS V4 Signed URL redirects for large blob GETs to offload bulk transfer from Cloud Run."
+  description = "Enable GCS V4 Signed URLs for large blob GETs (HTTP 307 redirect) and PUTs (POST .../upload-url) to bypass Cloud Run's 32 MiB HTTP/1.1 limit and offload bulk transfer directly to GCS."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "direct_gcs_threshold_bytes" {
