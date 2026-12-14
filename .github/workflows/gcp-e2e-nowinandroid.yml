@@ -1,0 +1,624 @@
+name: GCP E2E Real-World Android Test (android/nowinandroid -> Cloud Run/GCS -> GitHub Actions)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nia_ref:
+        description: "Git branch, tag, or commit SHA in android/nowinandroid to test"
+        required: false
+        default: "main"
+      tasks:
+        description: "Gradle task(s) to execute in android/nowinandroid"
+        required: false
+        default: ":app:assembleDemoDebug"
+      transport:
+        description: "Project-state capture transport: archive (ZIP) or cas (batched gzip /cas/batch-put + /cas/batch-get)"
+        required: false
+        default: "archive"
+      bundle_shards:
+        description: "Sharded output bundle count for archive transport (0 = per-module ZIPs, e.g. 16 = 16 balanced shards)"
+        required: false
+        default: "16"
+      cli_version:
+        description: "GitHub Release tag (e.g. v0.1.0) to download prebuilt static CLI binary (empty = build from source)"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+env:
+  FIXED_WORKSPACE: /tmp/abr-workspace/nowinandroid
+  JAVA_MAJOR: "21"
+  JAVA_VENDOR: "Temurin"
+
+jobs:
+  # 1. Pin the exact android/nowinandroid commit SHA and detect its Gradle wrapper version
+  #    so every job in this workflow builds the exact same source tree and commit.
+  pin-nowinandroid:
+    runs-on: ubuntu-latest
+    outputs:
+      nia_sha: ${{ steps.pin.outputs.nia_sha }}
+      gradle_version: ${{ steps.pin.outputs.gradle_version }}
+      namespace: ${{ steps.pin.outputs.namespace }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: android/nowinandroid
+          ref: ${{ inputs.nia_ref || 'main' }}
+          fetch-depth: 1
+          path: nia-pin
+
+      - name: Record pinned android/nowinandroid commit and Gradle version
+        id: pin
+        run: |
+          set -euo pipefail
+          cd nia-pin
+          NIA_SHA="$(git rev-parse HEAD)"
+          GRADLE_VER="$(sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*/\1/p' gradle/wrapper/gradle-wrapper.properties | head -n 1)"
+          if [[ -z "$GRADLE_VER" ]]; then
+            echo "Failed to detect Gradle version from gradle-wrapper.properties" >&2
+            cat gradle/wrapper/gradle-wrapper.properties >&2
+            exit 1
+          fi
+          NS="nia-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          echo "nia_sha=${NIA_SHA}" >> "$GITHUB_OUTPUT"
+          echo "gradle_version=${GRADLE_VER}" >> "$GITHUB_OUTPUT"
+          echo "namespace=${NS}" >> "$GITHUB_OUTPUT"
+
+          echo "### Pinned Real-World Android Project (\`android/nowinandroid\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Ref / Commit:** \`${{ inputs.nia_ref || 'main' }}\` -> \`${NIA_SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${{ inputs.tasks || ':app:assembleDemoDebug' }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle:** \`${GRADLE_VER}\` | **JDK:** \`${JAVA_MAJOR} (${JAVA_VENDOR})\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Transport:** \`${{ inputs.transport || 'archive' }}\` (shards=\`${{ inputs.bundle_shards || '16' }}\`) | **CLI:** \`${{ inputs.cli_version || 'source' }}\` | **Namespace:** \`${NS}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # 2. Simulated Remote Dev Agent: builds android/nowinandroid, warms official setup-gradle
+  #    dependency cache, pushes native Gradle HttpBuildCache entries to Cloud Run + GCS,
+  #    and captures/publishes an HMAC-signed checkpoint via --auto-discover-gradle.
+  remote-dev-agent:
+    needs: pin-nowinandroid
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        if: ${{ inputs.cli_version == '' }}
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        if: ${{ inputs.cli_version == '' }}
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+          cache-cleanup: never
+
+      - name: Clone pinned android/nowinandroid into fixed workspace & accept Android SDK licenses
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          rm -rf "$FIXED_WORKSPACE"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$FIXED_WORKSPACE"
+          cd "$FIXED_WORKSPACE"
+          git fetch --quiet --depth=1 origin "${{ needs.pin-nowinandroid.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+      - name: Resolve prebuilt or source-built agent-build-reuse CLI
+        env:
+          CLI_VERSION: ${{ inputs.cli_version }}
+        run: |
+          set -euo pipefail
+          OUT_BIN="${RUNNER_TEMP}/agent-build-reuse"
+          if [[ -n "$CLI_VERSION" ]]; then
+            ASSET="agent-build-reuse-linux-amd64"
+            BASE_URL="https://github.com/${{ github.repository }}/releases/download/${CLI_VERSION}"
+            TMP_DL="$(mktemp -d)"
+            trap 'rm -rf "$TMP_DL"' EXIT
+            curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DL}/${ASSET}"
+            curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DL}/SHA256SUMS.txt"
+            (cd "$TMP_DL" && grep " ${ASSET}$" SHA256SUMS.txt | sha256sum -c -)
+            chmod +x "${TMP_DL}/${ASSET}"
+            mv "${TMP_DL}/${ASSET}" "$OUT_BIN"
+          else
+            (cd "$GITHUB_WORKSPACE/repo-src/cli" && CGO_ENABLED=0 go build -o "$OUT_BIN" ./cmd/agent-build-reuse)
+          fi
+
+      - name: Build android/nowinandroid on remote dev agent and push native Gradle HTTP Build Cache
+        working-directory: /tmp/abr-workspace/nowinandroid
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          ABR_PRODUCER_TOKEN: ${{ secrets.ABR_PRODUCER_TOKEN }}
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          cat > "$RUNNER_TEMP/abr-push-cache.init.gradle.kts" <<'EOF'
+          beforeSettings {
+              buildCache {
+                  local { isEnabled = false }
+                  remote<HttpBuildCache> {
+                      val serverUrl = providers.environmentVariable("ABR_SERVER_URL").get().trimEnd('/')
+                      val token = providers.environmentVariable("ABR_PRODUCER_TOKEN").get()
+                      url = uri("$serverUrl/cache/")
+                      isPush = true
+                      credentials {
+                          username = "abr"
+                          password = token
+                      }
+                  }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --init-script "$RUNNER_TEMP/abr-push-cache.init.gradle.kts" \
+            --console=plain | tee /tmp/producer.log
+          END_MS=$(date +%s%3N)
+          echo "PRODUCER_BUILD_MS=$((END_MS - START_MS))" >> "$GITHUB_ENV"
+
+      - name: Quiesce Gradle daemon, auto-discover & capture all Android modules + history, sign & bind HEAD
+        working-directory: /tmp/abr-workspace/nowinandroid
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          AGENT_BUILD_REUSE_PRODUCER_TOKEN: ${{ secrets.ABR_PRODUCER_TOKEN }}
+          AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ secrets.ABR_SIGNING_SECRET }}
+          GRADLE_VERSION: ${{ needs.pin-nowinandroid.outputs.gradle_version }}
+          ABR_NAMESPACE: ${{ needs.pin-nowinandroid.outputs.namespace }}
+        run: |
+          set -euo pipefail
+          TRANSPORT="${{ inputs.transport || 'archive' }}"
+          SHARDS="${{ inputs.bundle_shards || '16' }}"
+
+          EXTRA_ARGS=()
+          if [[ "$TRANSPORT" == "archive" && "$SHARDS" != "0" ]]; then
+            EXTRA_ARGS+=(--bundle-shards "$SHARDS")
+          fi
+
+          echo "Auto-discovering and capturing android/nowinandroid via transport=${TRANSPORT} shards=${SHARDS} ns=${ABR_NAMESPACE}..."
+
+          START_MS=$(date +%s%3N)
+          "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+            --repo "${{ github.repository }}" \
+            --namespace "$ABR_NAMESPACE" \
+            --transport "$TRANSPORT" \
+            --profile incremental-experimental \
+            --quiesce \
+            --auto-discover-gradle \
+            --gradle-version "$GRADLE_VERSION" \
+            --java-major "$JAVA_MAJOR" \
+            --java-vendor "$JAVA_VENDOR" \
+            --os-family linux \
+            --os-arch amd64 \
+            "${EXTRA_ARGS[@]}" \
+            --remote "$ABR_SERVER_URL" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture.log
+          END_MS=$(date +%s%3N)
+          CAP_MS=$((END_MS - START_MS))
+          echo "CAPTURE_1_MS=${CAP_MS}"
+
+          DEDUP_LINE="n/a (archive transport)"
+          if [[ "$TRANSPORT" == "cas" ]]; then
+            DEDUP_START_MS=$(date +%s%3N)
+            "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+              --repo "${{ github.repository }}" \
+              --namespace "$ABR_NAMESPACE" \
+              --transport cas \
+              --profile incremental-experimental \
+              --auto-discover-gradle \
+              --gradle-version "$GRADLE_VERSION" \
+              --java-major "$JAVA_MAJOR" \
+              --java-vendor "$JAVA_VENDOR" \
+              --os-family linux \
+              --os-arch amd64 \
+              --remote "$ABR_SERVER_URL" | tee /tmp/capture-dedup.log
+            DEDUP_END_MS=$(date +%s%3N)
+            DEDUP_MS=$((DEDUP_END_MS - DEDUP_START_MS))
+            echo "CAPTURE_2_DEDUP_MS=${DEDUP_MS}"
+            DEDUP_LINE="\`${DEDUP_MS}ms\` (\`$(cat /tmp/capture-dedup.log)\`)"
+            grep -q "uploadedBlobs=0 " /tmp/capture-dedup.log
+          fi
+
+          echo "### Remote Dev Agent Producer (\`android/nowinandroid\` -> Cloud Run + GCS)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Agent Gradle build (with HTTP cache push):** \`${PRODUCER_BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Capture + upload + sign + bind (\`${TRANSPORT}\`, shards=\`${SHARDS}\`):** \`${CAP_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **2nd CAS dedup capture:** ${DEDUP_LINE}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/capture.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # 3. Scenario 1: Clean CI build with official gradle/actions/setup-gradle (--no-build-cache, no ABR restore)
+  ci-clean-setup-gradle:
+    needs: [pin-nowinandroid, remote-dev-agent]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Run clean android/nowinandroid build (setup-gradle deps warm, --no-build-cache)
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          CLEAN_DIR="${RUNNER_TEMP}/clean-nowinandroid"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$CLEAN_DIR"
+          cd "$CLEAN_DIR"
+          git fetch --quiet --depth=1 origin "${{ needs.pin-nowinandroid.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --no-build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --console=plain | tee /tmp/clean.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/clean.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/clean.log || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/clean.log || true) | wc -l | tr -d ' ')
+          echo "CLEAN_BUILD_MS=${BUILD_MS} EXECUTED=${EXECUTED} UTD=${UTD} FROM_CACHE=${FROM_CACHE}"
+
+          echo "### Scenario 1: Clean CI (\`setup-gradle\`, \`--no-build-cache\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE / ${FROM_CACHE} FROM-CACHE\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # 4. Scenario 2: Warm native Gradle HttpBuildCache with official gradle/actions/setup-gradle
+  ci-consumer-http-cache:
+    needs: [pin-nowinandroid, remote-dev-agent]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Run unmodified Gradle HttpBuildCache consumer (setup-gradle + Cloud Run/GCS)
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          ABR_CI_READ_TOKEN: ${{ secrets.ABR_CI_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          HTTP_DIR="${RUNNER_TEMP}/http-cache-nowinandroid"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$HTTP_DIR"
+          cd "$HTTP_DIR"
+          git fetch --quiet --depth=1 origin "${{ needs.pin-nowinandroid.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+          cat > "$RUNNER_TEMP/abr-read-cache.init.gradle.kts" <<'EOF'
+          beforeSettings {
+              buildCache {
+                  local { isEnabled = false }
+                  remote<HttpBuildCache> {
+                      val serverUrl = providers.environmentVariable("ABR_SERVER_URL").get().trimEnd('/')
+                      val token = providers.environmentVariable("ABR_CI_READ_TOKEN").get()
+                      url = uri("$serverUrl/cache/")
+                      isPush = false
+                      credentials {
+                          username = "abr"
+                          password = token
+                      }
+                  }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --init-script "$RUNNER_TEMP/abr-read-cache.init.gradle.kts" \
+            --console=plain | tee /tmp/http-cache.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/http-cache.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/http-cache.log || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/http-cache.log || true) | wc -l | tr -d ' ')
+          echo "HTTP_CACHE_BUILD_MS=${BUILD_MS} EXECUTED=${EXECUTED} UTD=${UTD} FROM_CACHE=${FROM_CACHE}"
+
+          echo "### Scenario 2: Warm Gradle \`HttpBuildCache\` (\`setup-gradle\` + Cloud Run/GCS)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${FROM_CACHE} FROM-CACHE / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
+          test "$FROM_CACHE" -ge 100
+
+  # 5. Scenario 3: ABR Keyless OIDC Checkpoint Restore stacked on official setup-gradle
+  ci-consumer-oidc-restore:
+    needs: [pin-nowinandroid, remote-dev-agent, ci-consumer-http-cache]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        if: ${{ inputs.cli_version == '' }}
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Clone pinned android/nowinandroid into matching fixed workspace & accept Android SDK licenses
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          rm -rf "$FIXED_WORKSPACE"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$FIXED_WORKSPACE"
+          cd "$FIXED_WORKSPACE"
+          git fetch --quiet --depth=1 origin "${{ needs.pin-nowinandroid.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+      - name: Mint keyless GitHub Actions OIDC JWT and verify /v1/health + HTTP 403 write block
+        id: oidc
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+        run: |
+          set -euo pipefail
+          HEALTH="$(curl -fsS "${ABR_SERVER_URL%/}/v1/health")"
+          echo "GET /v1/health -> $HEALTH"
+          echo "$HEALTH" | grep -q '"status":"ok"'
+
+          OIDC_JWT="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+          echo "::add-mask::${OIDC_JWT}"
+          echo "jwt=${OIDC_JWT}" >> "$GITHUB_OUTPUT"
+
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -X PUT -H "Authorization: Bearer ${OIDC_JWT}" --data-binary "tamper" "${ABR_SERVER_URL%/}/cache/cccccccccccccccccccccccccccccccc")
+          echo "OIDC write attempt returned HTTP $CODE"
+          test "$CODE" = "403"
+
+      - name: Restore verified android/nowinandroid checkpoint via Composite Action (keyless OIDC JWT)
+        id: abr
+        uses: ./repo-src/.github/actions/restore-checkpoint
+        with:
+          server-url: ${{ vars.ABR_SERVER_URL }}
+          ci-read-token: ${{ steps.oidc.outputs.jwt }}
+          signing-secret: ${{ secrets.ABR_SIGNING_SECRET }}
+          working-directory: /tmp/abr-workspace/nowinandroid
+          repository: ${{ github.repository }}
+          namespace: ${{ needs.pin-nowinandroid.outputs.namespace }}
+          cli-version: ${{ inputs.cli_version }}
+          cli-source-dir: repo-src/cli
+          profile: incremental-experimental
+          allow-experimental-history: "true"
+          gradle-version: ${{ needs.pin-nowinandroid.outputs.gradle_version }}
+          java-major: "21"
+          java-vendor: "Temurin"
+          os-family: "linux"
+          os-arch: "amd64"
+
+      - name: Verify keyless restore, UP-TO-DATE Android tasks, and /v1/metrics
+        working-directory: /tmp/abr-workspace/nowinandroid
+        env:
+          ABR_SERVER_URL: ${{ vars.ABR_SERVER_URL }}
+          OIDC_JWT: ${{ steps.oidc.outputs.jwt }}
+        run: |
+          set -euo pipefail
+          echo "OIDC restore outputs: restored=${{ steps.abr.outputs.restored }} checkpoint=${{ steps.abr.outputs.checkpoint-id }} matchMode=${{ steps.abr.outputs.match-mode }} artifacts=${{ steps.abr.outputs.restored-artifacts }} reason=${{ steps.abr.outputs.reason }} durationMs=${{ steps.abr.outputs.duration-ms }}"
+          test "${{ steps.abr.outputs.restored }}" = "true"
+
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --no-build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --console=plain | tee /tmp/oidc-restored.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+          RESTORE_MS="${{ steps.abr.outputs.duration-ms }}"
+          TOTAL_MS=$((BUILD_MS + RESTORE_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/oidc-restored.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/oidc-restored.log || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/oidc-restored.log || true) | wc -l | tr -d ' ')
+          echo "OIDC_RESTORE_MS=${RESTORE_MS} GRADLE_BUILD_MS=${BUILD_MS} TOTAL_MS=${TOTAL_MS} EXECUTED=${EXECUTED} UTD=${UTD} FROM_CACHE=${FROM_CACHE}"
+
+          if [[ "$EXECUTED" -gt 0 ]]; then
+            echo "Executed tasks (non-UP-TO-DATE):"
+            grep -E '^> Task :' /tmp/oidc-restored.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true
+          fi
+
+          METRICS="$(curl -fsS -H "Authorization: Bearer ${OIDC_JWT}" "${ABR_SERVER_URL%/}/v1/metrics")"
+          echo "GET /v1/metrics -> $METRICS"
+          python3 - "$METRICS" "${{ inputs.transport || 'archive' }}" <<'PY'
+          import json, sys
+          m = json.loads(sys.argv[1])
+          transport = sys.argv[2]
+          assert m["oidcAuthSuccesses"] >= 2, f"expected oidcAuthSuccesses>=2, got {m}"
+          assert m["blobHits"] >= 1, f"expected blobHits>=1, got {m}"
+          assert m["cacheHits"] >= 100, f"expected cacheHits>=100, got {m}"
+          if transport == "cas":
+              assert m["casBatchPuts"] >= 1 and m["casBatchGets"] >= 1, f"expected batched CAS calls, got {m}"
+          print(f"Metrics assertions passed (transport={transport}):", json.dumps(m))
+          PY
+
+          echo "### Scenario 3: ABR Keyless OIDC Restore (\`setup-gradle\`, \`${{ inputs.transport || 'archive' }}\`, shards=\`${{ inputs.bundle_shards || '16' }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Checkpoint:** \`${{ steps.abr.outputs.checkpoint-id }}\` (\`${{ steps.abr.outputs.restored-artifacts }}\` artifacts, mode=\`${{ steps.abr.outputs.match-mode }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Restore time (Cloud Run + GCS):** \`${RESTORE_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle build time:** \`${BUILD_MS}ms\` (\`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Total CI time (restore + Gradle):** \`${TOTAL_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Live \`/v1/metrics\`:** \`${METRICS}\`" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$UTD" -ge 300
+
+  # 6. Scenario 4: Simulated PR merge commit + 1 Kotlin file edit in :feature:settings:impl
+  #    -> ANCESTOR_FALLBACK restore + incremental Android/Compose/Hilt/APK rebuild.
+  ci-pr-merge-incremental:
+    needs: [pin-nowinandroid, remote-dev-agent, ci-consumer-oidc-restore]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        if: ${{ inputs.cli_version == '' }}
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Clone pinned android/nowinandroid, mutate 1 Kotlin file & create synthetic PR merge commit
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$FIXED_WORKSPACE")"
+          rm -rf "$FIXED_WORKSPACE"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$FIXED_WORKSPACE"
+          cd "$FIXED_WORKSPACE"
+          git fetch --quiet --depth=1 origin "${{ needs.pin-nowinandroid.outputs.nia_sha }}"
+          git checkout --quiet -B main FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+          git config user.name "abr-e2e"
+          git config user.email "abr-e2e@example.com"
+
+          git checkout -q -b pr-followup
+          TARGET_KT="$(find feature/settings/impl/src/main/kotlin -name '*.kt' | sort | tail -n 1)"
+          if [[ -z "$TARGET_KT" ]]; then
+            echo "Could not locate Kotlin file under feature/settings/impl/src/main/kotlin" >&2
+            exit 1
+          fi
+          echo "Mutating single Kotlin file: $TARGET_KT"
+          printf '\nprivate const val ABR_PR_INCREMENTAL_MARKER: String = "pr-edit"\n' >> "$TARGET_KT"
+          git add "$TARGET_KT"
+          git commit -q -m "PR follow-up +1 Kotlin file edit in :feature:settings:impl"
+
+          git checkout -q main
+          echo "main-branch-update" > UPSTREAM_MAIN.txt
+          git add UPSTREAM_MAIN.txt
+          git commit -q -m "Upstream main advance"
+          git merge --no-ff -q pr-followup -m "Synthetic GitHub PR merge commit"
+          git log --oneline --graph -n 5
+
+      - name: Mint keyless GitHub Actions OIDC JWT
+        id: oidc
+        run: |
+          set -euo pipefail
+          OIDC_JWT="$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')"
+          echo "::add-mask::${OIDC_JWT}"
+          echo "jwt=${OIDC_JWT}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore parent checkpoint via ANCESTOR_FALLBACK (--fallback-ancestors 5)
+        id: abr
+        uses: ./repo-src/.github/actions/restore-checkpoint
+        with:
+          server-url: ${{ vars.ABR_SERVER_URL }}
+          ci-read-token: ${{ steps.oidc.outputs.jwt }}
+          signing-secret: ${{ secrets.ABR_SIGNING_SECRET }}
+          working-directory: /tmp/abr-workspace/nowinandroid
+          repository: ${{ github.repository }}
+          namespace: ${{ needs.pin-nowinandroid.outputs.namespace }}
+          cli-version: ${{ inputs.cli_version }}
+          cli-source-dir: repo-src/cli
+          profile: incremental-experimental
+          allow-experimental-history: "true"
+          fallback-ancestors: "5"
+          gradle-version: ${{ needs.pin-nowinandroid.outputs.gradle_version }}
+          java-major: "21"
+          java-vendor: "Temurin"
+          os-family: "linux"
+          os-arch: "amd64"
+
+      - name: Run incremental Android Gradle build after 1 Kotlin file edit
+        working-directory: /tmp/abr-workspace/nowinandroid
+        run: |
+          set -euo pipefail
+          echo "PR merge restore outputs: restored=${{ steps.abr.outputs.restored }} checkpoint=${{ steps.abr.outputs.checkpoint-id }} matchMode=${{ steps.abr.outputs.match-mode }} matchedCommit=${{ steps.abr.outputs.matched-commit }} durationMs=${{ steps.abr.outputs.duration-ms }}"
+          test "${{ steps.abr.outputs.restored }}" = "true"
+          test "${{ steps.abr.outputs.match-mode }}" = "ANCESTOR_FALLBACK"
+
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --no-build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --console=plain | tee /tmp/pr-inc.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+          RESTORE_MS="${{ steps.abr.outputs.duration-ms }}"
+          TOTAL_MS=$((BUILD_MS + RESTORE_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/pr-inc.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/pr-inc.log || true) | wc -l | tr -d ' ')
+          echo "PR_INC_RESTORE_MS=${RESTORE_MS} PR_INC_GRADLE_MS=${BUILD_MS} PR_INC_TOTAL_MS=${TOTAL_MS} EXECUTED=${EXECUTED} UTD=${UTD}"
+
+          echo "Executed tasks (incremental):"
+          grep -E '^> Task :' /tmp/pr-inc.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true
+
+          echo "### Scenario 4: PR Merge Commit + 1 Kotlin File Edit (\`ANCESTOR_FALLBACK\` Incremental)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Match mode:** \`${{ steps.abr.outputs.match-mode }}\` (matched \`${{ steps.abr.outputs.matched-commit }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Restore time:** \`${RESTORE_MS}ms\` | **Incremental Gradle:** \`${BUILD_MS}ms\` | **Total:** \`${TOTAL_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$EXECUTED" -ge 1
+          test "$UTD" -ge 300
