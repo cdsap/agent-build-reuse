@@ -1,5 +1,7 @@
 # Agent Build Reuse
 
+**Live interactive site & recorded demos:** [`https://cdsap.github.io/agent-build-reuse/`](https://cdsap.github.io/agent-build-reuse/)
+
 Reuse coding-agent Gradle build work in CI by capturing validated source state, promoting relevant native Gradle Build Cache entries, and (where safe and beneficial) transferring project outputs and compatible incremental execution state.
 
 Reference implementation for test-class attestation reuse: [`cdsap/agent-test-reuse`](https://github.com/cdsap/agent-test-reuse).
