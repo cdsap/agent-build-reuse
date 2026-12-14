@@ -7,29 +7,29 @@ viewport:
 cursor:
   visible: true
   clicks: true
-  color: "#34d399"
+  color: "#0f766e"
 wait_for: "#quickstart"
-wait: 0.6
+wait: 0.7
 scenes:
-  - name: Step 1 - Deploy Ephemeral GCP Stack
+  - name: Step 01 - Deploy GCP Stack
     do:
       - scroll: { to: "#quickstart", duration: 0.7 }
       - click: "button.qs-tab[data-qs='gcp']"
-      - click: "button.term-tab[data-term='deploy']"
-      - pause: 2.8
-  - name: Step 2 - Remote Agent Sharded Capture
+      - click: "button.log-tab[data-term='deploy']"
+      - pause: 2.6
+  - name: Step 02 - Remote Agent Sharded Capture
     do:
       - click: "button.qs-tab[data-qs='agent']"
-      - click: "button.term-tab[data-term='capture']"
-      - pause: 2.8
-  - name: Step 3 - GitHub Actions Keyless OIDC Restore
+      - click: "button.log-tab[data-term='capture']"
+      - pause: 2.6
+  - name: Step 03 - GitHub Actions Keyless OIDC Restore
     do:
       - click: "button.qs-tab[data-qs='ci']"
-      - click: "button.term-tab[data-term='restore']"
-      - pause: 2.8
+      - click: "button.log-tab[data-term='restore']"
+      - pause: 2.6
       - screenshot: site/videos/quickstart-workflow.png
       - pause: 0.8
-  - name: Step 4 - PR Merge Ancestor Fallback
+  - name: Step 04 - PR Merge Ancestor Fallback
     do:
-      - click: "button.term-tab[data-term='prmerge']"
-      - pause: 3.0
+      - click: "button.log-tab[data-term='prmerge']"
+      - pause: 2.8

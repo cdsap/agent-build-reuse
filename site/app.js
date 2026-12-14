@@ -2,280 +2,383 @@
   "use strict";
 
   // ---------------------------------------------------------------------------
-  // 1. Pipeline interactive stages
+  // 1. Architecture stage highlighting
   // ---------------------------------------------------------------------------
-  const PIPELINE_STAGES = {
-    agent: {
-      nodeId: "node-agent",
-      title: "1. Remote Coding Agent (Producer)",
-      detail:
-        "Runs normal Gradle builds with --build-cache, quiesces daemons (--quiesce), auto-discovers all included modules + build-logic (--auto-discover-gradle), packs balanced output shards (--bundle-shards 16), signs manifest with HMAC-SHA256, and binds commit + tree SHA."
-    },
-    gcp: {
-      nodeId: "node-gcp",
-      title: "2. Scale-to-Zero Cloud Run v2 + Ephemeral GCS",
-      detail:
-        "Pure-Go server (512 MiB RAM, zero external deps). Enforces separate PRODUCER_WRITE vs CI_READ tokens, verifies keyless GitHub Actions RS256 OIDC JWTs, and mints short-lived GCS V4 Signed GET/PUT URLs for blobs >= 4 MiB — bypassing Cloud Run's 32 MiB HTTP/1.1 cap."
-    },
-    ci: {
-      nodeId: "node-ci",
-      title: "3. GitHub Actions CI Consumer (Keyless OIDC)",
-      detail:
-        "Stacks cleanly on official gradle/actions/setup-gradle@v6 using prebuilt static v0.1.2 CLI (zero Go setup). Verifies X-ABR-Signature + SHA-256, restores via same-filesystem atomic rename in 0.92s–3.02s, and turns up to 99.6% of Gradle tasks UP-TO-DATE (fail-open)."
-    },
-    pr: {
-      nodeId: "node-ci",
-      title: "4. PR Merge Commits & Incremental Rebuilds",
-      detail:
-        "When GitHub tests a synthetic PR merge commit or a +1 file follow-up, --fallback-ancestors walks HEAD^2 first to restore the agent's nearest parent checkpoint (ANCESTOR_FALLBACK) — keeping 96.6%–98.0% of tasks UP-TO-DATE while incrementally compiling only changed modules."
-    }
+  const STAGE_NODE_MAP = {
+    agent: ["node-agent"],
+    gcp: ["node-gcp", "node-gcs"],
+    ci: ["node-ci"],
+    pr: ["node-ci", "node-gcp"]
   };
 
   function setPipelineStage(stageKey) {
-    const stage = PIPELINE_STAGES[stageKey] || PIPELINE_STAGES.agent;
-    document.querySelectorAll(".stage-pill").forEach((btn) => {
+    const activeIds = STAGE_NODE_MAP[stageKey] || STAGE_NODE_MAP.agent;
+    document.querySelectorAll(".stage-col").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.stage === stageKey);
     });
-    document.querySelectorAll(".node-box").forEach((box) => {
-      box.classList.toggle("highlighted", box.id === stage.nodeId);
+    document.querySelectorAll(".arch-node").forEach((node) => {
+      node.classList.toggle("active", activeIds.includes(node.id));
     });
-    const cap = document.getElementById("pipeline-caption-text");
-    if (cap) {
-      cap.innerHTML = `<strong>${stage.title}:</strong> ${stage.detail}`;
-    }
   }
 
   // ---------------------------------------------------------------------------
-  // 2. Verified Benchmark Datasets (100% live GCP Cloud Run + GCS + GHA runs)
+  // 2. Hero Live Build Timeline (calibrated seconds axis + scrubbing playhead)
+  // ---------------------------------------------------------------------------
+  const RACE_DATASETS = {
+    nowinandroid: {
+      meta: "Exact commit · android/nowinandroid · :app:assembleDemoDebug · 551 tasks",
+      axisMax: 150,
+      ticks: ["0s", "30s", "60s", "90s", "120s", "150s"],
+      speedupFactor: 24,
+      lanes: [
+        {
+          id: "abr",
+          title: "ABR Keyless OIDC Restore",
+          tag: "5.8× vs clean · -25.0% vs cache",
+          tagCls: "tag-pine",
+          cls: "abr",
+          restoreSec: 3.02,
+          totalSec: 25.8,
+          finalStatus: "549 UP-TO-DATE · 2 EX",
+          sub: "3.02s direct GCS restore + 22.8s Gradle",
+          winner: true
+        },
+        {
+          id: "http",
+          title: "Warm GCS HttpBuildCache",
+          tag: "317 FROM-CACHE",
+          tagCls: "tag-ochre",
+          cls: "http",
+          restoreSec: 0,
+          totalSec: 34.4,
+          finalStatus: "317 FC · 234 EX",
+          sub: "234 non-cacheable Android tasks still ran",
+          winner: false
+        },
+        {
+          id: "clean",
+          title: "Clean CI (setup-gradle@v6)",
+          tag: "Baseline",
+          tagCls: "tag-rust",
+          cls: "clean",
+          restoreSec: 0,
+          totalSec: 150.7,
+          finalStatus: "551 EX · 0 UTD",
+          sub: "Warm dependency cache, --no-build-cache",
+          winner: false
+        }
+      ]
+    },
+    jvm200: {
+      meta: "Exact commit · 200-Module JVM · assemble · 809 tasks · 24,434 files",
+      axisMax: 110,
+      ticks: ["0s", "22s", "44s", "66s", "88s", "110s"],
+      speedupFactor: 19,
+      lanes: [
+        {
+          id: "abr",
+          title: "ABR Sharded Archive (16 shards)",
+          tag: "-57.3% vs HTTP cache",
+          tagCls: "tag-pine",
+          cls: "abr",
+          restoreSec: 1.97,
+          totalSec: 46.9,
+          finalStatus: "809 UP-TO-DATE · 0 EX",
+          sub: "1.97s WAN restore (128.3 MB → 24.3 MB)",
+          winner: true
+        },
+        {
+          id: "clean",
+          title: "Clean CI (setup-gradle@v6)",
+          tag: "Baseline",
+          tagCls: "tag-rust",
+          cls: "clean",
+          restoreSec: 0,
+          totalSec: 106.6,
+          finalStatus: "608 EX · 201 UTD",
+          sub: "Fresh ubuntu-latest runner, --no-build-cache",
+          winner: false
+        },
+        {
+          id: "http",
+          title: "Warm GCS HttpBuildCache",
+          tag: "202 FROM-CACHE",
+          tagCls: "tag-ochre",
+          cls: "http",
+          restoreSec: 0,
+          totalSec: 109.8,
+          finalStatus: "202 FC · 406 EX",
+          sub: "406 non-cacheable tasks + remote RTTs",
+          winner: false
+        }
+      ]
+    },
+    jvm120: {
+      meta: "Exact commit · 120-Module JVM · assemble · 489 tasks · 14,757 files",
+      axisMax: 70,
+      ticks: ["0s", "14s", "28s", "42s", "56s", "70s"],
+      speedupFactor: 13,
+      lanes: [
+        {
+          id: "abr",
+          title: "ABR Sharded Archive (16 shards)",
+          tag: "0.92s restore · -38.7% vs cache",
+          tagCls: "tag-pine",
+          cls: "abr",
+          restoreSec: 0.92,
+          totalSec: 26.0,
+          finalStatus: "489 UP-TO-DATE · 0 EX",
+          sub: "0.92s WAN restore + 25.1s Gradle",
+          winner: true
+        },
+        {
+          id: "http",
+          title: "Warm GCS HttpBuildCache",
+          tag: "122 FROM-CACHE",
+          tagCls: "tag-ochre",
+          cls: "http",
+          restoreSec: 0,
+          totalSec: 42.5,
+          finalStatus: "122 FC · 246 EX",
+          sub: "246 packaging/JAR tasks still executed",
+          winner: false
+        },
+        {
+          id: "clean",
+          title: "Clean CI (setup-gradle@v6)",
+          tag: "Baseline",
+          tagCls: "tag-rust",
+          cls: "clean",
+          restoreSec: 0,
+          totalSec: 67.0,
+          finalStatus: "368 EX · 121 UTD",
+          sub: "Warm setup-gradle@v6 deps, --no-build-cache",
+          winner: false
+        }
+      ]
+    }
+  };
+
+  let raceRaf = null;
+  let currentRaceKey = "nowinandroid";
+
+  function buildRaceMarkup(key) {
+    const ds = RACE_DATASETS[key] || RACE_DATASETS.nowinandroid;
+    const metaEl = document.getElementById("race-meta");
+    const lanesEl = document.getElementById("race-lanes");
+    const ticksEl = document.getElementById("tw-axis-ticks");
+    if (metaEl) metaEl.textContent = ds.meta;
+    if (ticksEl) ticksEl.innerHTML = ds.ticks.map((t) => `<span>${t}</span>`).join("");
+    if (!lanesEl) return;
+
+    lanesEl.innerHTML = ds.lanes
+      .map(
+        (l) => `
+        <div class="tw-lane">
+          <div class="tw-lane-head">
+            <div class="tw-lane-name">
+              <span>${l.title}</span>
+              <span class="tag ${l.tagCls}">${l.tag}</span>
+            </div>
+            <span class="tw-lane-time" id="tw-time-${l.id}">0.0 s</span>
+          </div>
+          <div class="tw-track">
+            <div class="tw-bar-restore" id="tw-res-${l.id}"></div>
+            <div class="tw-bar-main ${l.cls}" id="tw-main-${l.id}"></div>
+          </div>
+          <div class="tw-lane-sub">
+            <span>${l.sub}</span>
+            <span class="tw-lane-status" id="tw-stat-${l.id}">running…</span>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+  }
+
+  function startRace(key) {
+    if (raceRaf) cancelAnimationFrame(raceRaf);
+    currentRaceKey = key || currentRaceKey;
+    document.querySelectorAll(".race-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.race === currentRaceKey);
+    });
+    buildRaceMarkup(currentRaceKey);
+    const ds = RACE_DATASETS[currentRaceKey];
+    const startTs = performance.now();
+    const maxSec = Math.max(...ds.lanes.map((l) => l.totalSec));
+    const playhead = document.getElementById("tw-playhead");
+    const playheadLabel = document.getElementById("tw-playhead-label");
+
+    function tick(now) {
+      const simSec = Math.min(maxSec, ((now - startTs) / 1000) * ds.speedupFactor);
+      const headPct = Math.min(100, (simSec / ds.axisMax) * 100);
+      if (playhead) playhead.style.left = `${headPct.toFixed(2)}%`;
+      if (playheadLabel) playheadLabel.textContent = `${simSec.toFixed(1)}s`;
+
+      ds.lanes.forEach((l) => {
+        const cur = Math.min(simSec, l.totalSec);
+        const resCur = Math.min(cur, l.restoreSec);
+        const mainCur = Math.max(0, cur - l.restoreSec);
+
+        const resPct = (resCur / ds.axisMax) * 100;
+        const mainPct = (mainCur / ds.axisMax) * 100;
+
+        const resEl = document.getElementById(`tw-res-${l.id}`);
+        const mainEl = document.getElementById(`tw-main-${l.id}`);
+        const timeEl = document.getElementById(`tw-time-${l.id}`);
+        const statEl = document.getElementById(`tw-stat-${l.id}`);
+
+        if (resEl) resEl.style.width = `${resPct.toFixed(2)}%`;
+        if (mainEl) mainEl.style.width = `${mainPct.toFixed(2)}%`;
+        if (timeEl) timeEl.textContent = `${cur.toFixed(1)} s`;
+
+        if (statEl) {
+          if (simSec >= l.totalSec) {
+            statEl.textContent = l.finalStatus;
+            statEl.className = l.winner ? "tw-lane-status done-win" : "tw-lane-status";
+          } else if (l.restoreSec > 0 && cur < l.restoreSec) {
+            statEl.textContent = "restoring shards…";
+          } else {
+            statEl.textContent = "running Gradle…";
+          }
+        }
+      });
+
+      if (simSec < maxSec) {
+        raceRaf = requestAnimationFrame(tick);
+      }
+    }
+    raceRaf = requestAnimationFrame(tick);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. Benchmark Explorer (exact verified runs)
   // ---------------------------------------------------------------------------
   const BENCHMARKS = {
     nowinandroid: {
       name: "android/nowinandroid (:app:assembleDemoDebug)",
       subtitle:
-        "Google's real-world Android app: 36 modules + build-logic, Compose + Hilt + KSP + Room + Protobuf + AGP, Gradle 9.7.1, native CC + Isolated Projects, 551 actionable tasks.",
+        "36 included Android/Kotlin modules + build-logic · Compose, Hilt, KSP, Room, Protobuf, AGP · Gradle 9.7.1 with native CC & Isolated Projects · 551 actionable tasks.",
       runId: "49281471544",
       runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49281471544",
       maxSeconds: 155,
       bars: [
-        {
-          label: "Clean CI (setup-gradle@v6, --no-build-cache)",
-          total: 150.7,
-          restore: 0,
-          cls: "seg-clean",
-          valText: "150.7 s (baseline)"
-        },
-        {
-          label: "Warm GCS HttpBuildCache (setup-gradle@v6)",
-          total: 34.4,
-          restore: 0,
-          cls: "seg-http",
-          valText: "34.4 s (-77.2% vs clean)"
-        },
-        {
-          label: "ABR Keyless OIDC Sharded Restore (v0.1.2, 16 shards)",
-          total: 25.8,
-          restore: 3.02,
-          cls: "seg-abr",
-          valText: "25.8 s (-82.9% vs clean, -25.0% vs HTTP cache)"
-        },
-        {
-          label: "ABR PR Merge + 1 Kotlin Edit (SettingsViewModel.kt)",
-          total: 50.6,
-          restore: 3.73,
-          cls: "seg-pr",
-          valText: "50.6 s (-66.4% vs clean, ANCESTOR_FALLBACK)"
-        }
+        { label: "Clean CI (setup-gradle@v6, --no-build-cache)", total: 150.7, restore: 0, cls: "c-clean", val: "150.7 s · baseline" },
+        { label: "Warm GCS HttpBuildCache (setup-gradle@v6)", total: 34.4, restore: 0, cls: "c-http", val: "34.4 s · -77.2%" },
+        { label: "ABR Keyless OIDC Sharded Restore (v0.1.2, 16 shards)", total: 25.8, restore: 3.02, cls: "c-abr", val: "25.8 s · -82.9% / -25.0% vs HTTP" }
       ],
-      taskTotal: 551,
       tasks: [
-        { label: "Clean CI", ex: 551, fc: 0, utd: 0 },
-        { label: "Warm HTTP Cache", ex: 234, fc: 317, utd: 0 },
-        { label: "ABR Exact Restore", ex: 2, fc: 0, utd: 549 },
-        { label: "ABR PR Merge (+1 file)", ex: 19, fc: 0, utd: 532 }
+        { label: "Clean CI (exact commit)", ex: 551, fc: 0, utd: 0 },
+        { label: "Warm HTTP Cache (exact commit)", ex: 234, fc: 317, utd: 0 },
+        { label: "ABR Exact Restore (exact commit)", ex: 2, fc: 0, utd: 549 }
       ],
+      prNote: {
+        label: "Separate Workload · PR Merge + 1 Kotlin Edit (ANCESTOR_FALLBACK)",
+        desc: "Not compared directly against the unchanged-commit 3-way bars above. Mutates <code>SettingsViewModel.kt</code> on a synthetic GitHub PR merge commit, walks <code>HEAD^2</code> to restore the parent checkpoint, and incrementally recompiles only <code>:feature:settings:impl</code> + <code>:app</code>.",
+        stats: [
+          { val: "50.6 s", sub: "total (-66.4% vs clean)" },
+          { val: "3.73 s", sub: "WAN restore" },
+          { val: "532 / 551", sub: "UP-TO-DATE (96.6%)" }
+        ]
+      },
       facts: [
-        "<strong>Why ABR beat Warm HTTP Cache by 25.0%:</strong> Remote Build Cache still had to re-run <strong>234 non-cacheable Android tasks</strong> (resource merging, DEX, JAR packaging). ABR turned <strong>549 / 551 tasks (99.6%) UP-TO-DATE</strong>.",
-        "<strong>Only 2 tasks ran on exact commit:</strong> <code>:app:validateSigningDemoDebug</code> and <code>:app:packageDemoDebug</code> (signing with the fresh runner's ephemeral <code>debug.keystore</code>).",
-        "<strong>Direct GCS V4 Signed URL offload:</strong> The <strong>71.4 MiB</strong> <code>:app/build</code> shard streamed straight to/from GCS (<code>directUploadUrls=1</code>, <code>directRedirects=1</code>), bypassing Cloud Run's 32 MiB limit in <strong>3.02 s</strong>.",
-        "<strong>Smaller GCS footprint than HTTP cache:</strong> <strong>84.87 MiB</strong> for ABR checkpoint blobs (205.2 MB → 85.0 MB, 6,533 files) vs <strong>107.95 MiB</strong> for Gradle's native HTTP cache."
+        "<strong>Why ABR beat Warm HTTP Cache by 25.0%:</strong> Remote Build Cache still executed <strong>234 non-cacheable Android tasks</strong> (resource merging, DEX, JAR packaging). ABR turned <strong>549 / 551 tasks (99.6%) UP-TO-DATE</strong>.",
+        "<strong>Only 2 tasks ran on exact commit:</strong> <code>:app:validateSigningDemoDebug</code> and <code>:app:packageDemoDebug</code> (signing with the runner's fresh <code>debug.keystore</code>).",
+        "<strong>Direct GCS V4 Signed URL offload:</strong> The <strong>71.4 MiB</strong> <code>:app/build</code> shard bypassed Cloud Run on upload and download (<code>directUploadUrls=1</code>, <code>directRedirects=1</code>) in <strong>3.02 s</strong>.",
+        "<strong>Smaller GCS footprint:</strong> <strong>84.87 MiB</strong> for ABR blobs (205.2 MB → 85.0 MB, 6,533 files) vs <strong>107.95 MiB</strong> for Gradle's native HTTP cache."
       ]
     },
     jvm200: {
       name: "200-Module JVM (cdsap/ProjectGenerator v0.7.3)",
       subtitle:
-        "202 module directories, 24,434 output files (128.3 MB uncompressed → 24.3 MB compressed), 809 Gradle tasks, Gradle 9.7.1, Temurin JDK 23, setup-gradle@v6.",
+        "202 module directories · 24,434 output files (128.3 MB → 24.3 MB compressed) · 809 Gradle tasks · Gradle 9.7.1, Temurin JDK 23, setup-gradle@v6.",
       runId: "49189187193",
       runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49189187193",
       maxSeconds: 125,
       bars: [
-        {
-          label: "Clean CI (setup-gradle@v6, --no-build-cache)",
-          total: 106.6,
-          restore: 0,
-          cls: "seg-clean",
-          valText: "106.6 s (baseline)"
-        },
-        {
-          label: "Warm GCS HttpBuildCache (setup-gradle@v6)",
-          total: 109.8,
-          restore: 0,
-          cls: "seg-http",
-          valText: "109.8 s (406 non-cacheable tasks ran)"
-        },
-        {
-          label: "ABR Sharded Archive (16 shards, keyless OIDC)",
-          total: 46.9,
-          restore: 1.97,
-          cls: "seg-abr",
-          valText: "46.9 s (-56.0% vs clean, -57.3% vs HTTP cache)"
-        },
-        {
-          label: "ABR Batched Gzip CAS (11,093 unique blobs)",
-          total: 77.9,
-          restore: 10.6,
-          cls: "seg-pr",
-          valText: "77.9 s (-36.6% vs clean, 1.73 s 2nd dedup)"
-        },
-        {
-          label: "ABR PR Merge + 1 Kotlin File Edit (ANCESTOR_FALLBACK)",
-          total: 79.1,
-          restore: 2.58,
-          cls: "seg-pr",
-          valText: "79.1 s (-25.8% vs clean, 16 EX / 793 UTD)"
-        }
+        { label: "Clean CI (setup-gradle@v6, --no-build-cache)", total: 106.6, restore: 0, cls: "c-clean", val: "106.6 s · baseline" },
+        { label: "Warm GCS HttpBuildCache (setup-gradle@v6)", total: 109.8, restore: 0, cls: "c-http", val: "109.8 s · 406 EX / 202 FC" },
+        { label: "ABR Sharded Archive (16 shards, keyless OIDC)", total: 46.9, restore: 1.97, cls: "c-abr", val: "46.9 s · -56.0% / -57.3% vs HTTP" },
+        { label: "ABR Batched Gzip CAS (11,093 unique blobs)", total: 77.9, restore: 10.6, cls: "c-pr", val: "77.9 s · -36.6% (1.73 s dedup)" }
       ],
-      taskTotal: 809,
       tasks: [
-        { label: "Clean CI", ex: 608, fc: 0, utd: 201 },
-        { label: "Warm HTTP Cache", ex: 406, fc: 202, utd: 201 },
-        { label: "ABR Exact Restore", ex: 0, fc: 0, utd: 809 },
-        { label: "ABR PR Merge (+1 file)", ex: 16, fc: 0, utd: 793 }
+        { label: "Clean CI (exact commit)", ex: 608, fc: 0, utd: 201 },
+        { label: "Warm HTTP Cache (exact commit)", ex: 406, fc: 202, utd: 201 },
+        { label: "ABR Exact Restore (exact commit)", ex: 0, fc: 0, utd: 809 }
       ],
+      prNote: {
+        label: "Separate Workload · PR Merge + 1 Kotlin Edit (ANCESTOR_FALLBACK)",
+        desc: "Reported separately from the unchanged-commit comparison above. Mutates 1 Kotlin file on a synthetic GitHub PR merge commit, restores the parent 200-module checkpoint via <code>HEAD^2</code>, and incrementally compiles 16 tasks.",
+        stats: [
+          { val: "79.1 s", sub: "total (-25.8% vs clean)" },
+          { val: "2.58 s", sub: "WAN restore" },
+          { val: "793 / 809", sub: "UP-TO-DATE (98.0%)" }
+        ]
+      },
       facts: [
-        "<strong>Sub-2-second WAN restore at 200 modules:</strong> All 202 build directories (<strong>24,434 files, 128.3 MB</strong>) restored over WAN via keyless OIDC in <strong>1.97 s</strong>.",
-        "<strong>Zero executed tasks (0 EX / 809 UTD):</strong> Cut total CI wall-clock time by <strong>56.0% vs Clean</strong> and <strong>57.3% vs Warm GCS HttpBuildCache</strong>.",
-        "<strong>Batched Gzip CAS cross-run deduplication:</strong> 24,434 files collapsed to 11,093 unique blobs with <strong>3,229 cross-run dedup hits</strong> and <strong>1.73 s</strong> 2nd capture."
+        "<strong>Sub-2-second WAN restore at 200 modules:</strong> All 202 build directories (24,434 files, 128.3 MB) restored over WAN via keyless OIDC in <strong>1.97 s</strong>.",
+        "<strong>0 executed tasks (0 EX / 809 UTD):</strong> Cut total CI wall-clock time by <strong>56.0% vs Clean</strong> and <strong>57.3% vs Warm GCS HttpBuildCache</strong>.",
+        "<strong>Cross-run CAS deduplication:</strong> 24,434 files collapsed to 11,093 unique blobs with <strong>3,229 cross-run dedup hits</strong> and <strong>1.73 s</strong> 2nd capture."
       ]
     },
     jvm120: {
       name: "120-Module JVM (cdsap/ProjectGenerator v0.7.3)",
       subtitle:
-        "122 module directories, 14,757 output files (77.3 MB uncompressed → 14.5 MB compressed), 489 Gradle tasks, Gradle 9.7.1, Temurin JDK 23, setup-gradle@v6.",
+        "122 module directories · 14,757 output files (77.3 MB → 14.5 MB compressed) · 489 Gradle tasks · Gradle 9.7.1, Temurin JDK 23, setup-gradle@v6.",
       runId: "49187575591",
       runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49187575591",
       maxSeconds: 80,
       bars: [
-        {
-          label: "Clean CI (setup-gradle@v6, --no-build-cache)",
-          total: 67.0,
-          restore: 0,
-          cls: "seg-clean",
-          valText: "67.0 s (baseline)"
-        },
-        {
-          label: "Warm GCS HttpBuildCache (setup-gradle@v6)",
-          total: 42.5,
-          restore: 0,
-          cls: "seg-http",
-          valText: "42.5 s (-36.6% vs clean)"
-        },
-        {
-          label: "ABR Sharded Archive (16 shards, keyless OIDC)",
-          total: 26.0,
-          restore: 0.92,
-          cls: "seg-abr",
-          valText: "26.0 s (-61.1% vs clean, -38.7% vs HTTP cache)"
-        },
-        {
-          label: "ABR PR Merge + 1 Kotlin File Edit (ANCESTOR_FALLBACK)",
-          total: 31.0,
-          restore: 2.74,
-          cls: "seg-pr",
-          valText: "31.0 s (-53.6% vs clean, 10 EX / 479 UTD)"
-        },
-        {
-          label: "ABR Batched Gzip CAS (28 batch PUTs / 27 GETs)",
-          total: 52.3,
-          restore: 6.35,
-          cls: "seg-pr",
-          valText: "52.3 s (-32.2% vs clean, 0.85 s 2nd dedup)"
-        }
+        { label: "Clean CI (setup-gradle@v6, --no-build-cache)", total: 67.0, restore: 0, cls: "c-clean", val: "67.0 s · baseline" },
+        { label: "Warm GCS HttpBuildCache (setup-gradle@v6)", total: 42.5, restore: 0, cls: "c-http", val: "42.5 s · -36.6%" },
+        { label: "ABR Sharded Archive (16 shards, keyless OIDC)", total: 26.0, restore: 0.92, cls: "c-abr", val: "26.0 s · -61.1% / -38.7% vs HTTP" },
+        { label: "ABR Batched Gzip CAS (28 PUT / 27 GET)", total: 52.3, restore: 6.35, cls: "c-pr", val: "52.3 s · -32.2% (0.85 s dedup)" }
       ],
-      taskTotal: 489,
       tasks: [
-        { label: "Clean CI", ex: 368, fc: 0, utd: 121 },
-        { label: "Warm HTTP Cache", ex: 246, fc: 122, utd: 121 },
-        { label: "ABR Exact Restore", ex: 0, fc: 0, utd: 489 },
-        { label: "ABR PR Merge (+1 file)", ex: 10, fc: 0, utd: 479 }
+        { label: "Clean CI (exact commit)", ex: 368, fc: 0, utd: 121 },
+        { label: "Warm HTTP Cache (exact commit)", ex: 246, fc: 122, utd: 121 },
+        { label: "ABR Exact Restore (exact commit)", ex: 0, fc: 0, utd: 489 }
       ],
+      prNote: {
+        label: "Separate Workload · PR Merge + 1 Kotlin Edit (ANCESTOR_FALLBACK)",
+        desc: "Reported separately from the unchanged-commit comparison above. Mutates 1 Kotlin file on a synthetic GitHub PR merge commit, restores the parent 120-module checkpoint via <code>HEAD^2</code>, and compiles only 10 tasks.",
+        stats: [
+          { val: "31.0 s", sub: "total (-53.6% vs clean)" },
+          { val: "2.74 s", sub: "WAN restore" },
+          { val: "479 / 489", sub: "UP-TO-DATE (98.0%)" }
+        ]
+      },
       facts: [
-        "<strong>Sub-second WAN restore (922 ms):</strong> Packing 122 modules into 16 balanced shards + same-filesystem atomic rename cut WAN restore from <code>2.54 s</code> → <strong>0.92 s</strong> (2.75× faster).",
-        "<strong>Beats Warm HTTP Build Cache by 38.7%:</strong> <strong>26.0 s</strong> total vs <strong>42.5 s</strong> warm HTTP cache and <strong>67.0 s</strong> clean CI.",
-        "<strong>PR merge incremental rebuild in 31.0 s:</strong> Only <strong>10 of 489 tasks</strong> compiled incrementally after mutating a Kotlin file on a synthetic GitHub PR merge commit."
+        "<strong>Sub-second WAN restore (922 ms):</strong> Packing 122 modules into 16 balanced shards + same-FS atomic rename cut WAN restore from <code>2.54 s</code> → <strong>0.92 s</strong> (2.75× faster).",
+        "<strong>Beats Warm HTTP Cache by 38.7%:</strong> <strong>26.0 s</strong> total vs <strong>42.5 s</strong> warm HTTP cache and <strong>67.0 s</strong> clean CI.",
+        "<strong>PR merge incremental rebuild in 31.0 s:</strong> Only <strong>10 of 489 tasks</strong> compiled incrementally after a single Kotlin file edit."
       ]
     },
     evolution: {
       name: "CAS & Restore Scale Engineering (Round 2 → Round 5)",
       subtitle:
-        "Measured live WAN improvements across Cloud Run v2 + GCS as we added worker pools, HTTP/2 pooling, binary+gzip CAS batching, sharded bundles, same-FS staging, and presence caching.",
+        "Measured live WAN improvements on Cloud Run v2 + GCS from sequential HTTP to worker pools, HTTP/2 pooling, binary+gzip CAS batching, sharded bundles, and presence caching.",
       runId: "49188353845",
       runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49188353845",
       maxSeconds: 70,
       bars: [
-        {
-          label: "Round 2: Sequential CAS Capture (507 blobs)",
-          total: 68.4,
-          restore: 0,
-          cls: "seg-clean",
-          valText: "68.4 s (sequential HTTP)"
-        },
-        {
-          label: "Round 3: 16-Worker Concurrent CAS (507 blobs)",
-          total: 6.4,
-          restore: 0,
-          cls: "seg-http",
-          valText: "6.4 s (10.7× faster)"
-        },
-        {
-          label: "Round 4: 120m Unbatched CAS Restore (6,868 blobs)",
-          total: 35.0,
-          restore: 0,
-          cls: "seg-clean",
-          valText: "35.0 s (7,134 OIDC reqs)"
-        },
-        {
-          label: "Round 5: 120m Batched Gzip CAS Restore (27 batch GETs)",
-          total: 6.35,
-          restore: 0,
-          cls: "seg-abr",
-          valText: "6.35 s (5.5× faster, 33× fewer requests)"
-        },
-        {
-          label: "Round 5: 120m CAS 2nd Dedup Capture (6,868 digests)",
-          total: 0.85,
-          restore: 0,
-          cls: "seg-abr",
-          valText: "0.85 s (7.8× faster, 0 B uploaded)"
-        },
-        {
-          label: "Round 5: 120m Sharded Archive Restore (14,757 files)",
-          total: 0.92,
-          restore: 0,
-          cls: "seg-abr",
-          valText: "0.92 s (2.75× faster than 129 unsharded ZIPs)"
-        }
+        { label: "Round 2 · Sequential CAS Capture (507 blobs)", total: 68.4, restore: 0, cls: "c-clean", val: "68.4 s · sequential" },
+        { label: "Round 3 · 16-Worker Concurrent CAS (507 blobs)", total: 6.4, restore: 0, cls: "c-http", val: "6.4 s · 10.7× faster" },
+        { label: "Round 4 · 120m Unbatched CAS Restore (6,868 blobs)", total: 35.0, restore: 0, cls: "c-clean", val: "35.0 s · 7,134 OIDC reqs" },
+        { label: "Round 5 · 120m Batched Gzip CAS Restore (27 GETs)", total: 6.35, restore: 0, cls: "c-abr", val: "6.35 s · 5.5× faster (33× fewer reqs)" },
+        { label: "Round 5 · 120m CAS 2nd Dedup Capture (6,868 digests)", total: 0.85, restore: 0, cls: "c-abr", val: "0.85 s · 7.8× faster (0 B uploaded)" },
+        { label: "Round 5 · 120m Sharded Archive Restore (14,757 files)", total: 0.92, restore: 0, cls: "c-abr", val: "0.92 s · 2.75× faster vs 129 ZIPs" }
       ],
-      taskTotal: 100,
       tasks: [
-        { label: "OIDC Req Reduction (33×)", ex: 3, fc: 0, utd: 97 },
+        { label: "OIDC Request Reduction (33×)", ex: 3, fc: 0, utd: 97 },
         { label: "CAS 2nd Capture Dedup", ex: 0, fc: 0, utd: 100 },
-        { label: "Android Now in Android UTD", ex: 0.4, fc: 0, utd: 99.6 },
+        { label: "Now in Android Exact UTD", ex: 0.4, fc: 0, utd: 99.6 },
         { label: "200m JVM Exact UTD", ex: 0, fc: 0, utd: 100 }
       ],
       facts: [
-        "<strong>Binary + Gzip CAS Batching (ABR-32):</strong> Collapsed 6,868 individual blob transfers into <strong>28 batch PUTs / 27 batch GETs</strong>, cutting 120m OIDC requests from 7,134 → 216 (<strong>33× reduction</strong>).",
-        "<strong>Same-FS Atomic Staging (ABR-37):</strong> Staging under <code>.agent-build-reuse/.tmp/</code> eliminated cross-device <code>/tmp</code> copies with O(1) <code>os.Rename</code>.",
-        "<strong>Bounded RAM Streaming (ABR-36):</strong> Disk-spilling server & CLI buffers keep peak RAM bounded even on 512 MiB Cloud Run instances and 205 MB Android builds."
+        "<strong>Binary + Gzip CAS Batching (ABR-32):</strong> Collapsed 6,868 blob transfers into <strong>28 batch PUTs / 27 batch GETs</strong>, cutting OIDC requests from 7,134 → 216 (<strong>33× reduction</strong>).",
+        "<strong>Same-FS Atomic Staging (ABR-37):</strong> Staging inside <code>.agent-build-reuse/.tmp/</code> eliminated cross-device <code>/tmp</code> copies with O(1) <code>os.Rename</code>.",
+        "<strong>Bounded-RAM Streaming (ABR-36):</strong> Disk-spilling buffers keep peak RAM bounded on 512 MiB Cloud Run instances and 205 MB Android builds."
       ]
     }
   };
@@ -296,7 +399,7 @@
     if (subEl) subEl.textContent = data.subtitle;
     if (runLink) {
       runLink.href = data.runUrl;
-      runLink.textContent = `Verified Live Run #${data.runId} ↗`;
+      runLink.textContent = `Live Run #${data.runId} ↗`;
     }
 
     if (barsEl) {
@@ -305,18 +408,14 @@
           const restorePct = b.restore > 0 ? Math.max(2.5, (b.restore / data.maxSeconds) * 100) : 0;
           const gradlePct = Math.max(3, ((b.total - b.restore) / data.maxSeconds) * 100);
           return `
-            <div class="bar-row">
-              <div class="bar-row-head">
-                <span class="bar-row-label">${b.label}</span>
-                <span class="bar-row-val">${b.valText}</span>
+            <div>
+              <div class="chart-row-head">
+                <span class="chart-label">${b.label}</span>
+                <span class="chart-val">${b.val}</span>
               </div>
-              <div class="bar-track">
-                ${
-                  restorePct > 0
-                    ? `<div class="bar-seg seg-restore" data-target="${restorePct.toFixed(1)}" style="width:0%" title="WAN Restore: ${b.restore}s"></div>`
-                    : ""
-                }
-                <div class="bar-seg ${b.cls}" data-target="${gradlePct.toFixed(1)}" style="width:0%">${b.total}s</div>
+              <div class="chart-track">
+                ${restorePct > 0 ? `<div class="chart-seg c-restore" data-target="${restorePct.toFixed(1)}" style="width:0%"></div>` : ""}
+                <div class="chart-seg ${b.cls}" data-target="${gradlePct.toFixed(1)}" style="width:0%">${b.total}s</div>
               </div>
             </div>
           `;
@@ -324,34 +423,31 @@
         .join("");
 
       requestAnimationFrame(() => {
-        barsEl.querySelectorAll(".bar-seg").forEach((seg) => {
+        barsEl.querySelectorAll(".chart-seg").forEach((seg) => {
           seg.style.width = `${seg.dataset.target}%`;
         });
       });
     }
 
     if (tasksEl) {
+      const fmtPct = (p) => (p > 99 && p < 100 ? p.toFixed(1) : `${Math.round(p)}`);
       tasksEl.innerHTML = data.tasks
         .map((t) => {
           const total = t.ex + t.fc + t.utd || 1;
           const utdPct = (t.utd / total) * 100;
           const fcPct = (t.fc / total) * 100;
           const exPct = (t.ex / total) * 100;
-          const summary =
-            key === "evolution"
-              ? `${t.utd}% saved`
-              : `${t.utd} UTD · ${t.fc} FC · ${t.ex} EX`;
-          const fmtPct = (p) => (p > 99 && p < 100 ? p.toFixed(1) : `${Math.round(p)}`);
+          const summary = key === "evolution" ? `${t.utd}% saved` : `${t.utd} UTD · ${t.fc} FC · ${t.ex} EX`;
           return `
-            <div class="bar-row">
-              <div class="bar-row-head">
-                <span class="bar-row-label">${t.label}</span>
-                <span class="bar-row-val">${summary}</span>
+            <div>
+              <div class="chart-row-head">
+                <span class="chart-label">${t.label}</span>
+                <span class="chart-val">${summary}</span>
               </div>
-              <div class="bar-track">
-                ${utdPct > 0 ? `<div class="bar-seg seg-utd" data-target="${utdPct.toFixed(1)}" style="width:0%">${utdPct > 18 ? `${fmtPct(utdPct)}% UTD` : ""}</div>` : ""}
-                ${fcPct > 0 ? `<div class="bar-seg seg-fc" data-target="${fcPct.toFixed(1)}" style="width:0%">${fcPct > 18 ? `${fmtPct(fcPct)}% FC` : ""}</div>` : ""}
-                ${exPct > 0 ? `<div class="bar-seg seg-ex" data-target="${exPct.toFixed(1)}" style="width:0%">${exPct > 18 ? `${fmtPct(exPct)}% EX` : ""}</div>` : ""}
+              <div class="chart-track">
+                ${utdPct > 0 ? `<div class="chart-seg c-abr" data-target="${utdPct.toFixed(1)}" style="width:0%">${utdPct > 18 ? `${fmtPct(utdPct)}% UTD` : ""}</div>` : ""}
+                ${fcPct > 0 ? `<div class="chart-seg c-http" data-target="${fcPct.toFixed(1)}" style="width:0%">${fcPct > 18 ? `${fmtPct(fcPct)}% FC` : ""}</div>` : ""}
+                ${exPct > 0 ? `<div class="chart-seg c-clean" data-target="${exPct.toFixed(1)}" style="width:0%">${exPct > 18 ? `${fmtPct(exPct)}% EX` : ""}</div>` : ""}
               </div>
             </div>
           `;
@@ -359,7 +455,7 @@
         .join("");
 
       requestAnimationFrame(() => {
-        tasksEl.querySelectorAll(".bar-seg").forEach((seg) => {
+        tasksEl.querySelectorAll(".chart-seg").forEach((seg) => {
           seg.style.width = `${seg.dataset.target}%`;
         });
       });
@@ -368,271 +464,79 @@
     if (factsEl) {
       factsEl.innerHTML = data.facts.map((f) => `<li>${f}</li>`).join("");
     }
+
+    const prEl = document.getElementById("bench-pr-callout");
+    if (prEl) {
+      if (data.prNote) {
+        prEl.style.display = "flex";
+        prEl.innerHTML = `
+          <div>
+            <div class="sw-label">${data.prNote.label}</div>
+            <div class="sw-text">${data.prNote.desc}</div>
+          </div>
+          <div class="sw-metrics">
+            ${data.prNote.stats.map((s) => `<div class="sw-stat"><strong>${s.val}</strong><span>${s.sub}</span></div>`).join("")}
+          </div>
+        `;
+      } else {
+        prEl.style.display = "none";
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Interactive Live Build Race Simulator
+  // 4. Video Theater Chapter Switcher
   // ---------------------------------------------------------------------------
-  const RACE_DATASETS = {
-    nowinandroid: {
-      meta: "android/nowinandroid · :app:assembleDemoDebug · 551 actionable tasks · 20x playback speed",
-      maxRealSec: 150.7,
-      speedupFactor: 22,
-      lanes: [
-        {
-          id: "abr",
-          title: "ABR Keyless OIDC Sharded Restore",
-          badge: "WINNER · 5.8× FASTER",
-          badgeCls: "badge-emerald",
-          fillCls: "abr",
-          restoreSec: 3.02,
-          totalSec: 25.8,
-          finalStatus: "DONE · 549 UP-TO-DATE / 2 EXECUTED (99.6% UTD)",
-          sub: "3.02s direct GCS V4 signed restore (23 artifacts, 85.0 MB) + 22.8s Gradle",
-          winner: true
-        },
-        {
-          id: "http",
-          title: "Warm GCS HttpBuildCache",
-          badge: "NATIVE GRADLE CACHE",
-          badgeCls: "badge-amber",
-          fillCls: "http",
-          restoreSec: 0,
-          totalSec: 34.4,
-          finalStatus: "DONE · 317 FROM-CACHE / 234 EXECUTED",
-          sub: "234 non-cacheable Android merge/DEX/packaging tasks still re-executed",
-          winner: false
-        },
-        {
-          id: "pr",
-          title: "ABR PR Merge + 1 Kotlin Edit",
-          badge: "ANCESTOR_FALLBACK",
-          badgeCls: "badge-cyan",
-          fillCls: "pr",
-          restoreSec: 3.73,
-          totalSec: 50.6,
-          finalStatus: "DONE · 532 UP-TO-DATE / 19 EXECUTED (96.6% UTD)",
-          sub: "Mutated SettingsViewModel.kt on synthetic PR merge commit; incremental rebuild",
-          winner: false
-        },
-        {
-          id: "clean",
-          title: "Clean CI (setup-gradle@v6)",
-          badge: "BASELINE",
-          badgeCls: "badge-rose",
-          fillCls: "clean",
-          restoreSec: 0,
-          totalSec: 150.7,
-          finalStatus: "DONE · 551 EXECUTED / 0 UP-TO-DATE",
-          sub: "Dependencies warm via setup-gradle@v6, --no-build-cache",
-          winner: false
-        }
-      ]
+  const CHAPTERS = {
+    race: {
+      src: "videos/build-race-nowinandroid.webm",
+      poster: "videos/build-race-nowinandroid.png",
+      urlLabel: "shot-scraper · videos/build-race-nowinandroid.webm",
+      desc: "Live android/nowinandroid build timeline (150.7 s → 25.8 s) and direct GCS V4 Signed URL architecture flow."
     },
-    jvm200: {
-      meta: "200-Module JVM · assemble · 809 tasks · 24,434 files · 18x playback speed",
-      maxRealSec: 109.8,
-      speedupFactor: 18,
-      lanes: [
-        {
-          id: "abr",
-          title: "ABR Sharded Archive (16 Shards)",
-          badge: "WINNER · -57.3% vs HTTP CACHE",
-          badgeCls: "badge-emerald",
-          fillCls: "abr",
-          restoreSec: 1.97,
-          totalSec: 46.9,
-          finalStatus: "DONE · 809 UP-TO-DATE / 0 EXECUTED (100% UTD)",
-          sub: "1.97s WAN restore (24,434 files, 128.3 MB → 24.3 MB) + 44.9s Gradle",
-          winner: true
-        },
-        {
-          id: "pr",
-          title: "ABR PR Merge + 1 Kotlin Edit",
-          badge: "ANCESTOR_FALLBACK",
-          badgeCls: "badge-cyan",
-          fillCls: "pr",
-          restoreSec: 2.58,
-          totalSec: 79.1,
-          finalStatus: "DONE · 793 UP-TO-DATE / 16 EXECUTED (98.0% UTD)",
-          sub: "Synthetic PR merge commit; restored parent checkpoint & compiled 16 tasks",
-          winner: false
-        },
-        {
-          id: "clean",
-          title: "Clean CI (setup-gradle@v6)",
-          badge: "BASELINE",
-          badgeCls: "badge-rose",
-          fillCls: "clean",
-          restoreSec: 0,
-          totalSec: 106.6,
-          finalStatus: "DONE · 608 EXECUTED",
-          sub: "Fresh ubuntu-latest runner with warm setup-gradle@v6 dependencies",
-          winner: false
-        },
-        {
-          id: "http",
-          title: "Warm GCS HttpBuildCache",
-          badge: "NATIVE GRADLE CACHE",
-          badgeCls: "badge-amber",
-          fillCls: "http",
-          restoreSec: 0,
-          totalSec: 109.8,
-          finalStatus: "DONE · 202 FROM-CACHE / 406 EXECUTED",
-          sub: "406 non-cacheable packaging/lifecycle tasks + remote HTTP RTTs",
-          winner: false
-        }
-      ]
+    benchmarks: {
+      src: "videos/benchmark-explorer.webm",
+      poster: "videos/benchmark-explorer.png",
+      urlLabel: "shot-scraper · videos/benchmark-explorer.webm",
+      desc: "Interactive comparison across android/nowinandroid, 200-module JVM, 120-module JVM, and CAS scale evolution."
     },
-    jvm120: {
-      meta: "120-Module JVM · assemble · 489 tasks · 14,757 files · 12x playback speed",
-      maxRealSec: 67.0,
-      speedupFactor: 12,
-      lanes: [
-        {
-          id: "abr",
-          title: "ABR Sharded Archive (16 Shards)",
-          badge: "WINNER · 0.92s RESTORE",
-          badgeCls: "badge-emerald",
-          fillCls: "abr",
-          restoreSec: 0.92,
-          totalSec: 26.0,
-          finalStatus: "DONE · 489 UP-TO-DATE / 0 EXECUTED (100% UTD)",
-          sub: "0.92s sub-second WAN restore (14,757 files) + 25.1s Gradle",
-          winner: true
-        },
-        {
-          id: "pr",
-          title: "ABR PR Merge + 1 Kotlin Edit",
-          badge: "ANCESTOR_FALLBACK",
-          badgeCls: "badge-cyan",
-          fillCls: "pr",
-          restoreSec: 2.74,
-          totalSec: 31.0,
-          finalStatus: "DONE · 479 UP-TO-DATE / 10 EXECUTED (98.0% UTD)",
-          sub: "Synthetic GitHub PR merge commit; -53.6% vs clean CI",
-          winner: false
-        },
-        {
-          id: "http",
-          title: "Warm GCS HttpBuildCache",
-          badge: "NATIVE GRADLE CACHE",
-          badgeCls: "badge-amber",
-          fillCls: "http",
-          restoreSec: 0,
-          totalSec: 42.5,
-          finalStatus: "DONE · 122 FROM-CACHE / 246 EXECUTED",
-          sub: "Only Kotlin compile tasks cacheable; 246 packaging/JAR tasks still ran",
-          winner: false
-        },
-        {
-          id: "clean",
-          title: "Clean CI (setup-gradle@v6)",
-          badge: "BASELINE",
-          badgeCls: "badge-rose",
-          fillCls: "clean",
-          restoreSec: 0,
-          totalSec: 67.0,
-          finalStatus: "DONE · 368 EXECUTED",
-          sub: "Dependencies warm via setup-gradle@v6, --no-build-cache",
-          winner: false
-        }
-      ]
+    quickstart: {
+      src: "videos/quickstart-workflow.webm",
+      poster: "videos/quickstart-workflow.png",
+      urlLabel: "shot-scraper · videos/quickstart-workflow.webm",
+      desc: "3-step deployment, agent capture, keyless GitHub Actions OIDC restore, and PR merge ancestor fallback logs."
     }
   };
 
-  let raceRaf = null;
-  let currentRaceKey = "nowinandroid";
-
-  function buildRaceMarkup(key) {
-    const ds = RACE_DATASETS[key] || RACE_DATASETS.nowinandroid;
-    const metaEl = document.getElementById("race-meta");
-    const lanesEl = document.getElementById("race-lanes");
-    if (metaEl) metaEl.textContent = ds.meta;
-    if (!lanesEl) return;
-    lanesEl.innerHTML = ds.lanes
-      .map(
-        (l) => `
-        <div class="race-lane" id="race-lane-${l.id}">
-          <div class="race-lane-top">
-            <div class="race-lane-title">
-              <span>${l.title}</span>
-              <span class="badge ${l.badgeCls}">${l.badge}</span>
-            </div>
-            <div class="race-lane-stats">
-              <span class="race-phase" id="race-phase-${l.id}" style="color:var(--text-muted)">Ready</span>
-              <span class="race-timer" id="race-timer-${l.id}">0.0 s</span>
-            </div>
-          </div>
-          <div class="race-track">
-            <div class="race-fill ${l.fillCls}" id="race-fill-${l.id}"></div>
-          </div>
-          <div class="race-lane-sub">
-            <span>${l.sub}</span>
-            <span>Target: <strong>${l.totalSec.toFixed(1)} s</strong></span>
-          </div>
-        </div>
-      `
-      )
-      .join("");
-  }
-
-  function startRace(key) {
-    if (raceRaf) cancelAnimationFrame(raceRaf);
-    currentRaceKey = key || currentRaceKey;
-    document.querySelectorAll(".race-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.race === currentRaceKey);
+  function selectChapter(key) {
+    const ch = CHAPTERS[key] || CHAPTERS.race;
+    document.querySelectorAll(".chapter-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.chapter === key);
     });
-    buildRaceMarkup(currentRaceKey);
-    const ds = RACE_DATASETS[currentRaceKey];
-    const startTs = performance.now();
+    const video = document.getElementById("theater-video");
+    const source = document.getElementById("theater-source");
+    const urlEl = document.getElementById("theater-url");
+    const descEl = document.getElementById("theater-desc");
+    const dlEl = document.getElementById("theater-download");
 
-    function tick(now) {
-      const elapsedSimSec = ((now - startTs) / 1000) * ds.speedupFactor;
-      let allDone = true;
-      ds.lanes.forEach((l) => {
-        const cur = Math.min(elapsedSimSec, l.totalSec);
-        const pct = Math.min(100, (cur / l.totalSec) * 100);
-        const fill = document.getElementById(`race-fill-${l.id}`);
-        const timer = document.getElementById(`race-timer-${l.id}`);
-        const phase = document.getElementById(`race-phase-${l.id}`);
-        const lane = document.getElementById(`race-lane-${l.id}`);
-        if (fill) fill.style.width = `${pct.toFixed(1)}%`;
-        if (timer) timer.textContent = `${cur.toFixed(1)} s`;
-
-        if (elapsedSimSec >= l.totalSec) {
-          if (phase) {
-            phase.textContent = l.finalStatus;
-            phase.style.color = l.winner ? "var(--emerald-bright)" : "var(--text)";
-          }
-          if (lane && l.winner) lane.classList.add("winner");
-        } else {
-          allDone = false;
-          if (phase) {
-            if (l.restoreSec > 0 && cur < l.restoreSec) {
-              phase.textContent = "Restoring 16 shards via GCS Signed URL...";
-              phase.style.color = "var(--cyan-bright)";
-            } else {
-              phase.textContent = "Executing Gradle task graph...";
-              phase.style.color = "var(--text-muted)";
-            }
-          }
-        }
-      });
-      if (!allDone) {
-        raceRaf = requestAnimationFrame(tick);
-      }
+    if (urlEl) urlEl.textContent = ch.urlLabel;
+    if (descEl) descEl.textContent = ch.desc;
+    if (dlEl) dlEl.href = ch.src;
+    if (video && source) {
+      video.poster = ch.poster;
+      source.src = ch.src;
+      video.load();
+      video.play().catch(() => {});
     }
-    raceRaf = requestAnimationFrame(tick);
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Quickstart Guide + Animated Terminal Replay
+  // 5. Quickstart Code + Verified Log Replay
   // ---------------------------------------------------------------------------
   const QUICKSTART_TABS = {
     gcp: {
       filename: "deploy-ephemeral-gcp.sh",
-      code: `# 1. Provision ephemeral Cloud Run v2 + GCS bucket + Secret Manager + IAM :signBlob
+      code: `# 1. Provision scale-to-zero Cloud Run v2 + GCS bucket + Secret Manager + IAM :signBlob
 ./scripts/deploy-gcp.sh \\
   --project your-gcp-project \\
   --repo your-org/your-android-repo \\
@@ -641,9 +545,9 @@
   --oidc
 
 # Direct GCS V4 Signed GET/PUT offload (>= 4 MiB) is enabled by default,
-# bypassing Cloud Run's 32 MiB HTTP/1.1 request/response cap on large Android builds.
+# bypassing Cloud Run's 32 MiB HTTP/1.1 request/response cap on Android builds.
 
-# 2. Tear down cleanly with zero orphaned buckets or services when done:
+# 2. Tear down cleanly with zero orphaned buckets or services:
 ./scripts/teardown-gcp.sh \\
   --project your-gcp-project \\
   --repo your-org/your-android-repo \\
@@ -652,11 +556,11 @@
     },
     agent: {
       filename: "remote-agent-capture.sh",
-      code: `# 1. Remote coding agent builds normally (pushing native HttpBuildCache optional)
+      code: `# 1. Remote coding agent builds normally (native HttpBuildCache push optional)
 ./gradlew :app:assembleDemoDebug --build-cache
 
 # 2. Quiesce Gradle daemon, auto-discover all included modules + build-logic + history,
-#    pack into 16 size-balanced shards, stream large blobs straight to GCS, sign & bind HEAD
+#    pack 16 size-balanced shards, stream large blobs straight to GCS, sign & bind HEAD
 agent-build-reuse project-state capture \\
   --repo your-org/your-android-repo \\
   --namespace default \\
@@ -678,7 +582,7 @@ agent-build-reuse project-state capture \\
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # Keyless RS256 GitHub OIDC (zero static CI read secret!)
+      id-token: write   # Keyless RS256 GitHub OIDC (zero static CI secret)
     steps:
       - uses: actions/checkout@v7
         with:
@@ -704,7 +608,7 @@ agent-build-reuse project-state capture \\
           cli-version: v0.1.2
           profile: incremental-experimental
           allow-experimental-history: "true"
-          fallback-ancestors: "5"   # Supports GitHub PR merge commits!
+          fallback-ancestors: "5"
 
       - name: Run Gradle (stacked on setup-gradle -> up to 99.6% UP-TO-DATE)
         working-directory: /tmp/abr-workspace/app
@@ -741,7 +645,7 @@ agent-build-reuse project-state capture \\
       { cls: "cmd", text: "    --auto-discover-gradle --bundle-shards 16 --publish-checkpoint --bind-commit HEAD" },
       { cls: "dim", text: "Quiesced Gradle daemons before capture: stopped=true" },
       { cls: "dim", text: "Auto-discovered 37 build dirs (36 Android/Kotlin modules + build-logic) + 7 history roots" },
-      { cls: "warn", text: "Shard 000 (71.4 MiB :app/build) -> POST /upload-url -> Direct GCS V4 Signed PUT" },
+      { cls: "note", text: "Shard 000 (71.4 MiB :app/build) -> POST /upload-url -> Direct GCS V4 Signed PUT" },
       { cls: "ok", text: "Captured 23 artifact(s) files=6533 uncompressed=205.2MB compressed=85.0MB durationMs=6565" },
       { cls: "ok", text: "Published checkpoint cp-83650553ea17c417 (HMAC-SHA256 signed)" },
       { cls: "ok", text: "Bound commit 2982e63cb691 (tree=83650553ea17) -> cp-83650553ea17c417" }
@@ -754,14 +658,14 @@ agent-build-reuse project-state capture \\
       { cls: "ok", text: "CI restore: restored=true checkpoint=cp-83650553ea17c417 matchMode=EXACT_COMMIT artifacts=23 durationMs=3024" },
       { cls: "cmd", text: "$ ./gradlew :app:assembleDemoDebug --no-build-cache --no-daemon" },
       { cls: "ok", text: "BUILD SUCCESSFUL in 22s" },
-      { cls: "ok", text: "551 actionable tasks: 2 executed, 549 up-to-date  (99.6% UP-TO-DATE!)" },
+      { cls: "ok", text: "551 actionable tasks: 2 executed, 549 up-to-date  (99.6% UP-TO-DATE)" },
       { cls: "ok", text: "Total CI time: 25.8 s  (-82.9% vs 150.7 s clean, -25.0% vs 34.4 s warm HTTP cache)" }
     ],
     prmerge: [
       { cls: "cmd", text: "$ git log --oneline -n 2" },
       { cls: "dim", text: "a91f402 Synthetic GitHub PR merge commit (HEAD^2 edits SettingsViewModel.kt)" },
       { cls: "cmd", text: "$ agent-build-reuse restore --commit HEAD --fallback-ancestors 5 ..." },
-      { cls: "warn", text: "Exact commit miss -> walking PR merge parent HEAD^2 -> matched 2982e63cb691" },
+      { cls: "note", text: "Exact commit miss -> walking PR merge parent HEAD^2 -> matched 2982e63cb691" },
       { cls: "ok", text: "CI restore: restored=true matchMode=ANCESTOR_FALLBACK artifacts=23 durationMs=3734" },
       { cls: "cmd", text: "$ ./gradlew :app:assembleDemoDebug --no-build-cache --no-daemon" },
       { cls: "dim", text: "> Task :feature:settings:impl:compileDemoDebugKotlin (incremental)" },
@@ -776,7 +680,7 @@ agent-build-reuse project-state capture \\
     termTimers.forEach((t) => clearTimeout(t));
     termTimers = [];
     const lines = TERMINAL_SCENES[sceneKey] || TERMINAL_SCENES.restore;
-    document.querySelectorAll(".term-tab").forEach((btn) => {
+    document.querySelectorAll(".log-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.term === sceneKey);
     });
     const body = document.getElementById("term-body");
@@ -785,71 +689,21 @@ agent-build-reuse project-state capture \\
     lines.forEach((line, idx) => {
       const tid = setTimeout(() => {
         const div = document.createElement("div");
-        div.className = `term-line ${line.cls}`;
+        div.className = `log-line ${line.cls}`;
         div.textContent = line.text;
         body.appendChild(div);
-        if (idx === lines.length - 1) {
-          const cur = document.createElement("span");
-          cur.className = "cursor-blink";
-          div.appendChild(cur);
-        }
         body.scrollTop = body.scrollHeight;
-      }, idx * 240);
+      }, idx * 210);
       termTimers.push(tid);
     });
   }
 
   // ---------------------------------------------------------------------------
-  // 5. KPI Count-Up + Scroll Reveal
-  // ---------------------------------------------------------------------------
-  function animateCounters() {
-    document.querySelectorAll("[data-count]").forEach((el) => {
-      const target = parseFloat(el.dataset.count);
-      const decimals = parseInt(el.dataset.decimals || "0", 10);
-      const suffix = el.dataset.suffix || "";
-      const prefix = el.dataset.prefix || "";
-      const duration = 900;
-      const start = performance.now();
-      function step(now) {
-        const p = Math.min(1, (now - start) / duration);
-        const eased = 1 - Math.pow(1 - p, 3);
-        const val = target * eased;
-        el.textContent = `${prefix}${val.toFixed(decimals)}${suffix}`;
-        if (p < 1) requestAnimationFrame(step);
-      }
-      requestAnimationFrame(step);
-    });
-  }
-
-  function initReveal() {
-    const els = document.querySelectorAll(".reveal");
-    if (!("IntersectionObserver" in window)) {
-      els.forEach((e) => e.classList.add("visible"));
-      return;
-    }
-    const obs = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((e) => {
-          if (e.isIntersecting) {
-            e.target.classList.add("visible");
-            obs.unobserve(e.target);
-          }
-        });
-      },
-      { threshold: 0.08 }
-    );
-    els.forEach((e) => obs.observe(e));
-  }
-
-  // ---------------------------------------------------------------------------
-  // 6. Wire up listeners + expose window.abrDemo for shot-scraper storyboards
+  // 6. Wire up interactions
   // ---------------------------------------------------------------------------
   document.addEventListener("DOMContentLoaded", () => {
-    document.querySelectorAll(".stage-pill").forEach((btn) => {
+    document.querySelectorAll(".stage-col").forEach((btn) => {
       btn.addEventListener("click", () => setPipelineStage(btn.dataset.stage));
-    });
-    document.querySelectorAll(".bench-tab").forEach((btn) => {
-      btn.addEventListener("click", () => renderBenchmark(btn.dataset.bench));
     });
     document.querySelectorAll(".race-tab").forEach((btn) => {
       btn.addEventListener("click", () => startRace(btn.dataset.race));
@@ -858,10 +712,16 @@ agent-build-reuse project-state capture \\
     if (replayBtn) {
       replayBtn.addEventListener("click", () => startRace(currentRaceKey));
     }
+    document.querySelectorAll(".bench-tab").forEach((btn) => {
+      btn.addEventListener("click", () => renderBenchmark(btn.dataset.bench));
+    });
+    document.querySelectorAll(".chapter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => selectChapter(btn.dataset.chapter));
+    });
     document.querySelectorAll(".qs-tab").forEach((btn) => {
       btn.addEventListener("click", () => selectQuickstartTab(btn.dataset.qs));
     });
-    document.querySelectorAll(".term-tab").forEach((btn) => {
+    document.querySelectorAll(".log-tab").forEach((btn) => {
       btn.addEventListener("click", () => playTerminal(btn.dataset.term));
     });
     const copyBtn = document.getElementById("qs-copy-btn");
@@ -870,25 +730,24 @@ agent-build-reuse project-state capture \\
         const text = document.getElementById("qs-code")?.textContent || "";
         if (navigator.clipboard) {
           navigator.clipboard.writeText(text).then(() => {
-            copyBtn.textContent = "Copied!";
-            setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+            copyBtn.textContent = "Copied";
+            setTimeout(() => (copyBtn.textContent = "Copy"), 1400);
           });
         }
       });
     }
 
-    animateCounters();
-    initReveal();
     setPipelineStage("agent");
-    renderBenchmark("nowinandroid");
     startRace("nowinandroid");
+    renderBenchmark("nowinandroid");
     selectQuickstartTab("ci");
     playTerminal("restore");
 
     window.abrDemo = {
       setPipelineStage,
-      renderBenchmark,
       startRace,
+      renderBenchmark,
+      selectChapter,
       selectQuickstartTab,
       playTerminal
     };
