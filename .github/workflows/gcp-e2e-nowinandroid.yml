@@ -61,7 +61,7 @@ jobs:
             cat gradle/wrapper/gradle-wrapper.properties >&2
             exit 1
           fi
-          NS="nia-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          NS="default"
 
           echo "nia_sha=${NIA_SHA}" >> "$GITHUB_OUTPUT"
           echo "gradle_version=${GRADLE_VER}" >> "$GITHUB_OUTPUT"
