@@ -1,0 +1,35 @@
+output: site/videos/quickstart-workflow.webm
+url: http://127.0.0.1:8765/
+server: python3 -m http.server 8765 --directory site
+viewport:
+  width: 1280
+  height: 720
+cursor:
+  visible: true
+  clicks: true
+  color: "#34d399"
+wait_for: "#quickstart"
+wait: 0.6
+scenes:
+  - name: Step 1 - Deploy Ephemeral GCP Stack
+    do:
+      - scroll: { to: "#quickstart", duration: 0.7 }
+      - click: "button.qs-tab[data-qs='gcp']"
+      - click: "button.term-tab[data-term='deploy']"
+      - pause: 2.8
+  - name: Step 2 - Remote Agent Sharded Capture
+    do:
+      - click: "button.qs-tab[data-qs='agent']"
+      - click: "button.term-tab[data-term='capture']"
+      - pause: 2.8
+  - name: Step 3 - GitHub Actions Keyless OIDC Restore
+    do:
+      - click: "button.qs-tab[data-qs='ci']"
+      - click: "button.term-tab[data-term='restore']"
+      - pause: 2.8
+      - screenshot: site/videos/quickstart-workflow.png
+      - pause: 0.8
+  - name: Step 4 - PR Merge Ancestor Fallback
+    do:
+      - click: "button.term-tab[data-term='prmerge']"
+      - pause: 3.0

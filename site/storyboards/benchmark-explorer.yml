@@ -1,0 +1,31 @@
+output: site/videos/benchmark-explorer.webm
+url: http://127.0.0.1:8765/
+server: python3 -m http.server 8765 --directory site
+viewport:
+  width: 1280
+  height: 720
+cursor:
+  visible: true
+  clicks: true
+  color: "#38bdf8"
+wait_for: "#benchmarks"
+wait: 0.6
+scenes:
+  - name: android/nowinandroid Benchmarks
+    do:
+      - scroll: { to: "#benchmarks", duration: 0.7 }
+      - pause: 1.4
+      - screenshot: site/videos/benchmark-explorer.png
+      - pause: 1.2
+  - name: 200-Module JVM Scale
+    do:
+      - click: "button.bench-tab[data-bench='jvm200']"
+      - pause: 2.4
+  - name: 120-Module JVM Scale
+    do:
+      - click: "button.bench-tab[data-bench='jvm120']"
+      - pause: 2.4
+  - name: CAS & Restore Scale Evolution
+    do:
+      - click: "button.bench-tab[data-bench='evolution']"
+      - pause: 2.6

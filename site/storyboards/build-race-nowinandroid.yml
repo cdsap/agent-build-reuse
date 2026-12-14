@@ -1,0 +1,35 @@
+output: site/videos/build-race-nowinandroid.webm
+url: http://127.0.0.1:8765/
+server: python3 -m http.server 8765 --directory site
+viewport:
+  width: 1280
+  height: 720
+cursor:
+  visible: true
+  clicks: true
+  color: "#34d399"
+wait_for: "#pipeline"
+wait: 0.8
+scenes:
+  - name: Hero & Architecture Flow
+    do:
+      - scroll: { to: "#pipeline", duration: 0.7 }
+      - pause: 0.8
+      - click: "button.stage-pill[data-stage='gcp']"
+      - pause: 1.4
+      - click: "button.stage-pill[data-stage='ci']"
+      - pause: 1.4
+      - click: "button.stage-pill[data-stage='pr']"
+      - pause: 1.2
+  - name: Live android/nowinandroid Build Race
+    do:
+      - scroll: { to: "#race", duration: 0.8 }
+      - pause: 0.5
+      - click: "#race-replay-btn"
+      - pause: 2.2
+      - screenshot: site/videos/build-race-nowinandroid.png
+      - pause: 5.5
+  - name: Quick Switch to 200-Module JVM Race
+    do:
+      - click: "button.race-tab[data-race='jvm200']"
+      - pause: 4.5
