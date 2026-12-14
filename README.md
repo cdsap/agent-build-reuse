@@ -36,15 +36,16 @@ Measured with [`cdsap/ProjectGenerator`](https://github.com/cdsap/ProjectGenerat
 
 ### Live GCP Cloud Run + GCS + GitHub Actions E2E ([Full Report](docs/benchmarks/live-gcp-github-actions-e2e.md))
 
-Validated end-to-end across ephemeral GCP Cloud Run v2 + GCS stacks (`us-central1`) and fresh GitHub Actions `ubuntu-latest` runners (empty `~/.gradle`, keyless RS256 GitHub OIDC auth, HMAC-SHA256 signed manifests):
+Validated end-to-end across ephemeral GCP Cloud Run v2 + GCS stacks (`us-central1`) and GitHub Actions `ubuntu-latest` runners using official `gradle/actions/setup-gradle@v6`, prebuilt [`v0.1.0`](https://github.com/cdsap/agent-build-reuse/releases/tag/v0.1.0) static binaries (zero Go setup on CI consumers), keyless RS256 GitHub OIDC auth, and HMAC-SHA256 signed manifests:
 
-| Scenario | Cold CI | Warm GCS `HttpBuildCache` | Keyless OIDC Checkpoint Restore + Gradle | WAN Capture / Restore | Outcomes |
-|---|---:|---:|---:|---:|---|
-| **120-module JVM (`ProjectGenerator`, `122` dirs, `14,756` files, `489` tasks) — `archive`** ([Run `49061073608`](https://github.com/cdsap/agent-build-reuse/actions/runs/49061073608)) | `127.2 s` | `109.7 s` (`246 EX / 122 FC`) | **`81.4 s`** (**-36.0%** vs cold, **-25.8%** vs HTTP cache) | **`2.75 s`** capture / **`2.54 s`** restore (`129` ZIPs, `14.5 MB`) | **`0 EX / 489 UTD`** |
-| **120-module JVM (`ProjectGenerator`, `14,756` files → `6,868` unique blobs) — `cas`** ([Run `49061987789`](https://github.com/cdsap/agent-build-reuse/actions/runs/49061987789)) | `101.2 s` | `100.9 s` (`246 EX / 122 FC`) | `106.4 s` (`71.4 s` Gradle + `35.0 s` raw CAS restore) | `29.3 s` 1st / **`7.38 s`** 2nd (`0` uploaded, 100% dedup) | **`0 EX / 489 UTD`** |
-| **4-module Kotlin/Gradle repo (`507` CAS blobs, concurrent 16-worker pool)** ([Run `48927329291`](https://github.com/cdsap/agent-build-reuse/actions/runs/48927329291) / [`48971664143`](https://github.com/cdsap/agent-build-reuse/actions/runs/48971664143)) | `53.0 s` | `35.0 s` (`1 EX / 5 FC`) | `52.6 s` (`0.62 s` `archive` restore) | `1.41 s` `archive` / `6.40 s` 1st & **`2.43 s`** 2nd `cas` (`8.27 s` OIDC restore, `7.5×`–`10.7×` vs sequential) | **`0 EX / 6 UTD`** |
+| Project & Transport | Clean (`setup-gradle`) | Warm GCS `HttpBuildCache` (`setup-gradle`) | ABR Keyless OIDC Restore + Gradle | WAN Capture / Restore | PR Merge +1 Edit (`ANCESTOR_FALLBACK`) | Outcomes (Exact / PR Merge) |
+|---|---:|---:|---:|---:|---:|---|
+| **120-module JVM — Sharded Archive** (`122` dirs, `14,757` files, `77.3 MB → 14.5 MB`, `--bundle-shards 16`) ([Run `49187575591`](https://github.com/cdsap/agent-build-reuse/actions/runs/49187575591)) | `67.0 s` | `42.5 s` (`246 EX / 122 FC`) | **`26.0 s`** (**-61.1%** vs clean, **-38.7%** vs HTTP cache) | **`2.69 s`** capture / **`0.92 s`** restore (`23` artifacts) | **`31.0 s`** (**-53.6%** vs clean) | **`0 EX / 489 UTD`** / `10 EX / 479 UTD` |
+| **120-module JVM — Batched Gzip CAS** (`14,754` files → `6,868` unique blobs, `28` batch PUTs / `27` batch GETs) ([Run `49188353845`](https://github.com/cdsap/agent-build-reuse/actions/runs/49188353845)) | `77.1 s` | `63.5 s` (`246 EX / 122 FC`) | **`52.3 s`** (**-32.2%** vs clean, **-17.6%** vs HTTP cache) | `10.5 s` 1st / **`0.85 s`** 2nd dedup / **`6.35 s`** restore | **`58.4 s`** (**-24.3%** vs clean) | **`0 EX / 489 UTD`** / `13 EX / 476 UTD` |
+| **200-module JVM — Sharded Archive** (`202` dirs, `24,434` files, `128.3 MB → 24.3 MB`, `--bundle-shards 16`) ([Run `49189187193`](https://github.com/cdsap/agent-build-reuse/actions/runs/49189187193)) | `106.6 s` | `109.8 s` (`406 EX / 202 FC`) | **`46.9 s`** (**-56.0%** vs clean, **-57.3%** vs HTTP cache) | **`2.76 s`** capture / **`1.97 s`** restore (`23` artifacts) | **`79.1 s`** (**-25.8%** vs clean) | **`0 EX / 809 UTD`** / `16 EX / 793 UTD` |
+| **200-module JVM — Batched Gzip CAS** (`24,434` files → `11,093` unique blobs, `3,229` cross-run dedup) ([Run `49190886797`](https://github.com/cdsap/agent-build-reuse/actions/runs/49190886797)) | `122.8 s` | `97.6 s` (`406 EX / 202 FC`) | **`77.9 s`** (**-36.6%** vs clean, **-20.2%** vs HTTP cache) | `13.5 s` 1st / **`1.73 s`** 2nd dedup / **`10.6 s`** restore | **`76.0 s`** (**-38.1%** vs clean) | **`0 EX / 809 UTD`** / `15 EX / 794 UTD` |
 
-> **Transport takeaway:** On ephemeral CI runners with no local blob cache, `--transport archive` (16-worker compressed ZIPs) restores **120 modules (`14,756` files) in `2.54 s`** (13.8× faster than raw file-by-file CAS restore) with a `20.9 MB` GCS footprint. Use `--transport cas` when frequent incremental producer uploads benefit from 100% `POST /cas/missing` file deduplication.
+> **Scale takeaways:** Pairing official `gradle/actions/setup-gradle@v6` with `--bundle-shards 16` and same-filesystem atomic staging restores **120 modules (`14,757` files) in `0.92 s`** (`26.0 s` total, **-61.1% vs clean**) and **200 modules (`24,434` files, `128.3 MB`) in `1.97 s`** (`46.9 s` total, **-56.0% vs clean / -57.3% vs warm HTTP cache**). Batched gzip CAS (`POST /cas/batch-put` & `/cas/batch-get` + server presence cache) cuts 120m CAS WAN restore **5.5×** (`35.0 s → 6.35 s`) and 2nd-capture 100% dedup **7.8×** (`6.61 s → 0.85 s`), while `--fallback-ancestors` restores parent checkpoints on synthetic GitHub PR merge commits (`10–16` tasks compiled incrementally vs `489–809` total).
 
 ## Build the Native Go Binaries
 
@@ -62,20 +63,20 @@ agent-build-reuse session start
 agent-build-reuse run -- ./gradlew :app:assemble --build-cache -PagentBuildReuse.stagingCache.enabled=true
 agent-build-reuse session status
 
-# 2. Capture, upload to Cloud Run + GCS, sign/publish checkpoint & bind HEAD commit
+# 2. Auto-discover Gradle modules + history, pack into 16 shards, upload to Cloud Run + GCS, sign & bind HEAD
 git commit -m "Implement feature"
 agent-build-reuse project-state capture \
   --repo org/repo --profile incremental-experimental --quiesce \
-  --path app/build --path .gradle/9.7.1/executionHistory --path .gradle/9.7.1/fileHashes \
-  --path .gradle/9.7.1/fileChanges --path .gradle/9.7.1/checksums --path .gradle/buildOutputCleanup \
+  --auto-discover-gradle --bundle-shards 16 \
   --remote "$ABR_SERVER_URL" --token "$ABR_PRODUCER_TOKEN" --signing-secret "$ABR_SIGNING_SECRET" \
   --publish-checkpoint --bind-commit HEAD
 
 # Optional: install Git hooks (preserves existing hooks & core.hooksPath; best-effort by default)
 agent-build-reuse hooks install
 
-# 3. Fresh CI checkout, before Gradle starts (read-only token, fail-open on missing/mismatch/outage)
-agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --remote "$ABR_SERVER_URL" --profile incremental-experimental --allow-experimental-history
+# 3. Fresh CI checkout (keyless OIDC or read-only token, PR merge-commit ancestor fallback, fail-open)
+agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ancestors 5 \
+  --remote "$ABR_SERVER_URL" --profile incremental-experimental --allow-experimental-history
 ./gradlew :app:assemble --build-cache
 ```
 
