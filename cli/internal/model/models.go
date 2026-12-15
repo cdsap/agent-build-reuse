@@ -186,9 +186,14 @@ type CacheEntry struct {
 }
 
 type CompatibilityRequirements struct {
+	BuildSystem               string            `json:"buildSystem,omitempty"`
 	GradleVersion             string            `json:"gradleVersion"`
 	JavaMajorVersion          string            `json:"javaMajorVersion"`
 	JavaVendor                string            `json:"javaVendor"`
+	XcodeVersion              string            `json:"xcodeVersion,omitempty"`
+	XcodeBuild                string            `json:"xcodeBuild,omitempty"`
+	SwiftVersion              string            `json:"swiftVersion,omitempty"`
+	SDKVersion                string            `json:"sdkVersion,omitempty"`
 	OSFamily                  string            `json:"osFamily"`
 	OSArch                    string            `json:"osArch"`
 	RequiresSameWorkspacePath bool              `json:"requiresSameWorkspacePath"`
