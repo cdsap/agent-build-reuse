@@ -30,8 +30,15 @@ jobs:
       - name: Test and build Go CLI & Cloud Run server
         working-directory: cli
         run: |
+          UNFMT="$(gofmt -l .)"
+          if [[ -n "$UNFMT" ]]; then
+            echo "Unformatted Go files:" >&2
+            echo "$UNFMT" >&2
+            exit 1
+          fi
           go vet ./...
-          go test -race -v ./...
+          go test -race -coverprofile=/tmp/abr-cover.out ./...
+          go tool cover -func=/tmp/abr-cover.out | tail -n 1
           go build -o ../build/bin/agent-build-reuse ./cmd/agent-build-reuse
           go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
 
