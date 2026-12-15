@@ -38,3 +38,40 @@ For Android multi-module benchmarking in Linux CI/containers:
 ```bash
 docker build -f benchmarks/docker/Dockerfile.android -t abr02-android .
 ```
+
+## Multi-commit Kotlin session (#109)
+
+`run_multi_commit_session.py` measures ten cumulative source edit sets (1–3 Kotlin
+files each), comparing sharded archive, batched HTTP CAS, and CAS with a persistent
+local restore cache. It builds a disposable multi-module project and verifies every
+restore against the producer's class-file hashes. No Git metadata is written.
+
+```bash
+python3 benchmarks/scripts/run_multi_commit_session.py \
+  --out benchmarks/results/session-run \
+  --gradle-user-home "$PWD/benchmarks/results/session-gradle-home"
+```
+
+Requires Go 1.24+, Python 3.10+, JDK 17, and access to download the pinned Gradle
+9.7.1/Kotlin 2.4.0 dependencies (or a preseeded disposable Gradle home and `--offline`).
+The output directory must not exist. The runner writes `results.json`, `report.md`,
+and `build.log`; it removes its temporary project, transport stores, and Go cache.
+The explicitly supplied Gradle home is retained for reruns. `--modules` (default 24,
+minimum 3) and `--files` (default 16 per module) control workload size.
+
+The small Go helper at `cli/benchmarks/multi-commit-session/` imports the production
+adapters, HTTP client/server, and disk-cache wrapper. Its position inside `cli/`
+is required by Go's internal-package import rules. It exposes only a temporary
+loopback server with public fixture authentication; no deployment or external
+account is used.
+
+Focused regression checks:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+  -s benchmarks/scripts/tests -p 'test_multi_commit_session.py'
+(cd cli && go test -race ./benchmarks/multi-commit-session)
+```
+
+See [the measured report](../docs/benchmarks/multi-commit-session-benchmark.md)
+for methodology, scope, and results.
