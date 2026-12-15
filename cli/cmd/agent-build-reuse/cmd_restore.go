@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/cli"
+	"github.com/cdsap/agent-build-reuse/cli/internal/gitid"
 	"github.com/cdsap/agent-build-reuse/cli/internal/projectstate"
 	"github.com/cdsap/agent-build-reuse/cli/internal/restore"
 	"github.com/cdsap/agent-build-reuse/cli/internal/store"
@@ -79,6 +80,12 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 	fallbackCommits := cli.FlagValues(args, "--fallback-commit")
 	onPathMismatch := strings.ToLower(cli.FlagValueOr(args, "--on-path-mismatch", "fail"))
 	downgradeOnPathMismatch := onPathMismatch == "downgrade-outputs-only" || onPathMismatch == "outputs-only"
+
+	if cli.HasFlag(args, "--normalize-git-mtimes") || compat.BuildSystem == "xcode" || compat.BuildSystem == "swiftpm" {
+		if n, err := gitid.NormalizeGitMtimes(workingDir); err == nil {
+			fmt.Fprintf(stdout, "Normalized Git tracked file mtimes: %d file(s)\n", n)
+		}
+	}
 
 	res := coord.RestoreForCheckedOutCommit(restore.CiRestoreOptions{
 		RepositoryID:                        repoID,

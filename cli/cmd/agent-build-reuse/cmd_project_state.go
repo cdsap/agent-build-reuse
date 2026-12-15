@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/cli"
+	"github.com/cdsap/agent-build-reuse/cli/internal/gitid"
 	"github.com/cdsap/agent-build-reuse/cli/internal/projectstate"
 	"github.com/cdsap/agent-build-reuse/cli/internal/store"
 )
@@ -110,6 +111,11 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			stopped := projectstate.QuiesceGradleDaemons(workingDir)
 			fmt.Fprintf(stdout, "Quiesced Gradle daemons before capture: stopped=%v\n", stopped)
 		}
+		if cli.HasFlag(rest, "--normalize-git-mtimes") {
+			if n, err := gitid.NormalizeGitMtimes(workingDir); err == nil {
+				fmt.Fprintf(stdout, "Normalized Git tracked file mtimes: %d file(s)\n", n)
+			}
+		}
 		capReq := projectstate.CaptureRequest{
 			WorkspaceDir:                          workingDir,
 			Profile:                               profile,
@@ -117,6 +123,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			AllowedLogicalPaths:                   paths,
 			RequireQuiescedHistory:                !cli.HasFlag(rest, "--skip-quiescence-check"),
 			IncludeKotlinIncrementalInOutputsOnly: cli.HasFlag(rest, "--include-kotlin-ic"),
+			PreserveMtimes:                        cli.HasFlag(rest, "--preserve-mtimes"),
 		}
 		var rep projectstate.CaptureReport
 		if transport == "cas" {

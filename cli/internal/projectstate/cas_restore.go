@@ -320,6 +320,10 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 		if rejectReason != "" {
 			return 0, 0, rejectReason
 		}
+		if entry.ModTimeUnixNano > 0 {
+			ts := time.Unix(0, entry.ModTimeUnixNano).UTC()
+			_ = os.Chtimes(dest, ts, ts)
+		}
 		totalBytes += n
 		if totalBytes > a.Limits.MaxUncompressedBytesPerArtifact {
 			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
