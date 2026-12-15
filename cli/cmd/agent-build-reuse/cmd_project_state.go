@@ -73,8 +73,37 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			}
 			paths = append(paths, discovered...)
 		}
+		if cli.HasFlag(rest, "--auto-discover-swiftpm") {
+			discovered, err := projectstate.DiscoverSwiftPMPaths(workingDir)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed auto-discovering SwiftPM paths:", err)
+				return 1
+			}
+			if !cli.HasFlag(rest, "--skip-quiescence-check") {
+				if err := projectstate.CheckXcodeQuiescence(filepath.Join(workingDir, ".build")); err != nil {
+					fmt.Fprintln(stderr, "SwiftPM quiescence check failed:", err)
+					return 1
+				}
+			}
+			paths = append(paths, discovered...)
+		}
+		if cli.HasFlag(rest, "--auto-discover-xcode") {
+			ddRel := cli.FlagValueOr(rest, "--derived-data-path", ".abr-derived-data")
+			discovered, err := projectstate.DiscoverXcodePaths(workingDir, ddRel)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed auto-discovering Xcode DerivedData paths:", err)
+				return 1
+			}
+			if !cli.HasFlag(rest, "--skip-quiescence-check") {
+				if err := projectstate.CheckXcodeQuiescence(filepath.Join(workingDir, filepath.FromSlash(ddRel))); err != nil {
+					fmt.Fprintln(stderr, "Xcode quiescence check failed:", err)
+					return 1
+				}
+			}
+			paths = append(paths, discovered...)
+		}
 		if len(paths) == 0 {
-			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, or --auto-discover-gradle is required")
+			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, or --auto-discover-xcode is required")
 			return 1
 		}
 		if cli.HasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {

@@ -48,17 +48,58 @@ func CheckArtifactCompatibility(
 	if strictProfile && !allowExperimentalHistory {
 		return "EXPERIMENTAL_HISTORY_NOT_ENABLED"
 	}
-	if req.GradleVersion != current.GradleVersion {
-		return fmt.Sprintf("INCOMPATIBLE_GRADLE_VERSION: expected=%s actual=%s", req.GradleVersion, current.GradleVersion)
-	}
-	if req.JavaMajorVersion != current.JavaMajorVersion {
-		return fmt.Sprintf("INCOMPATIBLE_JAVA_VERSION: expected=%s actual=%s", req.JavaMajorVersion, current.JavaMajorVersion)
-	}
 	if req.OSFamily != current.OSFamily || req.OSArch != current.OSArch {
 		return fmt.Sprintf("INCOMPATIBLE_OS_ARCH: expected=%s/%s actual=%s/%s", req.OSFamily, req.OSArch, current.OSFamily, current.OSArch)
 	}
 	if req.ExtraEnvironmentDigest != nil && (current.ExtraEnvironmentDigest == nil || *req.ExtraEnvironmentDigest != *current.ExtraEnvironmentDigest) {
 		return "INCOMPATIBLE_ENVIRONMENT_DIGEST"
+	}
+
+	reqBS := strings.ToLower(strings.TrimSpace(req.BuildSystem))
+	curBS := strings.ToLower(strings.TrimSpace(current.BuildSystem))
+	if reqBS == "" {
+		reqBS = "gradle"
+	}
+	if curBS == "" {
+		curBS = "gradle"
+	}
+	if reqBS != curBS {
+		return fmt.Sprintf("INCOMPATIBLE_BUILD_SYSTEM: expected=%s actual=%s", reqBS, curBS)
+	}
+
+	switch reqBS {
+	case "xcode":
+		if req.XcodeVersion != "" && req.XcodeVersion != current.XcodeVersion {
+			return fmt.Sprintf("INCOMPATIBLE_XCODE_VERSION: expected=%s actual=%s", req.XcodeVersion, current.XcodeVersion)
+		}
+		if req.XcodeBuild != "" && req.XcodeBuild != current.XcodeBuild {
+			return fmt.Sprintf("INCOMPATIBLE_XCODE_BUILD: expected=%s actual=%s", req.XcodeBuild, current.XcodeBuild)
+		}
+		if req.SwiftVersion != "" && req.SwiftVersion != current.SwiftVersion {
+			return fmt.Sprintf("INCOMPATIBLE_SWIFT_VERSION: expected=%s actual=%s", req.SwiftVersion, current.SwiftVersion)
+		}
+		if req.SDKVersion != "" && req.SDKVersion != current.SDKVersion {
+			return fmt.Sprintf("INCOMPATIBLE_SDK_VERSION: expected=%s actual=%s", req.SDKVersion, current.SDKVersion)
+		}
+		if req.RequiresSameWorkspacePath && (req.WorkspacePathDigest == nil || *req.WorkspacePathDigest != currentWorkspaceDigest) {
+			return "INCOMPATIBLE_WORKSPACE_PATH"
+		}
+		return ""
+	case "swiftpm":
+		if req.SwiftVersion != "" && req.SwiftVersion != current.SwiftVersion {
+			return fmt.Sprintf("INCOMPATIBLE_SWIFT_VERSION: expected=%s actual=%s", req.SwiftVersion, current.SwiftVersion)
+		}
+		if req.RequiresSameWorkspacePath && (req.WorkspacePathDigest == nil || *req.WorkspacePathDigest != currentWorkspaceDigest) {
+			return "INCOMPATIBLE_WORKSPACE_PATH"
+		}
+		return ""
+	}
+
+	if req.GradleVersion != current.GradleVersion {
+		return fmt.Sprintf("INCOMPATIBLE_GRADLE_VERSION: expected=%s actual=%s", req.GradleVersion, current.GradleVersion)
+	}
+	if req.JavaMajorVersion != current.JavaMajorVersion {
+		return fmt.Sprintf("INCOMPATIBLE_JAVA_VERSION: expected=%s actual=%s", req.JavaMajorVersion, current.JavaMajorVersion)
 	}
 	if strictProfile {
 		if req.JavaVendor != current.JavaVendor {
@@ -163,6 +204,21 @@ func isExcludedFile(rel string, isHistoryRoot, excludeKotlinIc bool) bool {
 		return true
 	}
 	if strings.Contains(rel, ".gradle/configuration-cache") {
+		return true
+	}
+	// Never capture nested .git metadata inside SwiftPM/Xcode checkouts or transient Xcode caches/logs.
+	if strings.Contains(rel, "/.git/") || strings.HasSuffix(rel, "/.git") || rel == ".git" {
+		return true
+	}
+	if strings.Contains(rel, "Index.noindex/") ||
+		strings.Contains(rel, "ModuleCache.noindex/") ||
+		strings.Contains(rel, "SDKStatCaches.noindex/") ||
+		strings.Contains(rel, "TextIndex.noindex/") ||
+		strings.Contains(rel, "/Previews/") ||
+		strings.HasPrefix(rel, "Logs/") || strings.Contains(rel, "/Logs/") {
+		return true
+	}
+	if name == "build.db-wal" || name == "build.db-shm" {
 		return true
 	}
 	if excludeKotlinIc && !isHistoryRoot && isKotlinIncrementalPath(rel) {
