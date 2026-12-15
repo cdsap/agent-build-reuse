@@ -1,0 +1,166 @@
+name: Benchmark android/nowinandroid Unit Tests & Test-Evidence Reuse (Zero-GCP)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nia_ref:
+        description: "Git branch, tag, or commit SHA in android/nowinandroid to test"
+        required: false
+        default: "2982e63cb691ad49cd009aab43dc206fee6699c2"
+      tasks:
+        description: "Unit-test Gradle task(s) in android/nowinandroid"
+        required: false
+        default: ":app:testDemoDebugUnitTest :feature:settings:impl:testDemoDebugUnitTest"
+
+permissions:
+  contents: read
+
+jobs:
+  producer-warm-unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      nia_sha: ${{ steps.clone.outputs.nia_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+          cache-cleanup: never
+
+      - name: Build CLI & clone pinned android/nowinandroid
+        id: clone
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          WORK_DIR="${RUNNER_TEMP}/nia-ut-producer"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$WORK_DIR"
+          cd "$WORK_DIR"
+          git fetch --quiet --depth=1 origin "${{ inputs.nia_ref || '2982e63cb691ad49cd009aab43dc206fee6699c2' }}"
+          git checkout --quiet FETCH_HEAD
+          echo "nia_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+      - name: Run unit tests, warm local build cache, and capture HMAC-signed test-evidence
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:testDemoDebugUnitTest :feature:settings:impl:testDemoDebugUnitTest' }}"
+          cd "${RUNNER_TEMP}/nia-ut-producer"
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --build-cache --no-daemon --max-workers=3 -PwarningsAsErrors=false --console=plain | tee /tmp/ut-prod.log
+          END_MS=$(date +%s%3N)
+          echo "UT_PRODUCER_MS=$((END_MS - START_MS))"
+
+          "$RUNNER_TEMP/agent-build-reuse" test-evidence capture \
+            --repo "${{ github.repository }}" \
+            --task ":feature:settings:impl:testDemoDebugUnitTest" \
+            --junit-dir "feature/settings/impl/build/test-results/testDemoDebugUnitTest" \
+            --since-unix-ms "$START_MS" \
+            --signing-secret "ci-bench-secret" \
+            --out "${RUNNER_TEMP}/settings-evidence.json"
+
+          "$RUNNER_TEMP/agent-build-reuse" test-evidence verify \
+            --repo "${{ github.repository }}" \
+            --task ":feature:settings:impl:testDemoDebugUnitTest" \
+            --in "${RUNNER_TEMP}/settings-evidence.json" \
+            --signing-secret "ci-bench-secret"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: settings-test-evidence
+          path: ${{ runner.temp }}/settings-evidence.json
+
+  consumer-clean-unit-tests:
+    needs: [producer-warm-unit-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - name: Run Clean unit tests (--no-build-cache)
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:testDemoDebugUnitTest :feature:settings:impl:testDemoDebugUnitTest' }}"
+          DIR="${RUNNER_TEMP}/nia-ut-clean"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$DIR"
+          cd "$DIR"
+          git fetch --quiet --depth=1 origin "${{ needs.producer-warm-unit-tests.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then yes | "$SDKMANAGER" --licenses >/dev/null || true; fi
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --no-build-cache --no-daemon --max-workers=3 -PwarningsAsErrors=false --console=plain | tee /tmp/ut-clean.log
+          END_MS=$(date +%s%3N)
+          echo "UT_CLEAN_MS=$((END_MS - START_MS))"
+
+  consumer-local-cache-and-evidence-unit-tests:
+    needs: [producer-warm-unit-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - uses: actions/download-artifact@v7
+        with:
+          name: settings-test-evidence
+          path: ${{ runner.temp }}
+      - name: Run warm setup-gradle local build cache + test-evidence skip verification
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          TASKS="${{ inputs.tasks || ':app:testDemoDebugUnitTest :feature:settings:impl:testDemoDebugUnitTest' }}"
+          DIR="${RUNNER_TEMP}/nia-ut-local"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$DIR"
+          cd "$DIR"
+          git fetch --quiet --depth=1 origin "${{ needs.producer-warm-unit-tests.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then yes | "$SDKMANAGER" --licenses >/dev/null || true; fi
+
+          # 1. Warm setup-gradle local build cache run
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS --build-cache --no-daemon --max-workers=3 -PwarningsAsErrors=false --console=plain | tee /tmp/ut-local.log
+          END_MS=$(date +%s%3N)
+          echo "UT_LOCAL_CACHE_MS=$((END_MS - START_MS))"
+
+          # 2. Verify test-evidence export-init-script skips verified passing classes cleanly
+          "$RUNNER_TEMP/agent-build-reuse" test-evidence export-init-script \
+            --repo "${{ github.repository }}" \
+            --task ":feature:settings:impl:testDemoDebugUnitTest" \
+            --in "${RUNNER_TEMP}/settings-evidence.json" \
+            --signing-secret "ci-bench-secret" \
+            --out "${RUNNER_TEMP}/test-reuse.init.gradle.kts"
+          cat "${RUNNER_TEMP}/test-reuse.init.gradle.kts"
+          ./gradlew :feature:settings:impl:testDemoDebugUnitTest --rerun-tasks --no-build-cache --no-daemon --max-workers=3 \
+            -PwarningsAsErrors=false --init-script "${RUNNER_TEMP}/test-reuse.init.gradle.kts" --console=plain | tee /tmp/ut-skip.log
