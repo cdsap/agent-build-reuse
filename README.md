@@ -99,6 +99,7 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 - [Live GCP Cloud Run + GCS + GitHub Actions E2E Report (`android/nowinandroid` & 200-Module Scale)](docs/benchmarks/live-gcp-github-actions-e2e.md)
 - [Path-Relocation & Workspace-Path Analysis (Gradle 9.x)](docs/benchmarks/path-relocation-analysis.md)
 - [Multi-Commit Coding-Agent Session Benchmark (10 Commits: Archive vs CAS)](docs/benchmarks/multi-commit-session-benchmark.md)
+- [Xcode & SwiftPM Build Reuse Spike Report (Apple Silicon `llbuild`)](docs/benchmarks/xcode-swiftpm-spike.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
 
 ## Development & Validation
