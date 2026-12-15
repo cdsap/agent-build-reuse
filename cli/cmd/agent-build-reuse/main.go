@@ -46,6 +46,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleAgentEvent(args[1:], workingDir, stateDir, sessionStore, stdout, stderr)
 	case "restore":
 		return handleCiRestore(args[1:], workingDir, stateDir, stdout)
+	case "test-evidence":
+		return handleTestEvidence(args[1:], workingDir, stateDir, stdout, stderr)
 	default:
 		printUsage(stdout)
 		return 1
@@ -77,6 +79,7 @@ Usage:
   agent-build-reuse hooks [install|uninstall|pre-commit|post-commit|pre-push] [options]
   agent-build-reuse agent-event --adapter [codex|claude-code] --event [STOP|...]
   agent-build-reuse restore --commit <sha> [--remote <url>] [--profile outputs-only]
+  agent-build-reuse test-evidence [capture|verify|export-init-script] [options]
   agent-build-reuse version
 `, model.CLIVersion, model.SchemaVersionV1)
 }
