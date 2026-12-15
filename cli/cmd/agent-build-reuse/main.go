@@ -48,6 +48,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleCiRestore(args[1:], workingDir, stateDir, stdout)
 	case "test-evidence":
 		return handleTestEvidence(args[1:], workingDir, stateDir, stdout, stderr)
+	case "init":
+		return handleInit(args[1:], workingDir, stdout, stderr)
 	default:
 		printUsage(stdout)
 		return 1
@@ -80,6 +82,7 @@ Usage:
   agent-build-reuse agent-event --adapter [codex|claude-code] --event [STOP|...]
   agent-build-reuse restore --commit <sha> [--remote <url>] [--profile outputs-only]
   agent-build-reuse test-evidence [capture|verify|export-init-script] [options]
+  agent-build-reuse init [--backend cloudrun|gcs|s3] [--remote <url>] [--write-ci] [--write-agent-guide] [--install-hooks]
   agent-build-reuse version
 `, model.CLIVersion, model.SchemaVersionV1)
 }
