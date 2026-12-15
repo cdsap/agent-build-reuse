@@ -467,6 +467,7 @@ code {
 
 .tag-pine { background: var(--pine-tint); color: var(--pine); }
 .tag-ochre { background: var(--ochre-tint); color: var(--ochre); }
+.tag-slate { background: #eef1f5; color: #3f4e60; }
 .tag-rust { background: var(--rust-tint); color: var(--rust); }
 .tag-cobalt { background: var(--cobalt-tint); color: var(--cobalt); }
 
@@ -498,6 +499,7 @@ code {
 }
 
 .tw-bar-main.abr { background: var(--pine); }
+.tw-bar-main.local { background: #5b6c7f; }
 .tw-bar-main.http { background: var(--ochre-fill); }
 .tw-bar-main.pr { background: #3b82f6; }
 .tw-bar-main.clean { background: var(--rust); }
@@ -799,6 +801,7 @@ code {
 
 .c-clean { background: var(--rust); }
 .c-http { background: var(--ochre-fill); }
+.c-local { background: #5b6c7f; }
 .c-restore { background: var(--cobalt); }
 .c-abr { background: var(--pine); }
 .c-pr { background: #3b82f6; }

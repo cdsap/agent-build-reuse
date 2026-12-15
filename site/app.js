@@ -34,25 +34,37 @@
         {
           id: "abr",
           title: "ABR Keyless OIDC Restore",
-          tag: "5.8× vs clean · -25.0% vs cache",
+          tag: "5.8× vs clean · -16.8% vs local",
           tagCls: "tag-pine",
           cls: "abr",
           restoreSec: 3.02,
           totalSec: 25.8,
           finalStatus: "549 UP-TO-DATE · 2 EX",
-          sub: "3.02s direct GCS restore + 22.8s Gradle",
+          sub: "3.02s direct GCS restore + 22.8s Gradle (84.9 MiB)",
           winner: true
         },
         {
+          id: "local",
+          title: "Warm setup-gradle@v6 Local Cache",
+          tag: "CI-to-CI · 317 FROM-CACHE",
+          tagCls: "tag-slate",
+          cls: "local",
+          restoreSec: 3.22,
+          totalSec: 31.0,
+          finalStatus: "317 FC · 234 EX",
+          sub: "3.22s GH Cache restore (207 MB) + 27.8s Gradle",
+          winner: false
+        },
+        {
           id: "http",
-          title: "Warm GCS HttpBuildCache",
-          tag: "317 FROM-CACHE",
+          title: "Warm Remote GCS HttpBuildCache",
+          tag: "Remote · 317 FROM-CACHE",
           tagCls: "tag-ochre",
           cls: "http",
           restoreSec: 0,
           totalSec: 34.4,
           finalStatus: "317 FC · 234 EX",
-          sub: "234 non-cacheable Android tasks still ran",
+          sub: "234 non-cacheable Android tasks + WAN GETs",
           winner: false
         },
         {
@@ -237,7 +249,7 @@
             statEl.textContent = l.finalStatus;
             statEl.className = l.winner ? "tw-lane-status done-win" : "tw-lane-status";
           } else if (l.restoreSec > 0 && cur < l.restoreSec) {
-            statEl.textContent = "restoring shards…";
+            statEl.textContent = l.id === "local" ? "restoring cache…" : "restoring shards…";
           } else {
             statEl.textContent = "running Gradle…";
           }
@@ -264,28 +276,30 @@
       maxSeconds: 155,
       bars: [
         { label: "Clean CI (setup-gradle@v6, --no-build-cache)", total: 150.7, restore: 0, cls: "c-clean", val: "150.7 s · baseline" },
-        { label: "Warm GCS HttpBuildCache (setup-gradle@v6)", total: 34.4, restore: 0, cls: "c-http", val: "34.4 s · -77.2%" },
-        { label: "ABR Keyless OIDC Sharded Restore (v0.1.2, 16 shards)", total: 25.8, restore: 3.02, cls: "c-abr", val: "25.8 s · -82.9% / -25.0% vs HTTP" }
+        { label: "Warm Remote GCS HttpBuildCache (setup-gradle@v6)", total: 34.4, restore: 0, cls: "c-http", val: "34.4 s · -77.2%" },
+        { label: "Warm setup-gradle@v6 Local Build Cache (GH Cache)", total: 31.0, restore: 3.22, cls: "c-local", val: "31.0 s · 3.22s restore + 27.8s Gradle" },
+        { label: "ABR Keyless OIDC Sharded Restore (v0.1.2, 16 shards)", total: 25.8, restore: 3.02, cls: "c-abr", val: "25.8 s · -16.8% vs local / -25.0% vs remote" }
       ],
       tasks: [
         { label: "Clean CI (exact commit)", ex: 551, fc: 0, utd: 0 },
-        { label: "Warm HTTP Cache (exact commit)", ex: 234, fc: 317, utd: 0 },
+        { label: "Warm Remote HTTP Cache (exact commit)", ex: 234, fc: 317, utd: 0 },
+        { label: "Warm setup-gradle Local Cache (exact commit)", ex: 234, fc: 317, utd: 0 },
         { label: "ABR Exact Restore (exact commit)", ex: 2, fc: 0, utd: 549 }
       ],
       prNote: {
-        label: "Separate Workload · PR Merge + 1 Kotlin Edit (ANCESTOR_FALLBACK)",
-        desc: "Not compared directly against the unchanged-commit 3-way bars above. Mutates <code>SettingsViewModel.kt</code> on a synthetic GitHub PR merge commit, walks <code>HEAD^2</code> to restore the parent checkpoint, and incrementally recompiles only <code>:feature:settings:impl</code> + <code>:app</code>.",
+        label: "Separate Workload · PR Merge + 1 Kotlin Edit (Apples-to-Apples)",
+        desc: "Mutates <code>SettingsViewModel.kt</code> on a synthetic GitHub PR merge commit. <strong>ABR</strong> (<code>ANCESTOR_FALLBACK</code>) finishes in <strong>50.6 s</strong> (<code>19 EX / 532 UTD</code>) vs <strong>59.1 s</strong> (<code>4.11 s</code> GH Cache restore + <code>55.0 s</code> Gradle, <code>244 EX / 307 FC</code>) with <code>setup-gradle@v6</code> local build cache (<a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49445692942\" target=\"_blank\" rel=\"noopener\">Run #49445692942 ↗</a>).",
         stats: [
-          { val: "50.6 s", sub: "total (-66.4% vs clean)" },
+          { val: "50.6 s", sub: "ABR vs 59.1 s local (-14.5%)" },
           { val: "3.73 s", sub: "WAN restore" },
           { val: "532 / 551", sub: "UP-TO-DATE (96.6%)" }
         ]
       },
       facts: [
-        "<strong>Why ABR beat Warm HTTP Cache by 25.0%:</strong> Remote Build Cache still executed <strong>234 non-cacheable Android tasks</strong> (resource merging, DEX, JAR packaging). ABR turned <strong>549 / 551 tasks (99.6%) UP-TO-DATE</strong>.",
+        "<strong>Why ABR beats BOTH Remote HTTP Cache (-25.0%) and Local setup-gradle Cache (-16.8%):</strong> Both caches hit the exact same <strong>317/551</strong> cacheable tasks and still execute <strong>234 non-cacheable Android tasks</strong> (resource merging, DEX, JAR packaging). ABR turns <strong>549 / 551 (99.6%) UP-TO-DATE</strong>.",
         "<strong>Only 2 tasks ran on exact commit:</strong> <code>:app:validateSigningDemoDebug</code> and <code>:app:packageDemoDebug</code> (signing with the runner's fresh <code>debug.keystore</code>).",
         "<strong>Direct GCS V4 Signed URL offload:</strong> The <strong>71.4 MiB</strong> <code>:app/build</code> shard bypassed Cloud Run on upload and download (<code>directUploadUrls=1</code>, <code>directRedirects=1</code>) in <strong>3.02 s</strong>.",
-        "<strong>Smaller GCS footprint:</strong> <strong>84.87 MiB</strong> for ABR blobs (205.2 MB → 85.0 MB, 6,533 files) vs <strong>107.95 MiB</strong> for Gradle's native HTTP cache."
+        "<strong>Smaller footprint &amp; external agent reach:</strong> <strong>84.9 MiB</strong> in GCS vs <strong>107.95 MiB</strong> (GCS HTTP cache) and <strong>207 MB</strong> (2,300 entries in GitHub Actions Cache, CI-to-CI only; <a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49445692942\" target=\"_blank\" rel=\"noopener\">Run #49445692942</a>)."
       ]
     },
     jvm200: {
