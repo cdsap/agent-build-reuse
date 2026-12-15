@@ -124,7 +124,78 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 	if v := FlagValue(args, "--os-arch"); v != "" {
 		compat.OSArch = v
 	}
+	if v := strings.ToLower(strings.TrimSpace(FlagValue(args, "--build-system"))); v != "" {
+		compat.BuildSystem = v
+	} else if HasFlag(args, "--auto-discover-xcode") {
+		compat.BuildSystem = "xcode"
+	} else if HasFlag(args, "--auto-discover-swiftpm") {
+		compat.BuildSystem = "swiftpm"
+	}
+	if v := FlagValue(args, "--xcode-version"); v != "" {
+		compat.XcodeVersion = v
+	}
+	if v := FlagValue(args, "--xcode-build"); v != "" {
+		compat.XcodeBuild = v
+	}
+	if v := FlagValue(args, "--swift-version"); v != "" {
+		compat.SwiftVersion = v
+	}
+	if v := FlagValue(args, "--sdk-version"); v != "" {
+		compat.SDKVersion = v
+	}
+	if compat.BuildSystem == "xcode" {
+		if compat.XcodeVersion == "" || compat.XcodeBuild == "" {
+			v, b := DetectXcodeVersion()
+			if compat.XcodeVersion == "" {
+				compat.XcodeVersion = v
+			}
+			if compat.XcodeBuild == "" {
+				compat.XcodeBuild = b
+			}
+		}
+		if compat.SwiftVersion == "" {
+			compat.SwiftVersion = DetectSwiftVersion()
+		}
+	} else if compat.BuildSystem == "swiftpm" {
+		if compat.SwiftVersion == "" {
+			compat.SwiftVersion = DetectSwiftVersion()
+		}
+	}
 	return compat
+}
+
+// DetectXcodeVersion invokes `xcodebuild -version` and extracts (version, build), e.g. ("16.2", "16C5032a").
+func DetectXcodeVersion() (version, build string) {
+	out, err := exec.Command("xcodebuild", "-version").CombinedOutput()
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Xcode ") {
+			version = strings.TrimSpace(strings.TrimPrefix(line, "Xcode "))
+		} else if strings.HasPrefix(line, "Build version ") {
+			build = strings.TrimSpace(strings.TrimPrefix(line, "Build version "))
+		}
+	}
+	return version, build
+}
+
+// DetectSwiftVersion invokes `swift --version` and extracts the Swift version (e.g. "6.0.3").
+func DetectSwiftVersion() string {
+	out, err := exec.Command("swift", "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	text := string(out)
+	if idx := strings.Index(text, "Swift version "); idx >= 0 {
+		rest := text[idx+len("Swift version "):]
+		if end := strings.IndexAny(rest, " (\r\n"); end > 0 {
+			return strings.TrimSpace(rest[:end])
+		}
+		return strings.TrimSpace(rest)
+	}
+	return ""
 }
 
 func detectJavaMajor() string {

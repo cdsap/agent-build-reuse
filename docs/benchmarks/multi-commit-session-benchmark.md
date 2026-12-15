@@ -147,3 +147,13 @@ Cross-commit byte deduplication (commits 2–10; excludes manifests):
 
 - cas: 99.45%
 - cas-local: 99.45%
+
+## Separate synthetic-output CLI benchmark
+
+The [shell runner](../../benchmarks/multi-commit-session/run-multi-commit-bench.sh)
+uses 100 modules with 120 synthetic output files per module and ten actual Git
+commits in temporary workspaces. It compares archive and CAS through the CLI,
+including checkpoint publication and restores into fresh clones, with a persistent
+local CAS cache for the cached restore variant. It does not compile Kotlin sources.
+Its workload and timing boundaries differ from the adapter benchmark above; the
+measurements in this report apply only to the Python runner.

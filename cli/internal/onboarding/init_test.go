@@ -92,3 +92,26 @@ func TestRunInitDryRunWriteAndIdempotentUpsert(t *testing.T) {
 		t.Fatalf("AGENTS.md upsert not idempotent:\n%s", agentsStr)
 	}
 }
+
+func TestDetectXcodeAndSwiftPMProjects(t *testing.T) {
+	spmDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(spmDir, "Package.swift"), []byte("// swift-tools-version: 5.9\n"), 0o644)
+	spmInfo := DetectProject(spmDir)
+	if spmInfo.BuildSystem != "swiftpm" || spmInfo.DefaultTasks != "swift build" {
+		t.Fatalf("expected swiftpm detection, got %+v", spmInfo)
+	}
+	res, err := Run(InitOptions{WorkingDir: spmDir, RepositoryID: "acme/swift-kit", RemoteURL: "gs://bucket", DryRun: true, WriteCI: true, WriteAgentGuide: true})
+	if err != nil {
+		t.Fatalf("swiftpm init: %v", err)
+	}
+	if !strings.Contains(res.CIWorkflow, "runs-on: macos-15") || !strings.Contains(res.CIWorkflow, "agent-build-reuse-darwin-arm64") || !strings.Contains(res.CIWorkflow, "--normalize-git-mtimes") {
+		t.Fatalf("unexpected swiftpm CI workflow:\n%s", res.CIWorkflow)
+	}
+
+	xcDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(xcDir, "MyApp.xcodeproj"), 0o755)
+	xcInfo := DetectProject(xcDir)
+	if xcInfo.BuildSystem != "xcode" || !strings.Contains(xcInfo.DefaultTasks, "xcodebuild") {
+		t.Fatalf("expected xcode detection, got %+v", xcInfo)
+	}
+}

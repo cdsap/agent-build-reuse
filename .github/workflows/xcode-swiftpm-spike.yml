@@ -1,0 +1,317 @@
+name: Xcode & SwiftPM Spike E2E Benchmark (macos-15 Apple Silicon)
+
+on:
+  workflow_dispatch:
+    inputs:
+      modules:
+        description: "Number of Swift library modules to generate"
+        required: false
+        default: "25"
+      files_per_module:
+        description: "Number of Swift source files per module"
+        required: false
+        default: "12"
+
+permissions:
+  contents: read
+
+env:
+  FIXED_WS: /tmp/abr-workspace/swift-app
+
+jobs:
+  # 1. Producer on macos-15: generates a deterministic 25-module (300-file) Swift project,
+  #    builds with both SwiftPM (`swift build`) and Xcode (`xcodebuild -derivedDataPath`),
+  #    and captures verified ABR checkpoints for both build systems.
+  producer-macos15:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+
+      - name: Build native arm64 agent-build-reuse CLI & inspect macOS toolchain
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          xcodebuild -version
+          swift --version
+
+      - name: Generate deterministic 25-module Swift project in fixed workspace & commit
+        run: |
+          set -euo pipefail
+          rm -rf "$FIXED_WS"
+          mkdir -p "$FIXED_WS"
+          python3 - "$FIXED_WS" "${{ inputs.modules || '25' }}" "${{ inputs.files_per_module || '12' }}" <<'PY'
+          import os, sys
+          root, n_mods, n_files = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          targets = []
+          deps = []
+          for m in range(1, n_mods + 1):
+              name = f"Mod{m:02d}"
+              deps.append(f'"{name}"')
+              mod_deps = [f'"Mod{m-1:02d}"'] if m > 1 and m % 5 != 1 else []
+              dep_str = ", ".join(mod_deps)
+              targets.append(f'        .target(name: "{name}", dependencies: [{dep_str}]),')
+              src_dir = os.path.join(root, "Sources", name)
+              os.makedirs(src_dir, exist_ok=True)
+              for f in range(1, n_files + 1):
+                  imp = f"import Mod{m-1:02d}\n" if mod_deps else ""
+                  prev_call = f" + Mod{m-1:02d}File{f:02d}.compute(x)" if mod_deps else ""
+                  code = (
+                      f"{imp}public struct {name}File{f:02d}: Sendable {{\n"
+                      f"    public static func compute(_ x: Int) -> Int {{\n"
+                      f"        var acc = x &+ {m * 100 + f}\n"
+                      f"        for i in 1...16 {{ acc = (acc &* 31) ^ (i &+ {f}) }}\n"
+                      f"        return acc{prev_call}\n"
+                      f"    }}\n"
+                      f"}}\n"
+                  )
+                  with open(os.path.join(src_dir, f"{name}File{f:02d}.swift"), "w") as fp:
+                      fp.write(code)
+
+          app_dir = os.path.join(root, "Sources", "SwiftApp")
+          os.makedirs(app_dir, exist_ok=True)
+          imports = "\n".join(f"import Mod{m:02d}" for m in range(1, n_mods + 1))
+          calls = " &+ ".join(f"Mod{m:02d}File01.compute(42)" for m in range(1, n_mods + 1))
+          with open(os.path.join(app_dir, "main.swift"), "w") as fp:
+              fp.write(f"{imports}\nprint(\"ABR_SWIFT_RESULT=\\({calls})\")\n")
+
+          pkg = (
+              "// swift-tools-version: 5.9\n"
+              "import PackageDescription\n\n"
+              "let package = Package(\n"
+              "    name: \"SwiftApp\",\n"
+              "    platforms: [.macOS(.v13)],\n"
+              "    products: [.executable(name: \"SwiftApp\", targets: [\"SwiftApp\"])],\n"
+              "    targets: [\n"
+              + "\n".join(targets) + "\n"
+              + f'        .executableTarget(name: "SwiftApp", dependencies: [{", ".join(deps)}]),\n'
+              + "    ]\n"
+              + ")\n"
+          )
+          with open(os.path.join(root, "Package.swift"), "w") as fp:
+              fp.write(pkg)
+          with open(os.path.join(root, ".gitignore"), "w") as fp:
+              fp.write(".build/\n.abr-derived-data/\n.agent-build-reuse/\n")
+          PY
+
+          cd "$FIXED_WS"
+          git init -q
+          git config user.name "abr-spike"
+          git config user.email "abr-spike@example.com"
+          git add .
+          GIT_AUTHOR_DATE="2026-01-15T12:00:00Z" GIT_COMMITTER_DATE="2026-01-15T12:00:00Z" \
+            git commit -q -m "Initial 25-module Swift project"
+
+          # Create bare repo bundle so consumer macos-15 jobs clone the exact same commits
+          git bundle create "${RUNNER_TEMP}/swift-app.bundle" --all
+
+      - name: Normalize source mtimes, build with SwiftPM & Xcode, and capture ABR checkpoints
+        run: |
+          set -euo pipefail
+          cd "$FIXED_WS"
+          # Ensure git tracked mtimes match commit timestamp BEFORE building so llbuild records normalized mtimes!
+          python3 -c 'import subprocess, os; ts=1768478400; [os.utime(f, (ts, ts)) for f in subprocess.check_output(["git","ls-files"]).decode().splitlines()]'
+
+          # 1. SwiftPM build & capture
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build -v 2>&1 | tee /tmp/spm-prod.log | tail -n 25
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SPM_PRODUCER_MS=$((T1 - T0))"
+
+          C0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+            --repo "spike/swift-app" \
+            --namespace "swiftpm" \
+            --profile outputs-only \
+            --auto-discover-swiftpm \
+            --bundle-shards 8 \
+            --store-dir "${RUNNER_TEMP}/abr-store" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/spm-capture.log
+          C1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "SPM_CAPTURE_MS=$((C1 - C0))"
+
+          # 2. Real Xcode (xcodebuild + SWBBuildService + llbuild build.db) build & capture
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          xcodebuild -scheme SwiftApp -destination 'platform=macOS' \
+            -derivedDataPath "$FIXED_WS/.abr-derived-data" \
+            build 2>&1 | tee /tmp/xcode-prod.log | tail -n 25
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "XCODE_PRODUCER_MS=$((T1 - T0))"
+
+          C0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "$RUNNER_TEMP/agent-build-reuse" project-state capture \
+            --repo "spike/swift-app" \
+            --namespace "xcode" \
+            --profile outputs-only \
+            --auto-discover-xcode \
+            --derived-data-path ".abr-derived-data" \
+            --bundle-shards 8 \
+            --store-dir "${RUNNER_TEMP}/abr-store" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/xcode-capture.log
+          C1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          echo "XCODE_CAPTURE_MS=$((C1 - C0))"
+
+          du -sh "${RUNNER_TEMP}/abr-store"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos15-spike-bundle
+          path: |
+            ${{ runner.temp }}/agent-build-reuse
+            ${{ runner.temp }}/swift-app.bundle
+            ${{ runner.temp }}/abr-store
+
+  # 2. Fresh macos-15 consumer: Clean baseline for both SwiftPM and Xcode
+  consumer-clean-macos15:
+    needs: [producer-macos15]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: macos15-spike-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Run Clean SwiftPM & Xcode builds on fresh macos-15 runner
+        run: |
+          set -euo pipefail
+          rm -rf "$FIXED_WS"
+          git clone -q "${RUNNER_TEMP}/bundle/swift-app.bundle" "$FIXED_WS"
+          cd "$FIXED_WS"
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build 2>&1 | tee /tmp/spm-clean.log
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          SPM_COMPILES=$(grep -c 'Compiling ' /tmp/spm-clean.log || true)
+          echo "SPM_CLEAN_MS=$((T1 - T0)) SPM_CLEAN_COMPILES=${SPM_COMPILES}"
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          xcodebuild -scheme SwiftApp -destination 'platform=macOS' \
+            -derivedDataPath "$FIXED_WS/.abr-derived-data" \
+            build 2>&1 | tee /tmp/xcode-clean.log | tail -n 20
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          XC_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile) ' /tmp/xcode-clean.log || true)
+          echo "XCODE_CLEAN_MS=$((T1 - T0)) XCODE_CLEAN_COMPILES=${XC_COMPILES}"
+
+  # 3. Fresh macos-15 consumer: ABR Exact-Commit Restore & +1 Swift File Edit (SwiftPM + Xcode)
+  consumer-abr-restore-macos15:
+    needs: [producer-macos15]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: macos15-spike-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Test ABR Exact-Commit Restore (SwiftPM & Xcode) on fresh macos-15 runner
+        run: |
+          set -euo pipefail
+          chmod +x "${RUNNER_TEMP}/bundle/agent-build-reuse"
+          rm -rf "$FIXED_WS"
+          git clone -q "${RUNNER_TEMP}/bundle/swift-app.bundle" "$FIXED_WS"
+          mkdir -p "$FIXED_WS/.agent-build-reuse"
+          cp -R "${RUNNER_TEMP}/bundle/abr-store" "$FIXED_WS/.agent-build-reuse/store"
+          cd "$FIXED_WS"
+
+          # --- A. SwiftPM Exact-Commit Restore ---
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/bundle/agent-build-reuse" restore \
+            --repo "spike/swift-app" \
+            --namespace "swiftpm" \
+            --commit HEAD \
+            --profile outputs-only \
+            --build-system swiftpm \
+            --normalize-git-mtimes | tee /tmp/spm-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "restored=true" /tmp/spm-restore.log
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build 2>&1 | tee /tmp/spm-after.log
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          SPM_COMPILES=$(grep -c 'Compiling ' /tmp/spm-after.log || true)
+          echo "SPM_RESTORE_MS=$((R1 - R0)) SPM_BUILD_MS=$((B1 - B0)) SPM_TOTAL_MS=$((B1 - R0)) SPM_COMPILES=${SPM_COMPILES}"
+          # Verify restored executable runs (+x bit preserved!)
+          .build/arm64-apple-macosx/debug/SwiftApp
+
+          # --- B. Xcode (xcodebuild + DerivedData) Exact-Commit Restore ---
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/bundle/agent-build-reuse" restore \
+            --repo "spike/swift-app" \
+            --namespace "xcode" \
+            --commit HEAD \
+            --profile outputs-only \
+            --build-system xcode \
+            --normalize-git-mtimes | tee /tmp/xcode-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "restored=true" /tmp/xcode-restore.log
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          xcodebuild -scheme SwiftApp -destination 'platform=macOS' \
+            -derivedDataPath "$FIXED_WS/.abr-derived-data" \
+            build 2>&1 | tee /tmp/xcode-after.log | tail -n 25
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          XC_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile) ' /tmp/xcode-after.log || true)
+          echo "XCODE_RESTORE_MS=$((R1 - R0)) XCODE_BUILD_MS=$((B1 - B0)) XCODE_TOTAL_MS=$((B1 - R0)) XCODE_COMPILES=${XC_COMPILES}"
+
+      - name: Test ABR +1 Swift File Edit (ANCESTOR_FALLBACK) for SwiftPM & Xcode
+        run: |
+          set -euo pipefail
+          rm -rf "$FIXED_WS"
+          git clone -q "${RUNNER_TEMP}/bundle/swift-app.bundle" "$FIXED_WS"
+          mkdir -p "$FIXED_WS/.agent-build-reuse"
+          cp -R "${RUNNER_TEMP}/bundle/abr-store" "$FIXED_WS/.agent-build-reuse/store"
+          cd "$FIXED_WS"
+          git config user.name "abr-spike"
+          git config user.email "abr-spike@example.com"
+          printf '\npublic let abrPrMarker = 1\n' >> Sources/Mod25/Mod25File01.swift
+          git add Sources/Mod25/Mod25File01.swift
+          git commit -q -m "PR edit: 1 Swift file in Mod25"
+
+          # SwiftPM +1 edit
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/bundle/agent-build-reuse" restore \
+            --repo "spike/swift-app" \
+            --namespace "swiftpm" \
+            --commit HEAD \
+            --fallback-ancestors 3 \
+            --profile outputs-only \
+            --build-system swiftpm \
+            --normalize-git-mtimes | tee /tmp/spm-pr-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/spm-pr-restore.log
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          swift build 2>&1 | tee /tmp/spm-pr-build.log
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          SPM_PR_COMPILES=$(grep -c 'Compiling ' /tmp/spm-pr-build.log || true)
+          echo "SPM_PR_RESTORE_MS=$((R1 - R0)) SPM_PR_BUILD_MS=$((B1 - B0)) SPM_PR_TOTAL_MS=$((B1 - R0)) SPM_PR_COMPILES=${SPM_PR_COMPILES}"
+
+          # Xcode +1 edit
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/bundle/agent-build-reuse" restore \
+            --repo "spike/swift-app" \
+            --namespace "xcode" \
+            --commit HEAD \
+            --fallback-ancestors 3 \
+            --profile outputs-only \
+            --build-system xcode \
+            --normalize-git-mtimes | tee /tmp/xcode-pr-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/xcode-pr-restore.log
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          xcodebuild -scheme SwiftApp -destination 'platform=macOS' \
+            -derivedDataPath "$FIXED_WS/.abr-derived-data" \
+            build 2>&1 | tee /tmp/xcode-pr-build.log | tail -n 25
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          XC_PR_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile) ' /tmp/xcode-pr-build.log || true)
+          echo "XCODE_PR_RESTORE_MS=$((R1 - R0)) XCODE_PR_BUILD_MS=$((B1 - B0)) XCODE_PR_TOTAL_MS=$((B1 - R0)) XCODE_PR_COMPILES=${XC_PR_COMPILES}"

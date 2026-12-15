@@ -86,6 +86,7 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 ## Documentation
 
 - [CLI & Cloud Run Server Reference (`cli/`)](cli/README.md)
+- [Serverless Direct-Bucket Backends (`gs://` & `s3://`, Zero Cloud Run)](docs/serverless-direct-buckets.md)
 - [Ephemeral GCP Deployment Guide (Cloud Run + GCS + Terraform)](docs/gcp-ephemeral-deployment.md)
 - [GCP Terraform Module Reference (`infra/terraform/gcp/`)](infra/terraform/gcp/README.md)
 - [Sample GitHub Actions GCP Cloud Run Workflow](docs/examples/github-actions-gcp-cloudrun.yml)
@@ -96,6 +97,9 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 - [ABR-11 Selective Transfer & CAS Spike Report](docs/benchmarks/abr-11-selective-transfer-spike.md)
 - [ABR-13 ProjectGenerator Scale Benchmarks (JVM & Android)](docs/benchmarks/abr-13-projectgenerator-scale-benchmarks.md)
 - [Live GCP Cloud Run + GCS + GitHub Actions E2E Report (`android/nowinandroid` & 200-Module Scale)](docs/benchmarks/live-gcp-github-actions-e2e.md)
+- [Path-Relocation & Workspace-Path Analysis (Gradle 9.x)](docs/benchmarks/path-relocation-analysis.md)
+- [Multi-Commit Coding-Agent Session Benchmark (10 Commits: Archive vs CAS)](docs/benchmarks/multi-commit-session-benchmark.md)
+- [Xcode & SwiftPM Build Reuse Spike Report (Apple Silicon `llbuild`)](docs/benchmarks/xcode-swiftpm-spike.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
 
 ## Development & Validation

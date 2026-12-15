@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/cli"
+	"github.com/cdsap/agent-build-reuse/cli/internal/gitid"
 	"github.com/cdsap/agent-build-reuse/cli/internal/projectstate"
 	"github.com/cdsap/agent-build-reuse/cli/internal/store"
 )
@@ -73,13 +74,47 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			}
 			paths = append(paths, discovered...)
 		}
+		if cli.HasFlag(rest, "--auto-discover-swiftpm") {
+			discovered, err := projectstate.DiscoverSwiftPMPaths(workingDir)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed auto-discovering SwiftPM paths:", err)
+				return 1
+			}
+			if !cli.HasFlag(rest, "--skip-quiescence-check") {
+				if err := projectstate.CheckXcodeQuiescence(filepath.Join(workingDir, ".build")); err != nil {
+					fmt.Fprintln(stderr, "SwiftPM quiescence check failed:", err)
+					return 1
+				}
+			}
+			paths = append(paths, discovered...)
+		}
+		if cli.HasFlag(rest, "--auto-discover-xcode") {
+			ddRel := cli.FlagValueOr(rest, "--derived-data-path", ".abr-derived-data")
+			discovered, err := projectstate.DiscoverXcodePaths(workingDir, ddRel)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed auto-discovering Xcode DerivedData paths:", err)
+				return 1
+			}
+			if !cli.HasFlag(rest, "--skip-quiescence-check") {
+				if err := projectstate.CheckXcodeQuiescence(filepath.Join(workingDir, filepath.FromSlash(ddRel))); err != nil {
+					fmt.Fprintln(stderr, "Xcode quiescence check failed:", err)
+					return 1
+				}
+			}
+			paths = append(paths, discovered...)
+		}
 		if len(paths) == 0 {
-			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, or --auto-discover-gradle is required")
+			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, or --auto-discover-xcode is required")
 			return 1
 		}
 		if cli.HasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {
 			stopped := projectstate.QuiesceGradleDaemons(workingDir)
 			fmt.Fprintf(stdout, "Quiesced Gradle daemons before capture: stopped=%v\n", stopped)
+		}
+		if cli.HasFlag(rest, "--normalize-git-mtimes") {
+			if n, err := gitid.NormalizeGitMtimes(workingDir); err == nil {
+				fmt.Fprintf(stdout, "Normalized Git tracked file mtimes: %d file(s)\n", n)
+			}
 		}
 		capReq := projectstate.CaptureRequest{
 			WorkspaceDir:                          workingDir,
@@ -88,6 +123,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			AllowedLogicalPaths:                   paths,
 			RequireQuiescedHistory:                !cli.HasFlag(rest, "--skip-quiescence-check"),
 			IncludeKotlinIncrementalInOutputsOnly: cli.HasFlag(rest, "--include-kotlin-ic"),
+			PreserveMtimes:                        cli.HasFlag(rest, "--preserve-mtimes"),
 		}
 		var rep projectstate.CaptureReport
 		if transport == "cas" {
