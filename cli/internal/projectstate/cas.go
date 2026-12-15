@@ -304,10 +304,10 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 			// Group small/medium files into size-capped batches for compressed batch-put;
 			// upload oversized individual files directly via single-blob streaming Put.
 			var (
-				batches    [][]string
-				curBatch   []string
-				curBytes   int64
-				oversized  []string
+				batches   [][]string
+				curBatch  []string
+				curBytes  int64
+				oversized []string
 			)
 			for _, d := range toUpload {
 				sz := blobSources[d].size

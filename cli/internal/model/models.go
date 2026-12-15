@@ -38,9 +38,9 @@ var (
 )
 
 var (
-	idRegex         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	repoIDRegex     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
-	gitObjRegex     = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+	idRegex           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	repoIDRegex       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$`)
+	gitObjRegex       = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 	sha256HexRegex    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	cacheKeyRegex     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`)
 	windowsDriveRegex = regexp.MustCompile(`^[A-Za-z]:`)
@@ -115,14 +115,14 @@ type TaskExecution struct {
 }
 
 type TaskJournalRecord struct {
-	SchemaVersion       int             `json:"schemaVersion"`
-	InvocationID        string          `json:"invocationId"`
-	SessionID           string          `json:"sessionId"`
-	BuildIdentity       string          `json:"buildIdentity"`
-	Tasks               []TaskExecution `json:"tasks"`
-	RecordedAt          string          `json:"recordedAt"`
-	BuildFinishedClean  bool            `json:"buildFinishedCleanly"`
-	AnyTaskFailed       bool            `json:"anyTaskFailed"`
+	SchemaVersion      int             `json:"schemaVersion"`
+	InvocationID       string          `json:"invocationId"`
+	SessionID          string          `json:"sessionId"`
+	BuildIdentity      string          `json:"buildIdentity"`
+	Tasks              []TaskExecution `json:"tasks"`
+	RecordedAt         string          `json:"recordedAt"`
+	BuildFinishedClean bool            `json:"buildFinishedCleanly"`
+	AnyTaskFailed      bool            `json:"anyTaskFailed"`
 }
 
 type InvocationRecord struct {
@@ -208,10 +208,10 @@ type StateArtifact struct {
 }
 
 type TrustPolicy struct {
-	ProducerType           string `json:"producerType"`
-	ProducerIdentity       string `json:"producerIdentity"`
-	AllowIncrementalHistory bool  `json:"allowIncrementalHistory"`
-	AllowTestEvidenceReuse bool   `json:"allowTestEvidenceReuse"`
+	ProducerType            string `json:"producerType"`
+	ProducerIdentity        string `json:"producerIdentity"`
+	AllowIncrementalHistory bool   `json:"allowIncrementalHistory"`
+	AllowTestEvidenceReuse  bool   `json:"allowTestEvidenceReuse"`
 }
 
 type Checkpoint struct {

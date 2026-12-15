@@ -2,6 +2,9 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -219,7 +222,7 @@ func (p *MetadataTokenProvider) AccessToken() (string, error) {
 	if p.cachedToken != "" && time.Now().Add(60*time.Second).Before(p.expiresAt) {
 		return p.cachedToken, nil
 	}
-	req, err := http.NewRequest(http.MethodGet, p.MetadataURL, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, p.MetadataURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -229,7 +232,7 @@ func (p *MetadataTokenProvider) AccessToken() (string, error) {
 		return "", fmt.Errorf("failed fetching GCP metadata token (set GCP_ACCESS_TOKEN for local testing): %w", err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, 1<<20)
 	if err != nil {
 		return "", err
 	}
@@ -240,8 +243,11 @@ func (p *MetadataTokenProvider) AccessToken() (string, error) {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil || parsed.AccessToken == "" {
-		return "", fmt.Errorf("invalid GCP metadata token payload: %v", err)
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", fmt.Errorf("invalid GCP metadata token payload: %w", err)
+	}
+	if parsed.AccessToken == "" {
+		return "", errors.New("empty access_token in GCP metadata token payload")
 	}
 	p.cachedToken = parsed.AccessToken
 	ttl := time.Duration(parsed.ExpiresIn) * time.Second
@@ -381,12 +387,37 @@ func (g *GCSObjectStore) PutObjectIfAbsent(key string, data []byte, contentType 
 		return nil
 	}
 	if errors.Is(err, model.ErrConflict) {
+		// Fast path: compare lightweight GCS md5Hash metadata before downloading full payload.
+		if matched, known := g.objectMD5Matches(key, data); known {
+			if matched {
+				return nil
+			}
+			return err
+		}
 		existing, gerr := g.GetObject(key)
 		if gerr == nil && bytes.Equal(existing, data) {
 			return nil
 		}
 	}
 	return err
+}
+
+func (g *GCSObjectStore) objectMD5Matches(key string, data []byte) (matched bool, known bool) {
+	obj := url.PathEscape(g.fullKey(key))
+	endpoint := fmt.Sprintf("%s/storage/v1/b/%s/o/%s?fields=md5Hash", strings.TrimRight(g.BaseURL, "/"), url.PathEscape(g.Bucket), obj)
+	resp, body, err := g.doRequest(http.MethodGet, endpoint, nil, "")
+	if err != nil || resp.StatusCode != 200 {
+		return false, false
+	}
+	var meta struct {
+		MD5Hash string `json:"md5Hash"`
+	}
+	if err := json.Unmarshal(body, &meta); err != nil || meta.MD5Hash == "" {
+		return false, false
+	}
+	sum := md5.Sum(data)
+	expected := base64.StdEncoding.EncodeToString(sum[:])
+	return meta.MD5Hash == expected, true
 }
 
 func (g *GCSObjectStore) putInternal(key string, data []byte, contentType string, ifAbsent bool) error {
@@ -415,7 +446,7 @@ func (g *GCSObjectStore) putInternal(key string, data []byte, contentType string
 }
 
 func (g *GCSObjectStore) doRequestStream(method, endpoint string, body io.Reader, contentLength int64, contentType string) (*http.Response, error) {
-	req, err := http.NewRequest(method, endpoint, body)
+	req, err := http.NewRequestWithContext(context.Background(), method, endpoint, body)
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +456,7 @@ func (g *GCSObjectStore) doRequestStream(method, endpoint string, body io.Reader
 	if g.TokenProvider != nil {
 		tok, err := g.TokenProvider.AccessToken()
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", model.ErrStorage, err)
+			return nil, fmt.Errorf("%w: %w", model.ErrStorage, err)
 		}
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
@@ -436,21 +467,21 @@ func (g *GCSObjectStore) doRequestStream(method, endpoint string, body io.Reader
 	}
 	resp, err := g.Client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: GCS request failed: %v", model.ErrStorage, err)
+		return nil, fmt.Errorf("%w: GCS request failed: %w", model.ErrStorage, err)
 	}
 	return resp, nil
 }
 
 func (g *GCSObjectStore) doRequestBytes(method, endpoint string, payload []byte, contentType string) (*http.Response, []byte, error) {
-	resp, respBody, err := doWithRetry(g.Client, g.RetryAttempts, g.RetryBaseDelay, func() (*http.Request, error) {
-		req, err := http.NewRequest(method, endpoint, bytesReaderOrNil(payload))
+	resp, respBody, err := doWithRetryContext(context.Background(), g.Client, g.RetryAttempts, g.RetryBaseDelay, defaultMaxResponseBytes, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, bytesReaderOrNil(payload))
 		if err != nil {
 			return nil, err
 		}
 		if g.TokenProvider != nil {
 			tok, err := g.TokenProvider.AccessToken()
 			if err != nil {
-				return nil, fmt.Errorf("%w: %v", model.ErrStorage, err)
+				return nil, fmt.Errorf("%w: %w", model.ErrStorage, err)
 			}
 			if tok != "" {
 				req.Header.Set("Authorization", "Bearer "+tok)
@@ -462,7 +493,7 @@ func (g *GCSObjectStore) doRequestBytes(method, endpoint string, payload []byte,
 		return req, nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: GCS request failed: %v", model.ErrStorage, err)
+		return nil, nil, fmt.Errorf("%w: GCS request failed: %w", model.ErrStorage, err)
 	}
 	return resp, respBody, nil
 }
@@ -476,9 +507,9 @@ func (g *GCSObjectStore) doRequest(method, endpoint string, body io.Reader, cont
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBounded(resp.Body, defaultMaxResponseBytes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: GCS read failed: %v", model.ErrStorage, err)
+		return nil, nil, fmt.Errorf("%w: GCS read failed: %w", model.ErrStorage, err)
 	}
 	return resp, respBody, nil
 }

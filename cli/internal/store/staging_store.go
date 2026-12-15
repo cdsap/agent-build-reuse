@@ -88,7 +88,7 @@ func (s *StagingCacheStore) ReadVerified(nativeKey string) (*model.StagedEntryMe
 	}
 	meta, err := model.DecodeVersioned[model.StagedEntryMetadata](metaBytes, model.SchemaVersionV1)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %v", model.ErrCorruptedBlob, err)
+		return nil, nil, fmt.Errorf("%w: %w", model.ErrCorruptedBlob, err)
 	}
 	payload, err := os.ReadFile(filepath.Join(s.RootDir, "entries", nativeKey))
 	if errors.Is(err, os.ErrNotExist) {
