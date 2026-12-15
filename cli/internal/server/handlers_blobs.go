@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+	"github.com/cdsap/agent-build-reuse/cli/internal/pool"
 	"github.com/cdsap/agent-build-reuse/cli/internal/store"
 )
 
@@ -415,56 +417,27 @@ func (s *ScopedServer) handleCas(w http.ResponseWriter, r *http.Request, tok *Sc
 			jobs = append(jobs, digestJob{digest: d, hexPart: hexPart})
 		}
 
-		workers := defaultCasMissingConcurrency
-		if len(jobs) < workers {
-			workers = len(jobs)
-		}
 		var (
-			mu       sync.Mutex
-			missing  = []string{}
-			firstErr error
-			wg       sync.WaitGroup
-			jobCh    = make(chan digestJob, len(jobs))
+			mu      sync.Mutex
+			missing = []string{}
 		)
-		for _, j := range jobs {
-			jobCh <- j
-		}
-		close(jobCh)
-
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for j := range jobCh {
-					mu.Lock()
-					failed := firstErr != nil
-					mu.Unlock()
-					if failed {
-						return
-					}
-					exists, err := s.blobExists(blobObjectKey(j.hexPart))
-					if err != nil {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = err
-						}
-						mu.Unlock()
-						return
-					}
-					if !exists {
-						mu.Lock()
-						missing = append(missing, j.digest)
-						mu.Unlock()
-						s.Metrics.CasMissingMisses.Add(1)
-					} else {
-						s.Metrics.CasMissingHits.Add(1)
-					}
-				}
-			}()
-		}
-		wg.Wait()
-		if firstErr != nil {
-			s.mapError(w, r, tok.Subject, firstErr)
+		err = pool.ForEach(r.Context(), defaultCasMissingConcurrency, jobs, func(_ context.Context, _ int, j digestJob) error {
+			exists, err := s.blobExists(blobObjectKey(j.hexPart))
+			if err != nil {
+				return err
+			}
+			if !exists {
+				mu.Lock()
+				missing = append(missing, j.digest)
+				mu.Unlock()
+				s.Metrics.CasMissingMisses.Add(1)
+			} else {
+				s.Metrics.CasMissingHits.Add(1)
+			}
+			return nil
+		})
+		if err != nil {
+			s.mapError(w, r, tok.Subject, err)
 			return
 		}
 		s.Metrics.CasMissingQueries.Add(1)
@@ -531,51 +504,17 @@ func (s *ScopedServer) handleCasBatchPut(w http.ResponseWriter, r *http.Request,
 		jobs = append(jobs, putJob{digest: d, objKey: blobObjectKey(hexPart), data: data})
 	}
 
-	if len(jobs) > 0 {
-		workers := defaultCasMissingConcurrency
-		if len(jobs) < workers {
-			workers = len(jobs)
+	if err := pool.ForEach(r.Context(), defaultCasMissingConcurrency, jobs, func(_ context.Context, _ int, j putJob) error {
+		if err := s.Objects.PutObjectIfAbsent(j.objKey, j.data, "application/octet-stream"); err != nil {
+			return err
 		}
-		jobCh := make(chan putJob, len(jobs))
-		for _, j := range jobs {
-			jobCh <- j
-		}
-		close(jobCh)
-		var (
-			wg       sync.WaitGroup
-			mu       sync.Mutex
-			firstErr error
-		)
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for j := range jobCh {
-					mu.Lock()
-					failed := firstErr != nil
-					mu.Unlock()
-					if failed {
-						return
-					}
-					if err := s.Objects.PutObjectIfAbsent(j.objKey, j.data, "application/octet-stream"); err != nil {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = err
-						}
-						mu.Unlock()
-						return
-					}
-					s.markBlobExists(j.objKey)
-					s.Metrics.BlobUploads.Add(1)
-					s.Metrics.BlobBytesUploaded.Add(int64(len(j.data)))
-				}
-			}()
-		}
-		wg.Wait()
-		if firstErr != nil {
-			s.mapError(w, r, tok.Subject, firstErr)
-			return
-		}
+		s.markBlobExists(j.objKey)
+		s.Metrics.BlobUploads.Add(1)
+		s.Metrics.BlobBytesUploaded.Add(int64(len(j.data)))
+		return nil
+	}); err != nil {
+		s.mapError(w, r, tok.Subject, err)
+		return
 	}
 
 	s.Metrics.CasBatchPuts.Add(1)
@@ -624,67 +563,29 @@ func (s *ScopedServer) handleCasBatchGet(w http.ResponseWriter, r *http.Request,
 	}
 
 	found := make(map[string][]byte, len(jobs))
-	if len(jobs) > 0 {
-		workers := defaultCasMissingConcurrency
-		if len(jobs) < workers {
-			workers = len(jobs)
+	var mu sync.Mutex
+	if err := pool.ForEach(r.Context(), defaultCasMissingConcurrency, jobs, func(_ context.Context, _ int, j getJob) error {
+		data, err := s.Objects.GetObject(j.objKey)
+		if err != nil {
+			return err
 		}
-		jobCh := make(chan getJob, len(jobs))
-		for _, j := range jobs {
-			jobCh <- j
+		if data == nil {
+			s.Metrics.BlobMisses.Add(1)
+			return nil
 		}
-		close(jobCh)
-		var (
-			wg       sync.WaitGroup
-			mu       sync.Mutex
-			firstErr error
-		)
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for j := range jobCh {
-					mu.Lock()
-					failed := firstErr != nil
-					mu.Unlock()
-					if failed {
-						return
-					}
-					data, err := s.Objects.GetObject(j.objKey)
-					if err != nil {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = err
-						}
-						mu.Unlock()
-						return
-					}
-					if data == nil {
-						s.Metrics.BlobMisses.Add(1)
-						continue
-					}
-					if actual := model.SHA256Bytes(data); actual != j.digest {
-						mu.Lock()
-						if firstErr == nil {
-							firstErr = fmt.Errorf("%w: corrupted blob %s (actual %s)", model.ErrCorruptedBlob, j.digest, actual)
-						}
-						mu.Unlock()
-						return
-					}
-					s.markBlobExists(j.objKey)
-					s.Metrics.BlobHits.Add(1)
-					s.Metrics.BlobBytesDownloaded.Add(int64(len(data)))
-					mu.Lock()
-					found[j.digest] = data
-					mu.Unlock()
-				}
-			}()
+		if actual := model.SHA256Bytes(data); actual != j.digest {
+			return fmt.Errorf("%w: corrupted blob %s (actual %s)", model.ErrCorruptedBlob, j.digest, actual)
 		}
-		wg.Wait()
-		if firstErr != nil {
-			s.mapError(w, r, tok.Subject, firstErr)
-			return
-		}
+		s.markBlobExists(j.objKey)
+		s.Metrics.BlobHits.Add(1)
+		s.Metrics.BlobBytesDownloaded.Add(int64(len(data)))
+		mu.Lock()
+		found[j.digest] = data
+		mu.Unlock()
+		return nil
+	}); err != nil {
+		s.mapError(w, r, tok.Subject, err)
+		return
 	}
 
 	useGzip := strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")

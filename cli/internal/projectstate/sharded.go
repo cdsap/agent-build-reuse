@@ -3,6 +3,7 @@ package projectstate
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +12,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+	"github.com/cdsap/agent-build-reuse/cli/internal/pool"
 	"github.com/cdsap/agent-build-reuse/cli/internal/store"
 )
 
@@ -145,116 +146,71 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 	totalJobs := len(shards) + len(histRoots)
 	if totalJobs > 0 {
 		results := make([]captureItem, totalJobs)
-		workers := a.workerCount(totalJobs)
-		jobCh := make(chan int, totalJobs)
-		for i := 0; i < totalJobs; i++ {
-			jobCh <- i
-		}
-		close(jobCh)
-
-		var (
-			wg       sync.WaitGroup
-			errMu    sync.Mutex
-			firstErr error
-		)
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobCh {
-					errMu.Lock()
-					failed := firstErr != nil
-					errMu.Unlock()
-					if failed {
-						return
-					}
-					if idx < len(shards) {
-						shardRoots := shards[idx]
-						owned := make([]string, len(shardRoots))
-						targets := make([]string, len(shardRoots))
-						excludeKt := false
-						for i, sr := range shardRoots {
-							owned[i] = sr.logicalPath
-							targets[i] = sr.targetPath
-							excludeKt = excludeKt || sr.excludeKt
-						}
-						zipBytes, files, uncompressed, err := packShardedZip(wsAbs, owned, targets, excludeKt)
-						if err != nil {
-							errMu.Lock()
-							if firstErr == nil {
-								firstErr = err
-							}
-							errMu.Unlock()
-							return
-						}
-						ref, err := a.BlobStore.Put(zipBytes)
-						if err != nil {
-							errMu.Lock()
-							if firstErr == nil {
-								firstErr = err
-							}
-							errMu.Unlock()
-							return
-						}
-						compat := cloneCompat(req.Compatibility)
-						results[idx] = captureItem{
-							artifact: model.StateArtifact{
-								SchemaVersion: model.SchemaVersionV1,
-								Kind:          KindShardedOutputArchive,
-								Profile:       profile,
-								LogicalPath:   fmt.Sprintf("abr-shards/shard-%03d", idx),
-								BlobDigest:    ref.Digest,
-								SizeBytes:     ref.SizeBytes,
-								Compatibility: compat,
-							},
-							files:        files,
-							uncompressed: uncompressed,
-							compressed:   ref.SizeBytes,
-						}
-					} else {
-						hr := histRoots[idx-len(shards)]
-						zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.targetPath, true, false)
-						if err != nil {
-							errMu.Lock()
-							if firstErr == nil {
-								firstErr = err
-							}
-							errMu.Unlock()
-							return
-						}
-						ref, err := a.BlobStore.Put(zipBytes)
-						if err != nil {
-							errMu.Lock()
-							if firstErr == nil {
-								firstErr = err
-							}
-							errMu.Unlock()
-							return
-						}
-						compat := cloneCompat(req.Compatibility)
-						compat.RequiresSameWorkspacePath = true
-						compat.WorkspacePathDigest = model.StrPtr(wsDigest)
-						results[idx] = captureItem{
-							artifact: model.StateArtifact{
-								SchemaVersion: model.SchemaVersionV1,
-								Kind:          "INCREMENTAL_HISTORY_ARCHIVE",
-								Profile:       profile,
-								LogicalPath:   hr.logicalPath,
-								BlobDigest:    ref.Digest,
-								SizeBytes:     ref.SizeBytes,
-								Compatibility: compat,
-							},
-							files:        files,
-							uncompressed: uncompressed,
-							compressed:   ref.SizeBytes,
-						}
-					}
+		err := pool.ForEachIndex(context.Background(), a.workerCount(totalJobs), totalJobs, func(_ context.Context, idx int) error {
+			if idx < len(shards) {
+				shardRoots := shards[idx]
+				owned := make([]string, len(shardRoots))
+				targets := make([]string, len(shardRoots))
+				excludeKt := false
+				for i, sr := range shardRoots {
+					owned[i] = sr.logicalPath
+					targets[i] = sr.targetPath
+					excludeKt = excludeKt || sr.excludeKt
 				}
-			}()
-		}
-		wg.Wait()
-		if firstErr != nil {
-			return CaptureReport{}, firstErr
+				zipBytes, files, uncompressed, err := packShardedZip(wsAbs, owned, targets, excludeKt)
+				if err != nil {
+					return err
+				}
+				ref, err := a.BlobStore.Put(zipBytes)
+				if err != nil {
+					return err
+				}
+				results[idx] = captureItem{
+					artifact: model.StateArtifact{
+						SchemaVersion: model.SchemaVersionV1,
+						Kind:          KindShardedOutputArchive,
+						Profile:       profile,
+						LogicalPath:   fmt.Sprintf("abr-shards/shard-%03d", idx),
+						BlobDigest:    ref.Digest,
+						SizeBytes:     ref.SizeBytes,
+						Compatibility: cloneCompat(req.Compatibility),
+					},
+					files:        files,
+					uncompressed: uncompressed,
+					compressed:   ref.SizeBytes,
+				}
+				return nil
+			}
+			hr := histRoots[idx-len(shards)]
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.targetPath, true, false)
+			if err != nil {
+				return err
+			}
+			ref, err := a.BlobStore.Put(zipBytes)
+			if err != nil {
+				return err
+			}
+			compat := cloneCompat(req.Compatibility)
+			compat.RequiresSameWorkspacePath = true
+			compat.WorkspacePathDigest = model.StrPtr(wsDigest)
+			results[idx] = captureItem{
+				artifact: model.StateArtifact{
+					SchemaVersion: model.SchemaVersionV1,
+					Kind:          "INCREMENTAL_HISTORY_ARCHIVE",
+					Profile:       profile,
+					LogicalPath:   hr.logicalPath,
+					BlobDigest:    ref.Digest,
+					SizeBytes:     ref.SizeBytes,
+					Compatibility: compat,
+				},
+				files:        files,
+				uncompressed: uncompressed,
+				compressed:   ref.SizeBytes,
+			}
+			return nil
+		})
+		if err != nil {
+			return CaptureReport{}, err
 		}
 		for _, item := range results {
 			rep.Artifacts = append(rep.Artifacts, item.artifact)
@@ -297,39 +253,25 @@ func (a *ArchiveProjectStateAdapter) RestoreSharded(req RestoreRequest) RestoreR
 	}
 	outcomes := make([]shardOutcome, len(valid))
 	if len(valid) > 0 {
-		workers := a.workerCount(len(valid))
-		jobCh := make(chan int, len(valid))
-		for i := range valid {
-			jobCh <- i
-		}
-		close(jobCh)
-
-		var wg sync.WaitGroup
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobCh {
-					art := valid[idx]
-					data, err := a.BlobStore.Get(art.BlobDigest)
-					if err != nil {
-						if errors.Is(err, model.ErrCorruptedBlob) {
-							outcomes[idx] = shardOutcome{rejectReason: "CORRUPTED_BLOB: " + err.Error()}
-						} else {
-							outcomes[idx] = shardOutcome{rejectReason: "BLOB_READ_ERROR: " + err.Error()}
-						}
-						continue
-					}
-					if data == nil {
-						outcomes[idx] = shardOutcome{rejectReason: "BLOB_MISSING"}
-						continue
-					}
-					files, nbytes, reason := a.extractAndInstallShardTransactionally(wsAbs, data)
-					outcomes[idx] = shardOutcome{files: files, nbytes: nbytes, rejectReason: reason}
+		_ = pool.ForEachIndex(context.Background(), a.workerCount(len(valid)), len(valid), func(_ context.Context, idx int) error {
+			art := valid[idx]
+			data, err := a.BlobStore.Get(art.BlobDigest)
+			if err != nil {
+				if errors.Is(err, model.ErrCorruptedBlob) {
+					outcomes[idx] = shardOutcome{rejectReason: "CORRUPTED_BLOB: " + err.Error()}
+				} else {
+					outcomes[idx] = shardOutcome{rejectReason: "BLOB_READ_ERROR: " + err.Error()}
 				}
-			}()
-		}
-		wg.Wait()
+				return nil
+			}
+			if data == nil {
+				outcomes[idx] = shardOutcome{rejectReason: "BLOB_MISSING"}
+				return nil
+			}
+			files, nbytes, reason := a.extractAndInstallShardTransactionally(wsAbs, data)
+			outcomes[idx] = shardOutcome{files: files, nbytes: nbytes, rejectReason: reason}
+			return nil
+		})
 	}
 
 	for idx, art := range valid {
