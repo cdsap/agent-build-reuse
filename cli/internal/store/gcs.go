@@ -217,6 +217,9 @@ func (p *MetadataTokenProvider) AccessToken() (string, error) {
 			return tok, nil
 		}
 	}
+	if tok := strings.TrimSpace(os.Getenv("GOOGLE_OAUTH_ACCESS_TOKEN")); tok != "" {
+		return tok, nil
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cachedToken != "" && time.Now().Add(60*time.Second).Before(p.expiresAt) {

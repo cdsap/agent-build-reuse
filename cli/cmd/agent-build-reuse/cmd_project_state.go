@@ -27,7 +27,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 	var blobStore store.BlobStore
 	var manifestStore store.ManifestStore
 	if strings.TrimSpace(remoteURL) != "" {
-		remote, err := store.NewHttpRemoteCheckpointStore(remoteURL, repoID, namespace, token, signingSecret)
+		remote, err := store.OpenRemoteStore(remoteURL, repoID, namespace, token, signingSecret)
 		if err != nil {
 			fmt.Fprintln(stderr, "Invalid remote store config:", err)
 			return 1
