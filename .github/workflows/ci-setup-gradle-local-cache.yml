@@ -1,0 +1,286 @@
+name: Benchmark setup-gradle Local Build Cache (android/nowinandroid, Zero-GCP)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nia_ref:
+        description: "Git branch, tag, or commit SHA in android/nowinandroid to test"
+        required: false
+        default: "2982e63cb691ad49cd009aab43dc206fee6699c2"
+      tasks:
+        description: "Gradle task(s) to execute in android/nowinandroid"
+        required: false
+        default: ":app:assembleDemoDebug"
+
+permissions:
+  contents: read
+
+env:
+  JAVA_MAJOR: "21"
+  JAVA_VENDOR: "Temurin"
+
+jobs:
+  # 1. Warm gradle/actions/setup-gradle@v6 with Gradle's local build cache enabled
+  #    (~/.gradle/caches/build-cache-1) on the exact pinned android/nowinandroid commit.
+  producer-warm-local-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      nia_sha: ${{ steps.clone.outputs.nia_sha }}
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+          cache-cleanup: never
+
+      - name: Clone pinned android/nowinandroid & accept Android SDK licenses
+        id: clone
+        run: |
+          set -euo pipefail
+          WORK_DIR="${RUNNER_TEMP}/nia-producer"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$WORK_DIR"
+          cd "$WORK_DIR"
+          git fetch --quiet --depth=1 origin "${{ inputs.nia_ref || '2982e63cb691ad49cd009aab43dc206fee6699c2' }}"
+          git checkout --quiet FETCH_HEAD
+          NIA_SHA="$(git rev-parse HEAD)"
+          echo "nia_sha=${NIA_SHA}" >> "$GITHUB_OUTPUT"
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+      - name: Build android/nowinandroid and populate local Gradle build cache (~/.gradle/caches/build-cache-1)
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          cd "${RUNNER_TEMP}/nia-producer"
+
+          cat > "$RUNNER_TEMP/local-cache-only.init.gradle.kts" <<'EOF'
+          beforeSettings {
+              buildCache {
+                  local { isEnabled = true }
+              }
+          }
+          EOF
+
+          # Start from a clean local build-cache-1 so this job populates exact entries for this commit.
+          rm -rf "$HOME/.gradle/caches/build-cache-1"
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --init-script "$RUNNER_TEMP/local-cache-only.init.gradle.kts" \
+            --console=plain | tee /tmp/producer.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          CACHE_ENTRIES=$(find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+          CACHE_SIZE=$(du -sh "$HOME/.gradle/caches/build-cache-1" 2>/dev/null | awk '{print $1}')
+          echo "PRODUCER_BUILD_MS=${BUILD_MS} CACHE_ENTRIES=${CACHE_ENTRIES} CACHE_SIZE=${CACHE_SIZE}"
+
+          echo "### Producer: Warm \`setup-gradle@v6\` Local Build Cache" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Commit:** \`${{ steps.clone.outputs.nia_sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Local \`build-cache-1\`:** \`${CACHE_ENTRIES}\` entries (\`${CACHE_SIZE}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$CACHE_ENTRIES" -ge 100
+
+  # 2. Same-run Clean baseline (--no-build-cache) with setup-gradle@v6 deps warm.
+  consumer-clean-no-build-cache:
+    needs: [producer-warm-local-cache]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Run Clean CI build (--no-build-cache)
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          CLEAN_DIR="${RUNNER_TEMP}/nia-clean"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$CLEAN_DIR"
+          cd "$CLEAN_DIR"
+          git fetch --quiet --depth=1 origin "${{ needs.producer-warm-local-cache.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --no-build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --console=plain | tee /tmp/clean.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/clean.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/clean.log || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/clean.log || true) | wc -l | tr -d ' ')
+          echo "CLEAN_BUILD_MS=${BUILD_MS} EXECUTED=${EXECUTED} UTD=${UTD} FROM_CACHE=${FROM_CACHE}"
+
+          echo "### Clean CI (\`setup-gradle@v6\`, \`--no-build-cache\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${UTD} UP-TO-DATE / ${FROM_CACHE} FROM-CACHE\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # 3. Exact-commit consumer using setup-gradle@v6 restored local build-cache-1 (no remote cache).
+  consumer-setup-gradle-local-cache:
+    needs: [producer-warm-local-cache]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Run Exact-Commit build with setup-gradle@v6 local build cache
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+
+          CACHE_ENTRIES=$(find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+          CACHE_SIZE=$(du -sh "$HOME/.gradle/caches/build-cache-1" 2>/dev/null | awk '{print $1}' || echo "0")
+          echo "RESTORED_LOCAL_CACHE_ENTRIES=${CACHE_ENTRIES} RESTORED_LOCAL_CACHE_SIZE=${CACHE_SIZE}"
+
+          LOCAL_DIR="${RUNNER_TEMP}/nia-local-cache"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$LOCAL_DIR"
+          cd "$LOCAL_DIR"
+          git fetch --quiet --depth=1 origin "${{ needs.producer-warm-local-cache.outputs.nia_sha }}"
+          git checkout --quiet FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+          cat > "$RUNNER_TEMP/local-cache-only.init.gradle.kts" <<'EOF'
+          beforeSettings {
+              buildCache {
+                  local { isEnabled = true }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --init-script "$RUNNER_TEMP/local-cache-only.init.gradle.kts" \
+            --console=plain | tee /tmp/local-cache.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/local-cache.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/local-cache.log || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/local-cache.log || true) | wc -l | tr -d ' ')
+          echo "LOCAL_CACHE_BUILD_MS=${BUILD_MS} EXECUTED=${EXECUTED} UTD=${UTD} FROM_CACHE=${FROM_CACHE}"
+
+          echo "### Warm \`setup-gradle@v6\` Local Build Cache (Exact Commit)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Restored \`build-cache-1\`:** \`${CACHE_ENTRIES}\` entries (\`${CACHE_SIZE}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${FROM_CACHE} FROM-CACHE / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$FROM_CACHE" -ge 200
+
+  # 4. PR merge + 1 Kotlin file edit (:feature:settings:impl) using setup-gradle@v6 local build cache.
+  consumer-setup-gradle-local-cache-pr-edit:
+    needs: [producer-warm-local-cache]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+
+      - name: Run PR Merge + 1 Kotlin File Edit build with setup-gradle@v6 local build cache
+        run: |
+          set -euo pipefail
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+
+          CACHE_ENTRIES=$(find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+          CACHE_SIZE=$(du -sh "$HOME/.gradle/caches/build-cache-1" 2>/dev/null | awk '{print $1}' || echo "0")
+          echo "RESTORED_LOCAL_CACHE_ENTRIES=${CACHE_ENTRIES} RESTORED_LOCAL_CACHE_SIZE=${CACHE_SIZE}"
+
+          EDIT_DIR="${RUNNER_TEMP}/nia-local-cache-pr-edit"
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$EDIT_DIR"
+          cd "$EDIT_DIR"
+          git fetch --quiet --depth=1 origin "${{ needs.producer-warm-local-cache.outputs.nia_sha }}"
+          git checkout --quiet -B main FETCH_HEAD
+
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+          git config user.name "abr-bench"
+          git config user.email "abr-bench@example.com"
+          git checkout -q -b pr-followup
+          TARGET_KT="$(find feature/settings/impl/src/main/kotlin -name '*.kt' | sort | tail -n 1)"
+          echo "Mutating single Kotlin file: $TARGET_KT"
+          printf '\nprivate const val ABR_PR_INCREMENTAL_MARKER: String = "pr-edit"\n' >> "$TARGET_KT"
+          git add "$TARGET_KT"
+          git commit -q -m "PR follow-up +1 Kotlin file edit in :feature:settings:impl"
+          git checkout -q main
+          echo "main-branch-update" > UPSTREAM_MAIN.txt
+          git add UPSTREAM_MAIN.txt
+          git commit -q -m "Upstream main advance"
+          git merge --no-ff -q pr-followup -m "Synthetic GitHub PR merge commit"
+
+          cat > "$RUNNER_TEMP/local-cache-only.init.gradle.kts" <<'EOF'
+          beforeSettings {
+              buildCache {
+                  local { isEnabled = true }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --init-script "$RUNNER_TEMP/local-cache-only.init.gradle.kts" \
+            --console=plain | tee /tmp/local-cache-pr.log
+          END_MS=$(date +%s%3N)
+          BUILD_MS=$((END_MS - START_MS))
+
+          EXECUTED=$( (grep -E '^> Task :' /tmp/local-cache-pr.log | grep -Ev '(UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)' || true) | wc -l | tr -d ' ')
+          UTD=$( (grep -E '^> Task :.*UP-TO-DATE' /tmp/local-cache-pr.log || true) | wc -l | tr -d ' ')
+          FROM_CACHE=$( (grep -E '^> Task :.*FROM-CACHE' /tmp/local-cache-pr.log || true) | wc -l | tr -d ' ')
+          echo "LOCAL_CACHE_PR_BUILD_MS=${BUILD_MS} EXECUTED=${EXECUTED} UTD=${UTD} FROM_CACHE=${FROM_CACHE}"
+
+          echo "### Warm \`setup-gradle@v6\` Local Build Cache (PR Merge + 1 Kotlin Edit)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Restored \`build-cache-1\`:** \`${CACHE_ENTRIES}\` entries (\`${CACHE_SIZE}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Gradle build time:** \`${BUILD_MS}ms\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tasks:** \`${EXECUTED} EXECUTED / ${FROM_CACHE} FROM-CACHE / ${UTD} UP-TO-DATE\`" >> "$GITHUB_STEP_SUMMARY"
+
+          test "$FROM_CACHE" -ge 200
