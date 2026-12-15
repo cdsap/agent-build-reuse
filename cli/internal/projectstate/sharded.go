@@ -143,6 +143,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 		compressed   int64
 	}
 
+	preserveMtimes := shouldPreserveMtimes(req)
 	totalJobs := len(shards) + len(histRoots)
 	if totalJobs > 0 {
 		results := make([]captureItem, totalJobs)
@@ -157,7 +158,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 					targets[i] = sr.targetPath
 					excludeKt = excludeKt || sr.excludeKt
 				}
-				zipBytes, files, uncompressed, err := packShardedZip(wsAbs, owned, targets, excludeKt)
+				zipBytes, files, uncompressed, err := packShardedZip(wsAbs, owned, targets, excludeKt, preserveMtimes)
 				if err != nil {
 					return err
 				}
@@ -182,7 +183,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 				return nil
 			}
 			hr := histRoots[idx-len(shards)]
-			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.targetPath, true, false)
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.targetPath, true, false, preserveMtimes)
 			if err != nil {
 				return err
 			}
@@ -417,6 +418,12 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		if closeErr != nil {
 			return 0, 0, "WRITE_FAILED: " + closeErr.Error()
 		}
+		if f.Mode()&0o111 != 0 {
+			_ = os.Chmod(stagedDest, 0o755)
+		}
+		if !f.Modified.IsZero() && f.Modified.Year() > 1980 {
+			_ = os.Chtimes(stagedDest, f.Modified, f.Modified)
+		}
 		totalUncompressed += n
 		if totalUncompressed > maxBytes {
 			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
@@ -434,7 +441,7 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 	return fileCount, totalUncompressed, ""
 }
 
-func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotlinIc bool) ([]byte, int, int64, error) {
+func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotlinIc, preserveMtimes bool) ([]byte, int, int64, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 
@@ -463,6 +470,9 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 			if err != nil {
 				return err
 			}
+			if d.IsDir() && d.Name() == ".git" {
+				return filepath.SkipDir
+			}
 			if d.Type()&os.ModeSymlink != 0 {
 				return nil
 			}
@@ -489,13 +499,24 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 			}
 			if info.IsDir() {
 				hdr := &zip.FileHeader{Name: rel + "/", Method: zip.Deflate}
-				hdr.Modified = time.Unix(0, 0).UTC()
+				if preserveMtimes {
+					hdr.Modified = info.ModTime().UTC()
+				} else {
+					hdr.Modified = time.Unix(0, 0).UTC()
+				}
 				if _, err := zw.CreateHeader(hdr); err != nil {
 					return nil, 0, 0, err
 				}
 			} else if info.Mode().IsRegular() {
 				hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
-				hdr.Modified = time.Unix(0, 0).UTC()
+				if preserveMtimes {
+					hdr.Modified = info.ModTime().UTC()
+				} else {
+					hdr.Modified = time.Unix(0, 0).UTC()
+				}
+				if info.Mode().Perm()&0o111 != 0 {
+					hdr.SetMode(0o755)
+				}
 				w, err := zw.CreateHeader(hdr)
 				if err != nil {
 					return nil, 0, 0, err

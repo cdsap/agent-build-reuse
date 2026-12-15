@@ -85,6 +85,7 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 	var roots []scannedRoot
 	blobSources := map[string]casSourceFile{}
 
+	preserveMtimes := shouldPreserveMtimes(req)
 	if len(validRoots) > 0 {
 		type scanOutcome struct {
 			entries []CASFileEntry
@@ -121,7 +122,7 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 						return
 					}
 					vr := validRoots[idx]
-					entries, srcPaths, err := scanCASRoot(wsAbs, vr.targetPath, vr.isHist, vr.excludeKt)
+					entries, srcPaths, err := scanCASRoot(wsAbs, vr.targetPath, vr.isHist, vr.excludeKt, preserveMtimes)
 					if err != nil {
 						errMu.Lock()
 						if firstErr == nil {
@@ -515,11 +516,14 @@ func hashFileStreaming(path string) (string, int64, error) {
 	return model.SHA256Prefix + hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) ([]CASFileEntry, map[string]scannedFileMeta, error) {
+func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]CASFileEntry, map[string]scannedFileMeta, error) {
 	var paths []string
 	err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
 		}
 		if d.Type()&os.ModeSymlink != 0 || d.IsDir() {
 			return nil
@@ -552,11 +556,16 @@ func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) 
 			return nil, nil, err
 		}
 		sources[digest] = scannedFileMeta{path: p, size: sz}
+		var mtimeNano int64
+		if preserveMtimes {
+			mtimeNano = info.ModTime().UTC().UnixNano()
+		}
 		entries = append(entries, CASFileEntry{
-			Path:       rel,
-			BlobDigest: digest,
-			SizeBytes:  sz,
-			Executable: info.Mode().Perm()&0o111 != 0,
+			Path:            rel,
+			BlobDigest:      digest,
+			SizeBytes:       sz,
+			Executable:      info.Mode().Perm()&0o111 != 0,
+			ModTimeUnixNano: mtimeNano,
 		})
 	}
 	return entries, sources, nil

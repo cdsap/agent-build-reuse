@@ -20,10 +20,11 @@ const (
 
 // CASFileEntry describes one regular file stored by SHA-256 content digest.
 type CASFileEntry struct {
-	Path       string `json:"path"`
-	BlobDigest string `json:"blobDigest"`
-	SizeBytes  int64  `json:"sizeBytes"`
-	Executable bool   `json:"executable,omitempty"`
+	Path            string `json:"path"`
+	BlobDigest      string `json:"blobDigest"`
+	SizeBytes       int64  `json:"sizeBytes"`
+	Executable      bool   `json:"executable,omitempty"`
+	ModTimeUnixNano int64  `json:"modTimeUnixNano,omitempty"`
 }
 
 // CASFileManifest is the versioned directory manifest persisted as a CAS blob.

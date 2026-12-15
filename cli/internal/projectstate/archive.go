@@ -26,6 +26,15 @@ type CaptureRequest struct {
 	AllowedLogicalPaths                   []string
 	RequireQuiescedHistory                bool
 	IncludeKotlinIncrementalInOutputsOnly bool
+	PreserveMtimes                        bool
+}
+
+func shouldPreserveMtimes(req CaptureRequest) bool {
+	if req.PreserveMtimes {
+		return true
+	}
+	bs := strings.ToLower(strings.TrimSpace(req.Compatibility.BuildSystem))
+	return bs == "xcode" || bs == "swiftpm"
 }
 
 type CaptureReport struct {
@@ -150,11 +159,12 @@ func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport,
 		uncompressed int64
 		compressed   int64
 	}
+	preserveMtimes := shouldPreserveMtimes(req)
 	if len(valid) > 0 {
 		results := make([]captureItem, len(valid))
 		err := pool.ForEachIndex(context.Background(), a.workerCount(len(valid)), len(valid), func(_ context.Context, idx int) error {
 			vc := valid[idx]
-			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.targetPath, vc.isHist, vc.excludeKt)
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.targetPath, vc.isHist, vc.excludeKt, preserveMtimes)
 			if err != nil {
 				return err
 			}
@@ -380,6 +390,12 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		if closeErr != nil {
 			return 0, 0, "WRITE_FAILED: " + closeErr.Error()
 		}
+		if f.Mode()&0o111 != 0 {
+			_ = os.Chmod(stagedDest, 0o755)
+		}
+		if !f.Modified.IsZero() && f.Modified.Year() > 1980 {
+			_ = os.Chtimes(stagedDest, f.Modified, f.Modified)
+		}
 		totalUncompressed += n
 		if totalUncompressed > a.Limits.MaxUncompressedBytesPerArtifact {
 			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
@@ -464,7 +480,7 @@ func installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, owne
 	return ""
 }
 
-func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool) ([]byte, int, int64, error) {
+func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]byte, int, int64, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	var files int
@@ -474,6 +490,9 @@ func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool
 	err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
@@ -501,13 +520,24 @@ func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc bool
 		}
 		if info.IsDir() {
 			hdr := &zip.FileHeader{Name: rel + "/", Method: zip.Deflate}
-			hdr.Modified = time.Unix(0, 0).UTC()
+			if preserveMtimes {
+				hdr.Modified = info.ModTime().UTC()
+			} else {
+				hdr.Modified = time.Unix(0, 0).UTC()
+			}
 			if _, err := zw.CreateHeader(hdr); err != nil {
 				return nil, 0, 0, err
 			}
 		} else if info.Mode().IsRegular() {
 			hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
-			hdr.Modified = time.Unix(0, 0).UTC()
+			if preserveMtimes {
+				hdr.Modified = info.ModTime().UTC()
+			} else {
+				hdr.Modified = time.Unix(0, 0).UTC()
+			}
+			if info.Mode().Perm()&0o111 != 0 {
+				hdr.SetMode(0o755)
+			}
 			w, err := zw.CreateHeader(hdr)
 			if err != nil {
 				return nil, 0, 0, err
