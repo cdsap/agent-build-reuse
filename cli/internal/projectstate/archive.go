@@ -3,6 +3,7 @@ package projectstate
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +12,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
+	"github.com/cdsap/agent-build-reuse/cli/internal/pool"
 	"github.com/cdsap/agent-build-reuse/cli/internal/store"
 )
 
@@ -151,86 +152,48 @@ func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport,
 	}
 	if len(valid) > 0 {
 		results := make([]captureItem, len(valid))
-		workers := a.workerCount(len(valid))
-		jobCh := make(chan int, len(valid))
-		for i := range valid {
-			jobCh <- i
-		}
-		close(jobCh)
+		err := pool.ForEachIndex(context.Background(), a.workerCount(len(valid)), len(valid), func(_ context.Context, idx int) error {
+			vc := valid[idx]
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.targetPath, vc.isHist, vc.excludeKt)
+			if err != nil {
+				return err
+			}
+			ref, err := a.BlobStore.Put(zipBytes)
+			if err != nil {
+				return err
+			}
 
-		var (
-			wg       sync.WaitGroup
-			errMu    sync.Mutex
-			firstErr error
-		)
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobCh {
-					errMu.Lock()
-					failed := firstErr != nil
-					errMu.Unlock()
-					if failed {
-						return
-					}
-					vc := valid[idx]
-					zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.targetPath, vc.isHist, vc.excludeKt)
-					if err != nil {
-						errMu.Lock()
-						if firstErr == nil {
-							firstErr = err
-						}
-						errMu.Unlock()
-						return
-					}
-					ref, err := a.BlobStore.Put(zipBytes)
-					if err != nil {
-						errMu.Lock()
-						if firstErr == nil {
-							firstErr = err
-						}
-						errMu.Unlock()
-						return
-					}
+			kind := "OUTPUT_ARCHIVE"
+			if vc.isHist {
+				kind = "INCREMENTAL_HISTORY_ARCHIVE"
+			} else if strings.Contains(vc.logicalPath, "local-state") {
+				kind = "LOCAL_STATE_ARCHIVE"
+			}
 
-					kind := "OUTPUT_ARCHIVE"
-					if vc.isHist {
-						kind = "INCREMENTAL_HISTORY_ARCHIVE"
-					} else if strings.Contains(vc.logicalPath, "local-state") {
-						kind = "LOCAL_STATE_ARCHIVE"
-					}
+			compat := cloneCompat(req.Compatibility)
+			if vc.isHist {
+				compat.RequiresSameWorkspacePath = true
+				compat.WorkspacePathDigest = model.StrPtr(wsDigest)
+			}
 
-					compat := req.Compatibility
-					compat.PluginVersions = make(map[string]string, len(req.Compatibility.PluginVersions))
-					for k, v := range req.Compatibility.PluginVersions {
-						compat.PluginVersions[k] = v
-					}
-					if vc.isHist {
-						compat.RequiresSameWorkspacePath = true
-						compat.WorkspacePathDigest = model.StrPtr(wsDigest)
-					}
-
-					results[idx] = captureItem{
-						artifact: model.StateArtifact{
-							SchemaVersion: model.SchemaVersionV1,
-							Kind:          kind,
-							Profile:       profile,
-							LogicalPath:   vc.logicalPath,
-							BlobDigest:    ref.Digest,
-							SizeBytes:     ref.SizeBytes,
-							Compatibility: compat,
-						},
-						files:        files,
-						uncompressed: uncompressed,
-						compressed:   ref.SizeBytes,
-					}
-				}
-			}()
-		}
-		wg.Wait()
-		if firstErr != nil {
-			return CaptureReport{}, firstErr
+			results[idx] = captureItem{
+				artifact: model.StateArtifact{
+					SchemaVersion: model.SchemaVersionV1,
+					Kind:          kind,
+					Profile:       profile,
+					LogicalPath:   vc.logicalPath,
+					BlobDigest:    ref.Digest,
+					SizeBytes:     ref.SizeBytes,
+					Compatibility: compat,
+				},
+				files:        files,
+				uncompressed: uncompressed,
+				compressed:   ref.SizeBytes,
+			}
+			return nil
+		})
+		if err != nil {
+			return CaptureReport{}, err
 		}
 		for _, item := range results {
 			rep.Artifacts = append(rep.Artifacts, item.artifact)
@@ -321,24 +284,10 @@ func (a *ArchiveProjectStateAdapter) Restore(req RestoreRequest) RestoreReport {
 				processOne(idx)
 			}
 		} else {
-			workers := a.workerCount(len(valid))
-			jobCh := make(chan int, len(valid))
-			for i := range valid {
-				jobCh <- i
-			}
-			close(jobCh)
-
-			var wg sync.WaitGroup
-			for w := 0; w < workers; w++ {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					for idx := range jobCh {
-						processOne(idx)
-					}
-				}()
-			}
-			wg.Wait()
+			_ = pool.ForEachIndex(context.Background(), a.workerCount(len(valid)), len(valid), func(_ context.Context, idx int) error {
+				processOne(idx)
+				return nil
+			})
 		}
 	}
 
