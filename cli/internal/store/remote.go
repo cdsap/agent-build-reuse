@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -117,7 +118,7 @@ func (r *HttpRemoteCheckpointStore) negotiateDirectUpload(hexPart string) (direc
 	case 200:
 		var parsed directUploadURLResponse
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			return directUploadURLResponse{}, false, fmt.Errorf("%w: invalid upload-url response: %v", model.ErrStorage, err)
+			return directUploadURLResponse{}, false, fmt.Errorf("%w: invalid upload-url response: %w", model.ErrStorage, err)
 		}
 		return parsed, true, nil
 	case 401, 403:
@@ -159,7 +160,7 @@ func (r *HttpRemoteCheckpointStore) Put(data []byte) (model.BlobRef, error) {
 					return req, nil
 				})
 				if err != nil {
-					return model.BlobRef{}, fmt.Errorf("%w: direct signed blob PUT failed: %v", model.ErrStorage, err)
+					return model.BlobRef{}, fmt.Errorf("%w: direct signed blob PUT failed: %w", model.ErrStorage, err)
 				}
 				switch resp.StatusCode {
 				case 200, 201, 204:
@@ -269,7 +270,7 @@ func (r *HttpRemoteCheckpointStore) GetStream(digest string) (io.ReadCloser, err
 	}
 	resp, err := r.Client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: remote checkpoint store unreachable: %v", model.ErrStorage, err)
+		return nil, fmt.Errorf("%w: remote checkpoint store unreachable: %w", model.ErrStorage, err)
 	}
 	switch resp.StatusCode {
 	case 200:
@@ -706,7 +707,11 @@ func (r *HttpRemoteCheckpointStore) fetchBinding(url string) (*model.CommitBindi
 }
 
 func (r *HttpRemoteCheckpointStore) newRequest(method, url string, body io.Reader) (*http.Request, error) {
-	req, err := http.NewRequest(method, url, body)
+	return r.newRequestWithContext(context.Background(), method, url, body)
+}
+
+func (r *HttpRemoteCheckpointStore) newRequestWithContext(ctx context.Context, method, url string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, err
 	}
@@ -717,8 +722,8 @@ func (r *HttpRemoteCheckpointStore) newRequest(method, url string, body io.Reade
 }
 
 func (r *HttpRemoteCheckpointStore) doReplayable(method, url string, payload []byte, headers map[string]string) (*http.Response, []byte, error) {
-	resp, body, err := doWithRetry(r.Client, r.RetryAttempts, r.RetryBaseDelay, func() (*http.Request, error) {
-		req, err := r.newRequest(method, url, bytesReaderOrNil(payload))
+	resp, body, err := doWithRetryContext(context.Background(), r.Client, r.RetryAttempts, r.RetryBaseDelay, defaultMaxResponseBytes, func(ctx context.Context) (*http.Request, error) {
+		req, err := r.newRequestWithContext(ctx, method, url, bytesReaderOrNil(payload))
 		if err != nil {
 			return nil, err
 		}
@@ -728,7 +733,7 @@ func (r *HttpRemoteCheckpointStore) doReplayable(method, url string, payload []b
 		return req, nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: remote checkpoint store unreachable: %v", model.ErrStorage, err)
+		return nil, nil, fmt.Errorf("%w: remote checkpoint store unreachable: %w", model.ErrStorage, err)
 	}
 	return resp, body, nil
 }
@@ -736,12 +741,12 @@ func (r *HttpRemoteCheckpointStore) doReplayable(method, url string, payload []b
 func (r *HttpRemoteCheckpointStore) do(req *http.Request) (*http.Response, []byte, error) {
 	resp, err := r.Client.Do(req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: remote checkpoint store unreachable: %v", model.ErrStorage, err)
+		return nil, nil, fmt.Errorf("%w: remote checkpoint store unreachable: %w", model.ErrStorage, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, defaultMaxResponseBytes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: failed reading response: %v", model.ErrStorage, err)
+		return nil, nil, fmt.Errorf("%w: failed reading response: %w", model.ErrStorage, err)
 	}
 	return resp, body, nil
 }

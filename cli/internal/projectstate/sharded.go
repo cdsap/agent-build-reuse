@@ -467,10 +467,13 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		}
 		limited := io.LimitReader(rc, maxBytes-totalUncompressed+1)
 		n, copyErr := io.Copy(outFile, limited)
-		_ = outFile.Close()
+		closeErr := outFile.Close()
 		_ = rc.Close()
 		if copyErr != nil {
 			return 0, 0, "ARCHIVE_CORRUPT: " + copyErr.Error()
+		}
+		if closeErr != nil {
+			return 0, 0, "WRITE_FAILED: " + closeErr.Error()
 		}
 		totalUncompressed += n
 		if totalUncompressed > maxBytes {

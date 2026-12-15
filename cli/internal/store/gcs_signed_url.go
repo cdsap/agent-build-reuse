@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -100,10 +99,10 @@ func (s *IAMCredentialsBlobSigner) SignBytes(payload []byte) ([]byte, error) {
 
 	resp, err := s.Client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: IAM signBlob failed: %v", model.ErrStorage, err)
+		return nil, fmt.Errorf("%w: IAM signBlob failed: %w", model.ErrStorage, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBounded(resp.Body, 1<<20)
 	if err != nil {
 		return nil, err
 	}
