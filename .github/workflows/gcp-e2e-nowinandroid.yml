@@ -20,9 +20,9 @@ on:
         required: false
         default: "16"
       cli_version:
-        description: "GitHub Release tag (e.g. v0.1.2) to download prebuilt static CLI binary (empty = build from source)"
+        description: "GitHub Release tag (e.g. v0.2.0) to download prebuilt static CLI binary (empty = build from source)"
         required: false
-        default: "v0.1.2"
+        default: "v0.2.0"
 
 permissions:
   contents: read

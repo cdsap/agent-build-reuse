@@ -171,7 +171,7 @@ func Run(opts InitOptions) (InitResult, error) {
 	}
 	cliVer := strings.TrimSpace(opts.CLIVersion)
 	if cliVer == "" {
-		cliVer = "v0.1.3"
+		cliVer = "v0.2.0"
 	}
 
 	ciPath := opts.CIWorkflowPath
