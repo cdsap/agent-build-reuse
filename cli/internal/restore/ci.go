@@ -54,16 +54,17 @@ type CiRestoreOptions struct {
 }
 
 type CiRestoreResult struct {
-	Restored              bool
-	FallbackToNormalBuild bool
-	CheckpointID          string
-	MatchMode             string
-	MatchedCommitSHA      string
-	RestoredArtifacts     int
-	DeclinedArtifacts     map[string]string
-	SkippedBeforeDownload map[string]string
-	CostEstimate          *projectstate.CostBenefitEstimate
-	Reason                string
+	Restored                bool
+	FallbackToNormalBuild   bool
+	DowngradedToOutputsOnly bool
+	CheckpointID            string
+	MatchMode               string
+	MatchedCommitSHA        string
+	RestoredArtifacts       int
+	DeclinedArtifacts       map[string]string
+	SkippedBeforeDownload   map[string]string
+	CostEstimate            *projectstate.CostBenefitEstimate
+	Reason                  string
 }
 
 type CiRestoreCoordinator struct {
@@ -303,20 +304,24 @@ func (c *CiRestoreCoordinator) RestoreForCheckedOutCommit(opts CiRestoreOptions)
 		allDeclined[k] = v
 	}
 	restoredAny := len(rep.RestoredArtifacts) > 0 || len(eligible) == 0
+	downgraded := historyPathMismatch && opts.FallbackToOutputsOnlyOnPathMismatch && restoredAny
 	reason := "ALL_ARTIFACTS_DECLINED"
-	if restoredAny {
+	if downgraded {
+		reason = "RESTORED_DOWNGRADED_OUTPUTS_ONLY_PATH_MISMATCH"
+	} else if restoredAny {
 		reason = "RESTORED_OK"
 	}
 	return CiRestoreResult{
-		Restored:              restoredAny,
-		FallbackToNormalBuild: !restoredAny,
-		CheckpointID:          cp.CheckpointID,
-		MatchMode:             matchMode,
-		MatchedCommitSHA:      matchedCommit,
-		RestoredArtifacts:     len(rep.RestoredArtifacts),
-		DeclinedArtifacts:     allDeclined,
-		SkippedBeforeDownload: skippedBefore,
-		CostEstimate:          estimate,
-		Reason:                reason,
+		Restored:                restoredAny,
+		FallbackToNormalBuild:   !restoredAny,
+		DowngradedToOutputsOnly: downgraded,
+		CheckpointID:            cp.CheckpointID,
+		MatchMode:               matchMode,
+		MatchedCommitSHA:        matchedCommit,
+		RestoredArtifacts:       len(rep.RestoredArtifacts),
+		DeclinedArtifacts:       allDeclined,
+		SkippedBeforeDownload:   skippedBefore,
+		CostEstimate:            estimate,
+		Reason:                  reason,
 	}
 }
