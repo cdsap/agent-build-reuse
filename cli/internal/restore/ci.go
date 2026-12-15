@@ -78,7 +78,7 @@ func NewCiRestoreCoordinator(ws string, bs store.BlobStore, ms store.ManifestSto
 }
 
 func ForRemote(ws, remoteURL, repoID, namespace, bearerToken, signingSecret string) (*CiRestoreCoordinator, error) {
-	remote, err := store.NewHttpRemoteCheckpointStore(remoteURL, repoID, namespace, bearerToken, signingSecret)
+	remote, err := store.OpenRemoteStore(remoteURL, repoID, namespace, bearerToken, signingSecret)
 	if err != nil {
 		return nil, err
 	}
