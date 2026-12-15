@@ -420,12 +420,12 @@ func RenderGradleInitScript(taskPath string, skipClasses []string) string {
 		b.WriteString("// No eligible test classes to skip; all tests will execute normally.\n")
 		return b.String()
 	}
-	b.WriteString("val abrSkippedClasses = setOf(\n")
-	for _, c := range skipClasses {
-		fmt.Fprintf(&b, "    %q,\n", c)
-	}
-	b.WriteString(")\n\n")
 	b.WriteString("gradle.lifecycle.beforeProject {\n")
+	b.WriteString("    val abrSkippedClasses = setOf(\n")
+	for _, c := range skipClasses {
+		fmt.Fprintf(&b, "        %q,\n", c)
+	}
+	b.WriteString("    )\n")
 	b.WriteString("    tasks.withType<Test>().configureEach {\n")
 	if taskPath != "" {
 		fmt.Fprintf(&b, "        if (path == %q) {\n", taskPath)
