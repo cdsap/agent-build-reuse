@@ -25,6 +25,14 @@ var protectedTopLevel = map[string]bool{
 	"gradle.properties":   true,
 }
 
+// IsHistoryArtifact returns true when an artifact contains Gradle execution/file-hash history
+// (which embeds absolute workspace paths and requires matching workspace paths + opt-in flag).
+func IsHistoryArtifact(artifact model.StateArtifact) bool {
+	return artifact.Kind == "INCREMENTAL_HISTORY_ARCHIVE" ||
+		artifact.Kind == "INCREMENTAL_HISTORY_CAS_MANIFEST" ||
+		isGradleHistoryPath(artifact.LogicalPath)
+}
+
 // CheckArtifactCompatibility evaluates whether a captured StateArtifact is safe to restore
 // on the target runner environment. Returns "" when compatible, or a machine-readable reason.
 func CheckArtifactCompatibility(
@@ -34,11 +42,10 @@ func CheckArtifactCompatibility(
 	allowExperimentalHistory bool,
 ) string {
 	req := artifact.Compatibility
-	isHist := artifact.Kind == "INCREMENTAL_HISTORY_ARCHIVE" ||
-		artifact.Kind == "INCREMENTAL_HISTORY_CAS_MANIFEST" ||
-		artifact.Profile == ProfileIncrementalExperimental
+	isHist := IsHistoryArtifact(artifact)
+	strictProfile := isHist || artifact.Profile == ProfileIncrementalExperimental
 
-	if isHist && !allowExperimentalHistory {
+	if strictProfile && !allowExperimentalHistory {
 		return "EXPERIMENTAL_HISTORY_NOT_ENABLED"
 	}
 	if req.GradleVersion != current.GradleVersion {
@@ -53,7 +60,7 @@ func CheckArtifactCompatibility(
 	if req.ExtraEnvironmentDigest != nil && (current.ExtraEnvironmentDigest == nil || *req.ExtraEnvironmentDigest != *current.ExtraEnvironmentDigest) {
 		return "INCOMPATIBLE_ENVIRONMENT_DIGEST"
 	}
-	if isHist {
+	if strictProfile {
 		if req.JavaVendor != current.JavaVendor {
 			return fmt.Sprintf("INCOMPATIBLE_JAVA_VENDOR: expected=%s actual=%s", req.JavaVendor, current.JavaVendor)
 		}

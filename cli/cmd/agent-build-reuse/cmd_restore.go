@@ -77,24 +77,27 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 		}
 	}
 	fallbackCommits := cli.FlagValues(args, "--fallback-commit")
+	onPathMismatch := strings.ToLower(cli.FlagValueOr(args, "--on-path-mismatch", "fail"))
+	downgradeOnPathMismatch := onPathMismatch == "downgrade-outputs-only" || onPathMismatch == "outputs-only"
 
 	res := coord.RestoreForCheckedOutCommit(restore.CiRestoreOptions{
-		RepositoryID:             repoID,
-		Namespace:                namespace,
-		CommitRef:                commitRef,
-		Profile:                  profile,
-		Compatibility:            compat,
-		AllowExperimentalHistory: allowExperimental,
-		FallbackAncestors:        fallbackAncestors,
-		FallbackCommitRefs:       fallbackCommits,
-		IncludePathPrefixes:      pathPrefixes,
-		CostPolicy:               costPolicy,
+		RepositoryID:                        repoID,
+		Namespace:                           namespace,
+		CommitRef:                           commitRef,
+		Profile:                             profile,
+		Compatibility:                       compat,
+		AllowExperimentalHistory:            allowExperimental,
+		FallbackToOutputsOnlyOnPathMismatch: downgradeOnPathMismatch,
+		FallbackAncestors:                   fallbackAncestors,
+		FallbackCommitRefs:                  fallbackCommits,
+		IncludePathPrefixes:                 pathPrefixes,
+		CostPolicy:                          costPolicy,
 	})
 	if localCASCache != nil {
 		_, _, _ = localCASCache.Prune()
 	}
-	fmt.Fprintf(stdout, "CI restore: restored=%v checkpoint=%s matchMode=%s matchedCommit=%s artifacts=%d reason=%s fallback=%v\n",
-		res.Restored, res.CheckpointID, res.MatchMode, res.MatchedCommitSHA, res.RestoredArtifacts, res.Reason, res.FallbackToNormalBuild)
+	fmt.Fprintf(stdout, "CI restore: restored=%v checkpoint=%s matchMode=%s matchedCommit=%s artifacts=%d downgraded=%v reason=%s fallback=%v\n",
+		res.Restored, res.CheckpointID, res.MatchMode, res.MatchedCommitSHA, res.RestoredArtifacts, res.DowngradedToOutputsOnly, res.Reason, res.FallbackToNormalBuild)
 	if len(res.DeclinedArtifacts) > 0 {
 		fmt.Fprintf(stdout, "CI restore declined: %v\n", res.DeclinedArtifacts)
 	}
