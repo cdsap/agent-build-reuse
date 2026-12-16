@@ -1,0 +1,460 @@
+name: Xcode & SwiftPM Real-World Benchmarks (Apple Silicon macos-latest)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions macOS runner label"
+        required: false
+        default: "macos-latest"
+      cli_version:
+        description: "Released agent-build-reuse tag to benchmark (e.g. v0.3.0)"
+        required: false
+        default: "v0.3.0"
+      target:
+        description: "Target to run: all, swift-syntax-spm, lottie-ios-xcode, swiftformat-xcode, or scale100-spm"
+        required: false
+        default: "all"
+
+permissions:
+  contents: read
+
+jobs:
+  # 1. Producer on macos-latest: prepares each project in a fixed workspace path,
+  #    normalizes Git source mtimes, builds cleanly, captures an ABR sharded checkpoint
+  #    using the released v0.3.0 darwin-arm64 binary, and also saves a raw tar.gz baseline
+  #    (simulating plain actions/cache without Git mtime normalization).
+  producer:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: swift-syntax-spm
+            label: "swiftlang/swift-syntax (603.0.0 · SwiftPM)"
+            repo_url: "https://github.com/swiftlang/swift-syntax.git"
+            ref: "603.0.0"
+            build_system: "swiftpm"
+            build_cmd: "swift build"
+            edit_file: "Sources/SwiftRefactor/AddSeparatorsToIntegerLiteral.swift"
+            shards: "16"
+          - id: lottie-ios-xcode
+            label: "airbnb/lottie-ios (4.6.1 · Lottie.xcworkspace iOS Simulator)"
+            repo_url: "https://github.com/airbnb/lottie-ios.git"
+            ref: "4.6.1"
+            build_system: "xcode"
+            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            edit_file: "Sources/Public/Logging/LottieLogger.swift"
+            shards: "16"
+          - id: swiftformat-xcode
+            label: "nicklockwood/SwiftFormat (0.64.8 · SwiftFormat.xcodeproj macOS)"
+            repo_url: "https://github.com/nicklockwood/SwiftFormat.git"
+            ref: "0.64.8"
+            build_system: "xcode"
+            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            edit_file: "Sources/CodeClimateReporter.swift"
+            shards: "16"
+          - id: scale100-spm
+            label: "100-Module Swift Scale App (1,200 files · SwiftPM)"
+            repo_url: "synthetic"
+            ref: "synthetic"
+            build_system: "swiftpm"
+            build_cmd: "swift build"
+            edit_file: "Sources/Mod100/Mod100File01.swift"
+            shards: "16"
+    steps:
+      - name: Check target filter
+        id: filter
+        run: |
+          if [[ "${{ inputs.target || 'all' }}" != "all" && "${{ inputs.target }}" != "${{ matrix.id }}" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download verified static agent-build-reuse CLI (${{ inputs.cli_version || 'v0.3.0' }})
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.cli_version || 'v0.3.0' }}"
+          BASE="https://github.com/cdsap/agent-build-reuse/releases/download/${VER}"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL "$BASE/agent-build-reuse-darwin-arm64" -o "$TMP/agent-build-reuse-darwin-arm64"
+          curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt"
+          (cd "$TMP" && grep " agent-build-reuse-darwin-arm64$" SHA256SUMS.txt | shasum -a 256 -c -)
+          chmod +x "$TMP/agent-build-reuse-darwin-arm64"
+          mv "$TMP/agent-build-reuse-darwin-arm64" "${RUNNER_TEMP}/agent-build-reuse"
+          "${RUNNER_TEMP}/agent-build-reuse" xcode info
+
+      - name: Prepare workspace & normalize Git source mtimes
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          WS="/tmp/abr-bench/${{ matrix.id }}"
+          rm -rf "$WS"
+          mkdir -p /tmp/abr-bench
+
+          if [[ "${{ matrix.repo_url }}" == "synthetic" ]]; then
+            mkdir -p "$WS"
+            python3 - "$WS" 100 12 <<'PY'
+          import os, sys
+          root, n_mods, n_files = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          targets, deps = [], []
+          for m in range(1, n_mods + 1):
+              name = f"Mod{m:03d}"
+              deps.append(f'"{name}"')
+              mod_deps = [f'"Mod{m-1:03d}"'] if m > 1 and m % 10 != 1 else []
+              dep_str = ", ".join(mod_deps)
+              targets.append(f'        .target(name: "{name}", dependencies: [{dep_str}]),')
+              src_dir = os.path.join(root, "Sources", name)
+              os.makedirs(src_dir, exist_ok=True)
+              for f in range(1, n_files + 1):
+                  imp = f"import Mod{m-1:03d}\n" if mod_deps else ""
+                  prev_call = f" &+ Mod{m-1:03d}File{f:02d}.compute(x)" if mod_deps else ""
+                  code = (
+                      f"{imp}public struct {name}File{f:02d}: Sendable {{\n"
+                      f"    public static func compute(_ x: Int) -> Int {{\n"
+                      f"        var acc = x &+ {m * 100 + f}\n"
+                      f"        for i in 1...16 {{ acc = (acc &* 31) ^ (i &+ {f}) }}\n"
+                      f"        return acc{prev_call}\n"
+                      f"    }}\n"
+                      f"}}\n"
+                  )
+                  with open(os.path.join(src_dir, f"{name}File{f:02d}.swift"), "w") as fp:
+                      fp.write(code)
+          app_dir = os.path.join(root, "Sources", "SwiftApp")
+          os.makedirs(app_dir, exist_ok=True)
+          imports = "\n".join(f"import Mod{m:03d}" for m in range(1, n_mods + 1))
+          calls = " &+ ".join(f"Mod{m:03d}File01.compute(42)" for m in range(1, n_mods + 1))
+          with open(os.path.join(app_dir, "main.swift"), "w") as fp:
+              fp.write(f"{imports}\nprint(\"ABR_SCALE100_RESULT=\\({calls})\")\n")
+          pkg = (
+              "// swift-tools-version: 5.9\n"
+              "import PackageDescription\n\n"
+              "let package = Package(\n"
+              "    name: \"SwiftApp\",\n"
+              "    platforms: [.macOS(.v13)],\n"
+              "    products: [\n"
+              "        .executable(name: \"SwiftApp\", targets: [\"SwiftApp\"]),\n"
+              "        .library(name: \"DynKit\", type: .dynamic, targets: [\"Mod001\"]),\n"
+              "    ],\n"
+              "    targets: [\n"
+              + "\n".join(targets) + "\n"
+              + f'        .executableTarget(name: "SwiftApp", dependencies: [{", ".join(deps)}]),\n'
+              + "    ]\n"
+              + ")\n"
+          )
+          with open(os.path.join(root, "Package.swift"), "w") as fp:
+              fp.write(pkg)
+          with open(os.path.join(root, ".gitignore"), "w") as fp:
+              fp.write(".build/\n.abr-derived-data/\n.agent-build-reuse/\n")
+          PY
+            cd "$WS"
+            git init -q
+            git config user.name "abr-bench"
+            git config user.email "abr-bench@example.com"
+            git add .
+            GIT_AUTHOR_DATE="2026-01-15T12:00:00Z" GIT_COMMITTER_DATE="2026-01-15T12:00:00Z" \
+              git commit -q -m "Initial 100-module Swift project"
+            git bundle create "${RUNNER_TEMP}/repo.bundle" --all
+          else
+            git clone -q --depth 1 --branch "${{ matrix.ref }}" "${{ matrix.repo_url }}" "$WS"
+            cd "$WS"
+            printf '\n.build/\n.abr-derived-data/\n.agent-build-reuse/\n' >> .git/info/exclude
+          fi
+
+          "${RUNNER_TEMP}/agent-build-reuse" xcode normalize-mtimes
+          echo "PREPARED_SHA=$(git rev-parse HEAD)"
+
+      - name: Build, capture ABR sharded checkpoint & naive cache archive
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          WS="/tmp/abr-bench/${{ matrix.id }}"
+          cd "$WS"
+          mkdir -p "${RUNNER_TEMP}/out"
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "${{ matrix.build_cmd }}" 2>&1 | tee /tmp/prod-build.log | tail -n 30
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          PROD_MS=$((T1 - T0))
+
+          if [[ "${{ matrix.build_system }}" == "swiftpm" ]]; then
+            PROD_COMPILES=$(grep -c 'Compiling ' /tmp/prod-build.log || true)
+            DISCOVER_FLAGS="--auto-discover-swiftpm"
+            CACHE_DIR=".build"
+          else
+            PROD_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile|CompileSwift|CompileC) ' /tmp/prod-build.log || true)
+            DISCOVER_FLAGS="--auto-discover-xcode --derived-data-path .abr-derived-data"
+            CACHE_DIR=".abr-derived-data"
+          fi
+
+          C0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" project-state capture \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "${{ matrix.build_system }}" \
+            --profile outputs-only \
+            ${DISCOVER_FLAGS} \
+            --bundle-shards "${{ matrix.shards }}" \
+            --store-dir "${RUNNER_TEMP}/out/abr-store" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture.log
+          C1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          CAP_MS=$((C1 - C0))
+
+          # Save raw tar.gz baseline simulating plain actions/cache (no Git mtime normalization)
+          tar -czf "${RUNNER_TEMP}/out/naive-cache.tar.gz" "$CACHE_DIR"
+          ABR_BYTES=$(du -sk "${RUNNER_TEMP}/out/abr-store" | awk '{print $1}')
+          NAIVE_BYTES=$(du -sk "${RUNNER_TEMP}/out/naive-cache.tar.gz" | awk '{print $1}')
+
+          if [[ -f "${RUNNER_TEMP}/repo.bundle" ]]; then
+            cp "${RUNNER_TEMP}/repo.bundle" "${RUNNER_TEMP}/out/repo.bundle"
+          fi
+
+          echo "BENCH_PRODUCER id=${{ matrix.id }} buildMs=${PROD_MS} compiles=${PROD_COMPILES} captureMs=${CAP_MS} abrStoreKB=${ABR_BYTES} naiveTarKB=${NAIVE_BYTES}"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.filter.outputs.run == 'true'
+        with:
+          name: bench-${{ matrix.id }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+
+  # 2. Fresh macOS consumer: Clean CI baseline vs Naive Cache (no Git mtime normalization)
+  consumer-baselines:
+    needs: [producer]
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: swift-syntax-spm
+            repo_url: "https://github.com/swiftlang/swift-syntax.git"
+            ref: "603.0.0"
+            build_system: "swiftpm"
+            build_cmd: "swift build"
+          - id: lottie-ios-xcode
+            repo_url: "https://github.com/airbnb/lottie-ios.git"
+            ref: "4.6.1"
+            build_system: "xcode"
+            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+          - id: swiftformat-xcode
+            repo_url: "https://github.com/nicklockwood/SwiftFormat.git"
+            ref: "0.64.8"
+            build_system: "xcode"
+            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+          - id: scale100-spm
+            repo_url: "synthetic"
+            ref: "synthetic"
+            build_system: "swiftpm"
+            build_cmd: "swift build"
+    steps:
+      - name: Check target filter
+        id: filter
+        run: |
+          if [[ "${{ inputs.target || 'all' }}" != "all" && "${{ inputs.target }}" != "${{ matrix.id }}" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v7
+        if: steps.filter.outputs.run == 'true'
+        with:
+          name: bench-${{ matrix.id }}
+          path: ${{ runner.temp }}/in
+
+      - name: Run Clean CI baseline & Naive Cache (actions/cache equivalent, no mtime norm)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          WS="/tmp/abr-bench/${{ matrix.id }}"
+          mkdir -p /tmp/abr-bench
+
+          clone_fresh() {
+            rm -rf "$WS"
+            if [[ "${{ matrix.repo_url }}" == "synthetic" ]]; then
+              git clone -q "${RUNNER_TEMP}/in/repo.bundle" "$WS"
+            else
+              git clone -q --depth 1 --branch "${{ matrix.ref }}" "${{ matrix.repo_url }}" "$WS"
+              printf '\n.build/\n.abr-derived-data/\n.agent-build-reuse/\n' >> "$WS/.git/info/exclude"
+            fi
+          }
+
+          # A. Clean CI baseline (fresh VM, fresh checkout)
+          clone_fresh
+          cd "$WS"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "${{ matrix.build_cmd }}" 2>&1 | tee /tmp/clean.log | tail -n 25
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          CLEAN_MS=$((T1 - T0))
+          if [[ "${{ matrix.build_system }}" == "swiftpm" ]]; then
+            CLEAN_COMPILES=$(grep -c 'Compiling ' /tmp/clean.log || true)
+          else
+            CLEAN_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile|CompileSwift|CompileC) ' /tmp/clean.log || true)
+          fi
+          echo "BENCH_CLEAN id=${{ matrix.id }} buildMs=${CLEAN_MS} compiles=${CLEAN_COMPILES}"
+
+          # B. Naive Cache baseline (fresh checkout -> raw tar restore, NO Git mtime normalization)
+          clone_fresh
+          cd "$WS"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          tar -xzf "${RUNNER_TEMP}/in/naive-cache.tar.gz"
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          NAIVE_RESTORE_MS=$((R1 - R0))
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "${{ matrix.build_cmd }}" 2>&1 | tee /tmp/naive.log | tail -n 25
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          NAIVE_BUILD_MS=$((B1 - B0))
+          if [[ "${{ matrix.build_system }}" == "swiftpm" ]]; then
+            NAIVE_COMPILES=$(grep -c 'Compiling ' /tmp/naive.log || true)
+          else
+            NAIVE_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile|CompileSwift|CompileC) ' /tmp/naive.log || true)
+          fi
+          echo "BENCH_NAIVE_CACHE id=${{ matrix.id }} restoreMs=${NAIVE_RESTORE_MS} buildMs=${NAIVE_BUILD_MS} totalMs=$((NAIVE_RESTORE_MS + NAIVE_BUILD_MS)) compiles=${NAIVE_COMPILES}"
+
+  # 3. Fresh macOS consumer: ABR Exact-Commit Restore & ABR +1 Swift File Edit (ANCESTOR_FALLBACK)
+  consumer-abr:
+    needs: [producer]
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: swift-syntax-spm
+            repo_url: "https://github.com/swiftlang/swift-syntax.git"
+            ref: "603.0.0"
+            build_system: "swiftpm"
+            build_cmd: "swift build"
+            edit_file: "Sources/SwiftRefactor/AddSeparatorsToIntegerLiteral.swift"
+          - id: lottie-ios-xcode
+            repo_url: "https://github.com/airbnb/lottie-ios.git"
+            ref: "4.6.1"
+            build_system: "xcode"
+            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            edit_file: "Sources/Public/Logging/LottieLogger.swift"
+          - id: swiftformat-xcode
+            repo_url: "https://github.com/nicklockwood/SwiftFormat.git"
+            ref: "0.64.8"
+            build_system: "xcode"
+            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            edit_file: "Sources/CodeClimateReporter.swift"
+          - id: scale100-spm
+            repo_url: "synthetic"
+            ref: "synthetic"
+            build_system: "swiftpm"
+            build_cmd: "swift build"
+            edit_file: "Sources/Mod100/Mod100File01.swift"
+    steps:
+      - name: Check target filter
+        id: filter
+        run: |
+          if [[ "${{ inputs.target || 'all' }}" != "all" && "${{ inputs.target }}" != "${{ matrix.id }}" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download verified static agent-build-reuse CLI (${{ inputs.cli_version || 'v0.3.0' }})
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.cli_version || 'v0.3.0' }}"
+          BASE="https://github.com/cdsap/agent-build-reuse/releases/download/${VER}"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL "$BASE/agent-build-reuse-darwin-arm64" -o "$TMP/agent-build-reuse-darwin-arm64"
+          curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt"
+          (cd "$TMP" && grep " agent-build-reuse-darwin-arm64$" SHA256SUMS.txt | shasum -a 256 -c -)
+          chmod +x "$TMP/agent-build-reuse-darwin-arm64"
+          mv "$TMP/agent-build-reuse-darwin-arm64" "${RUNNER_TEMP}/agent-build-reuse"
+
+      - uses: actions/download-artifact@v7
+        if: steps.filter.outputs.run == 'true'
+        with:
+          name: bench-${{ matrix.id }}
+          path: ${{ runner.temp }}/in
+
+      - name: Run ABR Exact-Commit Restore & ABR +1 Swift Edit (ANCESTOR_FALLBACK)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          WS="/tmp/abr-bench/${{ matrix.id }}"
+          mkdir -p /tmp/abr-bench
+
+          clone_fresh() {
+            rm -rf "$WS"
+            if [[ "${{ matrix.repo_url }}" == "synthetic" ]]; then
+              git clone -q "${RUNNER_TEMP}/in/repo.bundle" "$WS"
+            else
+              git clone -q --depth 1 --branch "${{ matrix.ref }}" "${{ matrix.repo_url }}" "$WS"
+              printf '\n.build/\n.abr-derived-data/\n.agent-build-reuse/\n' >> "$WS/.git/info/exclude"
+            fi
+            mkdir -p "$WS/.agent-build-reuse"
+            cp -R "${RUNNER_TEMP}/in/abr-store" "$WS/.agent-build-reuse/store"
+          }
+
+          # A. ABR Exact-Commit Restore (cold VM)
+          clone_fresh
+          cd "$WS"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "${{ matrix.build_system }}" \
+            --commit HEAD \
+            --profile outputs-only \
+            --build-system "${{ matrix.build_system }}" \
+            --normalize-git-mtimes | tee /tmp/abr-exact-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "restored=true" /tmp/abr-exact-restore.log
+          EXACT_RESTORE_MS=$((R1 - R0))
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "${{ matrix.build_cmd }}" 2>&1 | tee /tmp/abr-exact-build.log | tail -n 25
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          EXACT_BUILD_MS=$((B1 - B0))
+          if [[ "${{ matrix.build_system }}" == "swiftpm" ]]; then
+            EXACT_COMPILES=$(grep -c 'Compiling ' /tmp/abr-exact-build.log || true)
+            test -L .build/debug
+          else
+            EXACT_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile|CompileSwift|CompileC) ' /tmp/abr-exact-build.log || true)
+          fi
+          echo "BENCH_ABR_EXACT id=${{ matrix.id }} restoreMs=${EXACT_RESTORE_MS} buildMs=${EXACT_BUILD_MS} totalMs=$((EXACT_RESTORE_MS + EXACT_BUILD_MS)) compiles=${EXACT_COMPILES}"
+
+          # B. ABR +1 Real Swift File Edit (ANCESTOR_FALLBACK)
+          clone_fresh
+          cd "$WS"
+          git config user.name "abr-bench"
+          git config user.email "abr-bench@example.com"
+          printf '\npublic let abrBenchMarker = 42\n' >> "${{ matrix.edit_file }}"
+          git add "${{ matrix.edit_file }}"
+          git commit -q -m "PR edit: modify ${{ matrix.edit_file }}"
+
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "${{ matrix.build_system }}" \
+            --commit HEAD \
+            --fallback-ancestors 3 \
+            --profile outputs-only \
+            --build-system "${{ matrix.build_system }}" \
+            --normalize-git-mtimes | tee /tmp/abr-pr-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/abr-pr-restore.log
+          PR_RESTORE_MS=$((R1 - R0))
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "${{ matrix.build_cmd }}" 2>&1 | tee /tmp/abr-pr-build.log | tail -n 25
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          PR_BUILD_MS=$((B1 - B0))
+          if [[ "${{ matrix.build_system }}" == "swiftpm" ]]; then
+            PR_COMPILES=$(grep -c 'Compiling ' /tmp/abr-pr-build.log || true)
+          else
+            PR_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile|CompileSwift|CompileC) ' /tmp/abr-pr-build.log || true)
+          fi
+          echo "BENCH_ABR_PR_EDIT id=${{ matrix.id }} restoreMs=${PR_RESTORE_MS} buildMs=${PR_BUILD_MS} totalMs=$((PR_RESTORE_MS + PR_BUILD_MS)) compiles=${PR_COMPILES}"
