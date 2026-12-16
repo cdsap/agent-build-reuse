@@ -1,8 +1,12 @@
-name: Xcode & SwiftPM Spike E2E Benchmark (macos-15 Apple Silicon)
+name: Xcode & SwiftPM E2E Benchmark (Apple Silicon macOS)
 
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "GitHub Actions macOS runner label (e.g. macos-latest, macos-26)"
+        required: false
+        default: "macos-latest"
       modules:
         description: "Number of Swift library modules to generate"
         required: false
@@ -22,8 +26,8 @@ jobs:
   # 1. Producer on macos-15: generates a deterministic 25-module (300-file) Swift project,
   #    builds with both SwiftPM (`swift build`) and Xcode (`xcodebuild -derivedDataPath`),
   #    and captures verified ABR checkpoints for both build systems.
-  producer-macos15:
-    runs-on: macos-15
+  producer-macos:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -38,8 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
-          xcodebuild -version
-          swift --version
+          "${RUNNER_TEMP}/agent-build-reuse" xcode info
 
       - name: Generate deterministic 25-module Swift project in fixed workspace & commit
         run: |
@@ -87,7 +90,10 @@ jobs:
               "let package = Package(\n"
               "    name: \"SwiftApp\",\n"
               "    platforms: [.macOS(.v13)],\n"
-              "    products: [.executable(name: \"SwiftApp\", targets: [\"SwiftApp\"])],\n"
+              "    products: [\n"
+              "        .executable(name: \"SwiftApp\", targets: [\"SwiftApp\"]),\n"
+              "        .library(name: \"DynKit\", type: .dynamic, targets: [\"Mod01\"]),\n"
+              "    ],\n"
               "    targets: [\n"
               + "\n".join(targets) + "\n"
               + f'        .executableTarget(name: "SwiftApp", dependencies: [{", ".join(deps)}]),\n'
@@ -116,7 +122,7 @@ jobs:
           set -euo pipefail
           cd "$FIXED_WS"
           # Ensure git tracked mtimes match commit timestamp BEFORE building so llbuild records normalized mtimes!
-          python3 -c 'import subprocess, os; ts=1768478400; [os.utime(f, (ts, ts)) for f in subprocess.check_output(["git","ls-files"]).decode().splitlines()]'
+          "$RUNNER_TEMP/agent-build-reuse" xcode normalize-mtimes
 
           # 1. SwiftPM build & capture
           T0=$(python3 -c 'import time; print(int(time.time()*1000))')
@@ -169,10 +175,10 @@ jobs:
             ${{ runner.temp }}/swift-app.bundle
             ${{ runner.temp }}/abr-store
 
-  # 2. Fresh macos-15 consumer: Clean baseline for both SwiftPM and Xcode
-  consumer-clean-macos15:
-    needs: [producer-macos15]
-    runs-on: macos-15
+  # 2. Fresh macOS consumer: Clean baseline for both SwiftPM and Xcode
+  consumer-clean-macos:
+    needs: [producer-macos]
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v7
@@ -201,10 +207,10 @@ jobs:
           XC_COMPILES=$(grep -cE '^(CompileSwiftSources|SwiftCompile) ' /tmp/xcode-clean.log || true)
           echo "XCODE_CLEAN_MS=$((T1 - T0)) XCODE_CLEAN_COMPILES=${XC_COMPILES}"
 
-  # 3. Fresh macos-15 consumer: ABR Exact-Commit Restore & +1 Swift File Edit (SwiftPM + Xcode)
-  consumer-abr-restore-macos15:
-    needs: [producer-macos15]
-    runs-on: macos-15
+  # 3. Fresh macOS consumer: ABR Exact-Commit Restore & +1 Swift File Edit (SwiftPM + Xcode)
+  consumer-abr-restore-macos:
+    needs: [producer-macos]
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v7
@@ -239,8 +245,9 @@ jobs:
           B1=$(python3 -c 'import time; print(int(time.time()*1000))')
           SPM_COMPILES=$(grep -c 'Compiling ' /tmp/spm-after.log || true)
           echo "SPM_RESTORE_MS=$((R1 - R0)) SPM_BUILD_MS=$((B1 - B0)) SPM_TOTAL_MS=$((B1 - R0)) SPM_COMPILES=${SPM_COMPILES}"
-          # Verify restored executable runs (+x bit preserved!)
-          .build/arm64-apple-macosx/debug/SwiftApp
+          # Verify restored executable runs (+x bit preserved) and relative .build/debug symlink survived!
+          test -L .build/debug
+          .build/debug/SwiftApp
 
           # --- B. Xcode (xcodebuild + DerivedData) Exact-Commit Restore ---
           R0=$(python3 -c 'import time; print(int(time.time()*1000))')
