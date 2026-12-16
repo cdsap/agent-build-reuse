@@ -126,6 +126,11 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 				fmt.Fprintf(stdout, "Normalized Git tracked file mtimes: %d file(s)\n", n)
 			}
 		}
+		compressionMode, ok := projectstate.NormalizeCompressionMode(cli.FlagValue(rest, "--compression"))
+		if !ok {
+			fmt.Fprintf(stderr, "Unsupported --compression %q (expected auto, fast, or none)\n", cli.FlagValue(rest, "--compression"))
+			return 1
+		}
 		capReq := projectstate.CaptureRequest{
 			WorkspaceDir:                          workingDir,
 			Profile:                               profile,
@@ -134,6 +139,7 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			RequireQuiescedHistory:                !cli.HasFlag(rest, "--skip-quiescence-check"),
 			IncludeKotlinIncrementalInOutputsOnly: cli.HasFlag(rest, "--include-kotlin-ic"),
 			PreserveMtimes:                        cli.HasFlag(rest, "--preserve-mtimes"),
+			Compression:                           compressionMode,
 		}
 		var rep projectstate.CaptureReport
 		if transport == "cas" {
