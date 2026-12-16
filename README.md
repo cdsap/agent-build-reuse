@@ -6,18 +6,26 @@ Reuse coding-agent **Gradle, Xcode, SwiftPM, and Rust (`cargo`)** build work in 
 
 Reference implementation for test-class attestation reuse: [`cdsap/agent-test-reuse`](https://github.com/cdsap/agent-test-reuse).
 
-## Architecture & Modules
+## Architecture & Repository Layout
+
+The primary product is the **zero-dependency Go CLI and HTTP server in [`cli/`](cli/README.md)**. Both build with Go alone; neither requires Java, Kotlin, Gradle, or the Gradle plugin. The CLI supports Gradle, Xcode, SwiftPM, Rust, and CMake/Ninja checkpoints, including direct `gs://` and `s3://` storage without a server.
+
+The **optional Kotlin settings plugin in `:gradle-integration`** adds Gradle task journaling and a local staging build cache. Apply `io.github.cdsap.agent-build-reuse` in the consuming build's settings before using `-PagentBuildReuse.stagingCache.enabled=true`; the property alone does not install the plugin. Ordinary CLI project-state capture/restore and non-Gradle builds do not need it. The root Gradle build contains the plugin, supporting Kotlin libraries, reference implementations, and their tests; it does not build the Go release binaries.
 
 ```text
 agent-build-reuse/
-  cli/                  # Native Go CLI & GCS-backed Cloud Run HTTP server (zero external Go deps)
-  core/                 # Kotlin/JVM versioned contracts, canonical JSON, digests, working-tree identity, journal, staging store, checkpoint promoter & reference HTTP server
-  gradle-integration/   # Gradle settings plugin: BuildEventsListenerRegistry task journal, StagingBuildCacheService & version-gated build-op key attribution
-  project-state/        # Safe transactional capture & restore adapters (OUTPUTS_ONLY + opt-in INCREMENTAL_EXPERIMENTAL with daemon quiescence guard)
-  test-evidence/        # Separate optional adapter for agent-test-reuse (M4)
+  cli/                  # Primary Go module: CLI, HTTP server, storage, signed project-state & test-evidence
+  gradle-integration/   # Optional Kotlin Gradle settings plugin: task journal & staging cache
+  core/                 # Supporting Kotlin contracts, journal, staging/promotion & reference HTTP server
+  project-state/        # Kotlin project-state adapters & quiescence validation; not a Go runtime dependency
+  test-evidence/        # Kotlin evidence contracts, context hashing & hardened test selection
   benchmarks/           # Reproducible JVM & Android benchmark fixtures, ProjectGenerator scale runner, HTTP cache fixture & Dockerfiles
   infra/terraform/gcp/  # Dynamic ephemeral GCP stack (GCS bucket + Cloud Run v2 + Secret Manager + Artifact Registry + optional GitHub WIF)
-  scripts/              # One-command GCP deploy (`deploy-gcp.sh`) & teardown (`teardown-gcp.sh`)
+  infra/terraform/aws/  # Optional S3 bucket, lifecycle & GitHub Actions OIDC roles
+  .github/actions/     # Go CLI-based publish/restore composite actions
+  Formula/             # Homebrew formula pinned to published CLI checksums
+  site/                # GitHub Pages source, shot-scraper storyboards & recorded demos
+  scripts/             # Deployment, Homebrew formula refresh & site video recording
   docs/                 # ADRs, trust/storage contract, benchmark reports, GCP deployment guide, CI examples & security release gate
 ```
 
@@ -27,7 +35,9 @@ agent-build-reuse/
 - **Remote GCP deployment (Cloud Run + GCS):** [`agent-build-reuse-server`](cli/README.md) runs as a scale-to-zero Cloud Run service backed by an ephemeral GCS bucket (7-day auto-expiry, `force_destroy = true`), serving both scoped checkpoints/CAS (`/v1/repos/...`) and a scoped native Gradle HTTP Build Cache (`/cache/...`) with separate producer-write vs. CI-read-only bearer tokens and HMAC-SHA256 `X-ABR-Signature` verification.
 - **Dynamic bring-up & teardown:** Provision and destroy the entire GCP stack with [`scripts/deploy-gcp.sh`](scripts/deploy-gcp.sh) and [`scripts/teardown-gcp.sh`](scripts/teardown-gcp.sh) (details in [`docs/gcp-ephemeral-deployment.md`](docs/gcp-ephemeral-deployment.md)).
 
-## Measured Benchmark Highlights ([Complete Benchmark Hub → `docs/benchmarks/README.md`](docs/benchmarks/README.md))
+## v0.6.0 Benchmark Results ([Complete Benchmark Hub → `docs/benchmarks/README.md`](docs/benchmarks/README.md))
+
+The hub collects all release benchmark reports, including native `sccache`/`ccache` comparisons, Xcode Compilation Cache stacking, signed test-evidence, compression A/B, direct GCS, and archive/CAS session costs. Results retain their original run IDs and versions; they are evidence collected for v0.6.0, not claims that every run used v0.6.0. Same-VM local transport measurements and live WAN measurements are reported separately. Live S3 timing and Windows coverage remain unmeasured.
 
 Measured with [`cdsap/ProjectGenerator`](https://github.com/cdsap/ProjectGenerator) `v0.7.3` on GitHub Actions Linux (`ubuntu-latest`) runners (`--no-daemon --no-configuration-cache`):
 
@@ -61,31 +71,39 @@ Validated across **12 separate fresh GitHub Actions `macos-latest` (`macos-26-ar
 | **`airbnb/lottie-ios` (`4.6.1`, `Lottie.xcworkspace` iOS Simulator)** | `604` compiles (`112.0 s` prod / `44.8 s` fast VM) | **`604 / 604` compiles (`0%` saved!)** | **`3 / 604` compiles (`99.5%` skipped)** (`59.9 s`, `-46.5%` vs prod) | **`120 / 604` compiles (`80.1%` skipped)** (`42.3 s`) | `4,556` files (`649.3 MB → 327.7 MB`) |
 | **`nicklockwood/SwiftFormat` (`0.64.8`, `SwiftFormat.xcodeproj` macOS)** | `206` compiles (`105.5 s` `SwiftCompile` CPU) | **`206 / 206` compiles (`0%` saved!)** | **`2 / 206` compiles (`99.0%` skipped; `SwiftCompile` `0.0 s`!)** | **`7 / 206` compiles (`96.6%` skipped; `SwiftCompile` `4.2 s`)** | `1,082` files (`49.6 MB → 15.5 MB`, `2.5×` smaller than tar) |
 
-> **Controlled same-VM Xcode 26 Stacked Comparison ([Run `49751679630`](https://github.com/cdsap/agent-build-reuse/actions/runs/49751679630)):** With file-level 16-shard parallelism, `flate.BestSpeed`, `SourcePackages/repositories/` pruning (`-28%` compressed payload), and stacked `--include-compilation-cache`, **`airbnb/lottie-ios` iOS Simulator hit `42.33 s` total (`31.67 s` `xcodebuild`, `3/604` compiles) — beating standalone Xcode 26 Compilation Cache (`47.34 s` total, `46.03 s` `xcodebuild`) by `5.0 s` on the exact same `macos-26-arm64` VM**, and cutting `+1 Swift edit` rebuilds by **`-14.0 s`** (`lottie-ios`) and **`-10.9 s`** (`SwiftFormat`, where stacked `xcodebuild` reached **`18.60 s`** vs `18.86 s` standalone Compilation Cache). Apple `test-evidence` (`export-apple-skip-args`) was also verified live on `macos-latest` (`0` executed tests after `--skip`).
+> **Controlled same-VM Xcode 26 comparison ([Run `49761615612`](https://github.com/cdsap/agent-build-reuse/actions/runs/49761615612)):** `lottie-ios` takes **34.18 s** with stacked ABR + Compilation Cache (**25.01 s build**) vs **37.27 s** standalone Compilation Cache (**36.26 s build**), with **73.91 s** clean. `SwiftFormat` takes **21.89 s** stacked (**18.29 s build**) vs **20.87 s** standalone (**20.44 s build**): its build phase improves, but the restore cost makes the total slower. Apple signed test-evidence is separately verified with **0 tests executed** after skip export.
 
 ### Rust (`cargo` / `target/`) Real-World Benchmarks ([Full Report](docs/benchmarks/rust-cargo-benchmarks.md))
 
-Validated on GitHub Actions `ubuntu-latest` (`rustc 1.100.1`, `cargo 1.100.1`, [Run `49705709208`](https://github.com/cdsap/agent-build-reuse/actions/runs/49705709208), `4/4` jobs green):
+Controlled same-VM comparisons against warm `sccache 0.10.0` (`100%` hits), with local archive restore + build totals ([Run `49785351869`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869)). These are local transport timings, not WAN measurements.
 
-| Real-World Rust Project (`ubuntu-latest`) | Clean CI (`cargo build`) | Naive Cache (no `mtime` norm) | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 Rust Edit (`ANCESTOR_FALLBACK`) | Payload (`target/`) |
-|---|---:|---:|---|---|---|
-| **`BurntSushi/ripgrep` (`14.1.1`, `33` crates)** | `9.54 s` (`33` crates) | `4.01 s` (`9` workspace crates recompiled) | **`1.70 s`** (**`-82.2%` / `5.6×`**, **`61 ms` `cargo build`**, **`0 / 33` crates**) | **`3.71 s`** (**`-61.2%` / `2.6×`**, `3 / 33` crates) | `348` files (`261.3 MB → 69.5 MB`) |
-| **`sharkdp/fd` (`v10.2.0`, `64` crates)** | `52.57 s` (`64` crates) | `3.59 s` (`1` root crate recompiled) | **`4.01 s`** (**`-92.4%` / `13.1×`**, **`79 ms` `cargo build`**, **`0 / 64` crates**) | **`5.23 s`** (**`-90.1%` / `10.1×`**, `1 / 64` crate) | `1,577` files (`746.7 MB → 193.5 MB`) |
+| Real-World Rust Project (Same `ubuntu-latest` VM) | Clean CI | Naive Cache | **Warm `sccache 0.10.0` (`100.0%` hits)** | **ABR Exact Commit (`EXACT_COMMIT`)** | **ABR +1 Rust Edit (`ANCESTOR_FALLBACK`)** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`BurntSushi/ripgrep`** (`14.1.1`, `33` crates) | `7.78 s` | `3.37 s` (`9` crates) | **`2.88 s`** (`32/32` hits, `10` non-cacheable, `32.4 MB` cache) | **`0.97 s`** (`824 ms` + `145 ms`, **`0/33` crates** — **`3.0×` vs `sccache`**, **`8.0×` vs Clean**) | **`2.32 s`** (`3/33` crates — **beats Warm `sccache` even with an edit!**) |
+| **`sharkdp/fd`** (`v10.2.0`, `64` crates) | `52.61 s` | `3.00 s` (`1` crate) | **`36.53 s`** (`62/62` hits, `17` non-cacheable, `49.8 MB` cache) | **`3.04 s`** (`1.92 s` + `1.12 s` — **`12.0×` vs `sccache`**, **`17.3×` vs Clean**) | **`2.70 s`** (`1/64` crate — **`13.5×` vs `sccache`!**) |
 
 ### CMake & Ninja (C/C++) Real-World Benchmarks ([Full Report](docs/benchmarks/cmake-ninja-benchmarks.md))
 
-Validated on GitHub Actions `ubuntu-latest` (`CMake 4.5.1`, `Ninja 1.13.2`, `GCC 15.2.0`, [Run `49763276971`](https://github.com/cdsap/agent-build-reuse/actions/runs/49763276971), `2/2` jobs green):
+Controlled same-VM comparisons against warm `ccache 4.12.3` (`100%` hits), with local archive restore + build totals ([Run `49785359402`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785359402)).
 
-| Real-World C/C++ Project (`ubuntu-latest`) | Clean CI (`cmake + ninja`) | Naive Cache (no `mtime` norm) | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 C/C++ Edit (`ANCESTOR_FALLBACK`) | Payload (`cmake-build/`) |
-|---|---:|---:|---|---|---|
-| **`fmtlib/fmt` (`11.1.4`, C++ lib + tests, `75` actions)** | `63.77 s` (`75` actions) | `63.02 s` (**`76` actions — `0%` saved!**) | **`0.18 s`** (**`-99.7%` / `348×`**, **`14 ms` `ninja`**, **`0 / 75` actions**) | **`3.29 s`** (**`-94.8%` / `19.4×`**, `21 / 75` actions) | `103` files (`45.6 MB → 15.3 MB`) |
-| **`facebook/zstd` (`v1.5.7`, `libzstd` + `zstd` CLI, `105` actions)** | `47.27 s` (`105` actions) | `46.86 s` (**`106` actions — `0%` saved!**) | **`0.28 s`** (**`-99.4%` / `166×`**, **`27 ms` `ninja`**, `zstd --version` ✅) | **`1.27 s`** (**`-97.3%` / `37.2×`**, `12 / 105` actions) | `135` files (`10.1 MB → 4.4 MB`) |
+| Real-World C/C++ Project (Same `ubuntu-latest` VM) | Clean CI | Naive Cache | **Warm `ccache 4.12.3` (`100.0%` hits)** | **ABR Exact Commit (`EXACT_COMMIT`)** | **ABR +1 C/C++ Edit (`ANCESTOR_FALLBACK`)** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`fmtlib/fmt`** (`11.1.4`, `75` actions) | `81.56 s` | `80.45 s` (`0%`) | **`1.16 s`** (`50/50` hits, `6.4 MB` cache) | **`0.22 s`** (`200 ms` + **`16 ms` `ninja`**, `0/75` — **`5.4×` vs `ccache`**, **`377×` vs Clean**) | `4.11 s` (`21/75` actions, `19.8×` vs Clean) |
+| **`facebook/zstd`** (`v1.5.7`, `105` actions) | `40.48 s` | `41.20 s` (`0%`) | **`1.57 s`** (`90/90` hits, `3.9 MB` cache) | **`0.28 s`** (`258 ms` + **`24 ms` `ninja`** — **`5.6×` vs `ccache`**, **`143×` vs Clean**) | **`1.29 s`** (`12/105` — **beats Warm `ccache` even with an edit!**) |
 
 - **Rust vs Warm `sccache 0.10.0` (`100%` hit rate, [Run `49785351869`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869)):** ABR Exact beat Warm `sccache` by **`3.0×`** on `ripgrep` (`0.97 s` vs `2.88 s`) and **`12.0×`** on `fd` (`3.04 s` vs `36.53 s`).
 - **CMake/Ninja vs Warm `ccache 4.12.3` (`100%` hit rate, [Run `49785359402`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785359402)):** ABR Exact beat Warm `ccache` by **`5.4×`** on `fmt` (`0.22 s` vs `1.16 s`) and **`5.6×`** on `zstd` (`0.28 s` vs `1.57 s`).
 - **Real-World Ed25519 `test-evidence` & Composite Actions ([Run `49789521165`](https://github.com/cdsap/agent-build-reuse/actions/runs/49789521165)):** Cut `:gradle-integration:test` from **`49.42 s → 13.53 s`** (`3.7×`, `8/8` TestKit suites verified with Ed25519 public key) and verified live `publish-checkpoint` → `restore-checkpoint` with zero CI secrets (`216 ms` restore, `25 ms` `ninja`).
 
+### Compression, Direct Buckets & Session Costs
+
+- **Compression A/B ([Run `49785351869`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869)):** On `ripgrep`, `auto` restores **79.3 MB in 0.65 s** versus **261.4 MB in 0.25 s** with `none`; on `fd`, **223.2 MB in 1.55 s** versus **747.2 MB in 0.97 s**. These local CPU savings trade roughly 3.3× the bytes and do not establish a WAN benefit. The [hub](docs/benchmarks/README.md) includes capture timings and `fast` results.
+- **Direct GCS WAN:** 25-module SwiftPM, **23.11 s clean → 11.15 s** total (**7.94 s restore + 3.21 s build**), verified with an Ed25519 public key and no checkpoint server. See the [direct-bucket report](docs/serverless-direct-buckets.md).
+- **Archive/CAS across ten commits:** The [session report](docs/benchmarks/multi-commit-session-benchmark.md) separates total capture/restore cost, deduplication, and stored bytes; the [path-relocation report](docs/benchmarks/path-relocation-analysis.md) documents compatibility limits across build systems.
+
 ## Install & Build
+
+The examples below target v0.6.0 after publication. See the [release guide](docs/releases/v0.6.0.md) for publication status and the Homebrew checksum refresh; use the latest published version until those assets are available.
 
 ### Homebrew (macOS & Linux)
 ```bash
@@ -100,7 +118,7 @@ brew install agent-build-reuse
     server-url: ${{ vars.ABR_SERVER_URL }} # or gs://bucket/prefix / s3://bucket/prefix
     signing-public-key: ${{ vars.ABR_SIGNING_PUBLIC_KEY }} # fork-safe Ed25519 public key (zero secrets!)
     build-system: gradle # gradle | xcode | swiftpm | rust | ninja
-    cli-version: v0.5.0
+    cli-version: v0.6.0
 ```
 
 ### Coding-Agent MCP Server & Skill
@@ -167,7 +185,8 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 - [Rust (`cargo` / `target/`) Real-World Benchmark Report (`ripgrep` & `fd`)](docs/benchmarks/rust-cargo-benchmarks.md)
 - [CMake & Ninja (C/C++) Real-World Benchmark Report (`fmt` & `zstd`)](docs/benchmarks/cmake-ninja-benchmarks.md)
 - [Coding-Agent Skill & MCP Setup (`skills/agent-build-reuse/SKILL.md`)](skills/agent-build-reuse/SKILL.md)
-- [Release Gate & Security Checklist](docs/release-gate-and-security.md)
+- [v0.6.0 Release Notes & Publication Procedure](docs/releases/v0.6.0.md)
+- [Historical MVP Release Gate & Security Checklist](docs/release-gate-and-security.md)
 
 ## Development & Validation
 
@@ -178,6 +197,6 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 # Validate Terraform formatting & configuration
 (cd infra/terraform/gcp && terraform fmt -check -recursive && terraform init -backend=false && terraform validate)
 
-# Validate all Kotlin/Gradle modules and Go-CLI-to-Kotlin-server interop
+# Validate the optional Kotlin plugin, supporting modules & Go/Kotlin reference interop
 ./gradlew check --no-daemon --stacktrace
 ```

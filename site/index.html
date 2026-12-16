@@ -23,7 +23,7 @@
         <a href="#walkthroughs">Walkthroughs</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#guarantees">Guarantees</a>
-        <a class="version-tag" href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a>
+        <a class="version-tag" href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/releases/v0.6.0.md" target="_blank" rel="noopener">v0.6.0 release guide</a>
         <a href="https://github.com/cdsap/agent-build-reuse" target="_blank" rel="noopener">GitHub ↗</a>
       </nav>
     </div>
@@ -115,6 +115,8 @@
           </div>
         </div>
 
+        <p class="section-desc">The CLI and HTTP server are static Go binaries with zero external Go dependencies. The optional Kotlin <code>:gradle-integration</code> plugin adds Gradle task journaling and staging-cache support; project-state restore and non-Gradle builds run without it.</p>
+
         <div class="schematic-box">
           <div class="schematic-canvas">
             <svg class="schematic-svg" viewBox="0 0 1080 250" role="img" aria-label="System architecture diagram">
@@ -173,7 +175,7 @@
                 <rect id="node-ci" class="arch-node" x="785" y="34" width="275" height="172" rx="8" fill="#ffffff" stroke="#cbc6b8" stroke-width="1.4"/>
                 <text x="803" y="60" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">03 · KEYLESS OIDC (CI_READ)</text>
                 <text x="803" y="84" fill="#14161a" font-family="Inter, sans-serif" font-size="16" font-weight="700">GitHub Actions Runner</text>
-                <text x="803" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Linux / macOS + v0.5.0 static CLI</text>
+                <text x="803" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Linux / macOS + v0.6.0 static CLI</text>
                 <text x="803" y="131" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">HMAC + SHA-256 + atomic + symlinks</text>
                 <text x="803" y="155" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">549/551 Android · 99.5% Lottie iOS</text>
                 <text x="803" y="176" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">25.8 s Android · 35.0 s swift-syntax</text>
@@ -201,7 +203,7 @@
             <button class="stage-col" data-stage="ci" type="button">
               <div class="stage-num">STEP 03</div>
               <h3>Keyless OIDC Restore</h3>
-              <p>Downloads static <code>v0.5.0</code> CLI (<code>linux</code>/<code>darwin</code>), verifies Ed25519/SHA-256, normalizes Git mtimes, and installs atomically.</p>
+              <p>Downloads static <code>v0.6.0</code> CLI (<code>linux</code>/<code>darwin</code>), verifies Ed25519/SHA-256, normalizes Git mtimes, and installs atomically.</p>
             </button>
             <button class="stage-col" data-stage="pr" type="button">
               <div class="stage-num">STEP 04</div>
@@ -223,6 +225,8 @@
             <p class="section-desc">
               Measured end-to-end on GitHub Actions <code>ubuntu-latest</code> (<code>setup-gradle@v6</code>, Rust <code>cargo</code>, CMake/<code>ninja</code>)
               and <code>macos-latest</code> (<code>Xcode 26.6</code>, <code>Swift 6.3.3</code>, <code>llbuild</code> + Compilation Cache).
+              Collected for v0.6.0; original run versions are retained. Local archive and WAN timings are separate.
+              <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/README.md" target="_blank" rel="noopener">Complete benchmark hub, methodology &amp; coverage gaps ↗</a>.
             </p>
           </div>
         </div>
@@ -235,6 +239,8 @@
             <button class="pill-tab bench-tab" data-bench="xcode" type="button">Xcode &amp; SwiftPM (macos-latest)</button>
             <button class="pill-tab bench-tab" data-bench="rust" type="button">Rust Cargo (ripgrep &amp; fd)</button>
             <button class="pill-tab bench-tab" data-bench="ninja" type="button">CMake/Ninja (fmt &amp; zstd)</button>
+            <button class="pill-tab bench-tab" data-bench="evidence" type="button">Signed Test-Evidence</button>
+            <button class="pill-tab bench-tab" data-bench="compression" type="button">Compression A/B</button>
             <button class="pill-tab bench-tab" data-bench="evolution" type="button">CAS Scale Evolution</button>
           </div>
           <a id="bench-run-link" class="mono" style="font-size:0.82rem;" href="#" target="_blank" rel="noopener">Verified Run ↗</a>
@@ -248,22 +254,22 @@
             <p id="bench-sub" class="panel-sub"></p>
             <div id="bench-bars" class="chart-list"></div>
             <div class="legend-row">
-              <span class="legend-item"><span class="swatch" style="background:var(--cobalt)"></span>Cache / State Restore</span>
-              <span class="legend-item"><span class="swatch" style="background:var(--pine)"></span>ABR Gradle Build</span>
-              <span class="legend-item"><span class="swatch" style="background:#5b6c7f"></span>setup-gradle Local Cache</span>
-              <span class="legend-item"><span class="swatch" style="background:var(--ochre-fill)"></span>Remote HTTP Build Cache</span>
-              <span class="legend-item"><span class="swatch" style="background:var(--rust)"></span>Clean CI</span>
-              <span class="legend-item"><span class="swatch" style="background:#3b82f6"></span>Batched Gzip CAS</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--cobalt)"></span>Restore / Verification</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--pine)"></span>ABR</span>
+              <span class="legend-item"><span class="swatch" style="background:#5b6c7f"></span>Local Cache</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--ochre-fill)"></span>Native Cache / Comparison</span>
+              <span class="legend-item"><span class="swatch" style="background:var(--rust)"></span>Baseline</span>
+              <span class="legend-item"><span class="swatch" style="background:#3b82f6"></span>Additional Scenario</span>
             </div>
           </div>
 
           <div class="panel">
             <div class="panel-head">
-              <h3>Task Outcome Breakdown</h3>
+              <h3 id="bench-outcome-title">Task Outcome Breakdown</h3>
             </div>
-            <p class="panel-sub">Exact-commit tasks resolved as <code>UP-TO-DATE</code> vs <code>FROM-CACHE</code> vs <code>EXECUTED</code>.</p>
+            <p id="bench-outcome-description" class="panel-sub">Task or compile outcomes for the selected workload, separate from elapsed-time totals.</p>
             <div id="bench-tasks" class="chart-list"></div>
-            <div class="legend-row">
+            <div id="bench-outcome-legend" class="legend-row">
               <span class="legend-item"><span class="swatch" style="background:var(--pine)"></span>UP-TO-DATE</span>
               <span class="legend-item"><span class="swatch" style="background:var(--ochre-fill)"></span>FROM-CACHE</span>
               <span class="legend-item"><span class="swatch" style="background:var(--rust)"></span>EXECUTED</span>
@@ -338,8 +344,9 @@
           <div>
             <h2 class="section-title">Onboard in one command across Gradle, Xcode, SwiftPM, Rust &amp; CMake/Ninja</h2>
             <p class="section-desc">
-              Install via Homebrew or verified <code>v0.5.0</code> binaries, run <code>agent-build-reuse init</code> or <code>mcp</code>,
+              Install via Homebrew or verified <code>v0.6.0</code> binaries, run <code>agent-build-reuse init</code> or <code>mcp</code>,
               sign with zero-secret Ed25519 (<code>keygen</code>), and use the floating <code>@v0</code> Actions.
+              These v0.6.0 examples require published release assets; until then, use the latest published version.
             </p>
           </div>
         </div>
@@ -366,7 +373,7 @@
           <div id="terminal-demo" class="code-frame">
             <div class="code-bar">
               <span id="term-header-file">verified-live-runs.log</span>
-              <span>v0.5.0</span>
+              <span>v0.6.0 examples</span>
             </div>
             <div class="log-tabs">
               <button class="log-tab" data-term="deploy" type="button">01 deploy</button>
@@ -439,7 +446,7 @@
         <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/live-gcp-github-actions-e2e.md" target="_blank" rel="noopener">Android &amp; JVM Report</a>
         <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/xcode-swiftpm-spike.md" target="_blank" rel="noopener">Xcode &amp; SwiftPM Report</a>
         <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/rust-cargo-benchmarks.md" target="_blank" rel="noopener">Rust Cargo Report</a>
-        <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.5.0" target="_blank" rel="noopener">Release v0.5.0</a>
+        <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/releases/v0.6.0.md" target="_blank" rel="noopener">v0.6.0 release guide</a>
       </div>
     </div>
   </footer>

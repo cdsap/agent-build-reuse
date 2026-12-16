@@ -462,77 +462,94 @@
       ]
     },
     rust: {
-      name: "Real-World Rust Cargo Benchmarks (ubuntu-latest, rustc 1.100.1)",
-      subtitle:
-        "Controlled same-VM GitHub Actions ubuntu-latest benchmarks (Run #49705709208) on BurntSushi/ripgrep (14.1.1, 33 crates) and sharkdp/fd (v10.2.0, 64 crates) comparing Clean, Naive Cache, ABR Exact, and ABR +1 Rust Edit.",
-      runId: "49705709208",
-      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49705709208",
+      name: "Rust Cargo vs Warm sccache 0.10.0",
+      subtitle: "Same ubuntu-latest VM per project; local archive transport. Warm sccache: 100% hits; restore + build totals. Separate +1 edit workload.",
+      runId: "49785351869",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869",
       maxSeconds: 55,
       bars: [
-        { label: "sharkdp/fd (64 crates) · Clean cargo build", total: 52.6, restore: 0, cls: "c-clean", val: "52.6 s · baseline" },
-        { label: "sharkdp/fd · ABR Exact (0/64 crates · 79 ms build!)", total: 4.01, restore: 3.93, cls: "c-abr", val: "4.01 s · 13.1× faster (-92.4%)" },
-        { label: "sharkdp/fd · ABR +1 Rust Edit (1/64 crate)", total: 5.23, restore: 3.86, cls: "c-abr", val: "5.23 s · 10.1× faster (-90.1%)" },
-        { label: "BurntSushi/ripgrep (33 crates) · Clean cargo build", total: 9.54, restore: 0, cls: "c-clean", val: "9.54 s · baseline" },
-        { label: "BurntSushi/ripgrep · Naive Cache (no mtime norm · 9 crates)", total: 4.01, restore: 0.78, cls: "c-http", val: "4.01 s · 9 workspace crates recompiled" },
-        { label: "BurntSushi/ripgrep · ABR Exact (0/33 crates · 61 ms build!)", total: 1.7, restore: 1.63, cls: "c-abr", val: "1.70 s · 5.6× vs clean / 2.4× vs naive" }
+        { label: "fd · Clean cargo build", total: 52.61, restore: 0, cls: "c-clean", val: "52.61 s" },
+        { label: "fd · Warm sccache (100% hits)", total: 36.53, restore: 0, cls: "c-http", val: "36.53 s" },
+        { label: "fd · ABR Exact (0/64 crates)", total: 3.04, restore: 1.92, cls: "c-abr", val: "3.04 s" },
+        { label: "fd · ABR +1 Edit (1/64 crate)", total: 2.7, restore: 0, cls: "c-pr", val: "2.70 s" },
+        { label: "ripgrep · Clean cargo build", total: 7.78, restore: 0, cls: "c-clean", val: "7.78 s" },
+        { label: "ripgrep · Warm sccache (100% hits)", total: 2.88, restore: 0, cls: "c-http", val: "2.88 s" },
+        { label: "ripgrep · ABR Exact (0/33 crates)", total: 0.97, restore: 0.824, cls: "c-abr", val: "0.97 s" },
+        { label: "ripgrep · ABR +1 Edit (3/33 crates)", total: 2.32, restore: 0, cls: "c-pr", val: "2.32 s" }
       ],
       tasks: [
-        { label: "ripgrep · Naive Cache (9 / 33 recompiled)", ex: 9, fc: 0, utd: 24 },
-        { label: "ripgrep · ABR Exact (0 / 33 crates)", ex: 0, fc: 0, utd: 33 },
-        { label: "ripgrep · ABR +1 Edit (3 / 33 crates)", ex: 3, fc: 0, utd: 30 },
-        { label: "fd · ABR Exact (0 / 64 crates)", ex: 0, fc: 0, utd: 64 },
-        { label: "fd · ABR +1 Edit (1 / 64 crates)", ex: 1, fc: 0, utd: 63 }
+        { label: "ripgrep · ABR Exact", ex: 0, fc: 0, utd: 33 },
+        { label: "fd · ABR Exact", ex: 0, fc: 0, utd: 64 }
       ],
-      prNote: {
-        label: "Zero-Recompile Cargo Builds · 61 ms ripgrep / 79 ms fd (Run #49705709208)",
-        desc: "Normalizing Git source mtimes (<code>agent-build-reuse rust normalize-mtimes</code>) plus nanosecond output <code>mtime</code> &amp; <code>+x</code> preservation skips proc-macros, <code>build.rs</code>, and final linking — producing <strong>0 / 33</strong> crates on <code>ripgrep</code> (<strong>61 ms</strong> <code>cargo build</code>) and <strong>0 / 64</strong> crates on <code>fd</code> (<strong>79 ms</strong> <code>cargo build</code>).",
-        stats: [
-          { val: "13.1×", sub: "fd speedup (52.6s → 4.0s)" },
-          { val: "5.6×", sub: "ripgrep speedup (9.5s → 1.7s)" },
-          { val: "61–79 ms", sub: "exact cargo build phase" }
-        ]
-      },
       facts: [
-        "<strong>Beats Naive Cache by 2.4× on multi-crate workspaces:</strong> On <code>BurntSushi/ripgrep</code>, plain tar restore recompiled all <strong>9 workspace crates</strong> (<code>3.23 s</code>) due to fresh <code>git clone</code> timestamps; ABR compiled <strong>0 crates in 61 ms</strong>.",
-        "<strong>Covers what <code>sccache</code> misses:</strong> Transfers <code>build.rs</code> outputs, proc-macros, incremental caches, and verified executable binaries (<code>rg --version</code> &amp; <code>fd --version</code> ran immediately post-restore).",
-        "<strong>Strict toolchain pinning &amp; policy:</strong> Pins <code>rustcVersion</code>, <code>cargoVersion</code>, and <code>rustTarget</code>; excludes <code>.cargo-lock</code> and supports <code>agent-build-reuse init</code> auto-detection of <code>Cargo.toml</code>."
+        "<strong>ripgrep 14.1.1:</strong> 0.97 s exact vs 2.88 s warm sccache; 824 ms restore + 145 ms build. Naive cache: 3.37 s.",
+        "<strong>fd v10.2.0:</strong> 3.04 s exact vs 36.53 s warm sccache; 1.92 s restore + 1.12 s build. Naive cache: 3.00 s, slightly faster than ABR exact in this run.",
+        "<strong>Coverage:</strong> sccache has 100% hits with CARGO_INCREMENTAL=0, but records 10 non-cacheable calls for ripgrep and 17 for fd. These local archive measurements do not include a WAN upload/download."
       ]
     },
     ninja: {
-      name: "Real-World CMake & Ninja C/C++ Benchmarks (ubuntu-latest, GCC 15.2)",
-      subtitle:
-        "Controlled same-VM GitHub Actions ubuntu-latest benchmarks (Run #49763276971, CMake 4.5.1, Ninja 1.13.2) on fmtlib/fmt (11.1.4, 75 actions) and facebook/zstd (v1.5.7, 105 actions).",
-      runId: "49763276971",
-      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49763276971",
-      maxSeconds: 68,
+      name: "CMake/Ninja vs Warm ccache 4.12.3",
+      subtitle: "Same ubuntu-latest VM per project; local archive transport. Warm ccache: 100% hits; restore + build totals. Separate +1 edit workload.",
+      runId: "49785359402",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49785359402",
+      maxSeconds: 85,
       bars: [
-        { label: "fmtlib/fmt (11.1.4, 75 actions) · Clean cmake + ninja", total: 63.8, restore: 0, cls: "c-clean", val: "63.8 s · baseline" },
-        { label: "fmtlib/fmt · Naive Cache (no mtime norm · 76 actions)", total: 63.0, restore: 0.13, cls: "c-http", val: "63.0 s · 0% saved!" },
-        { label: "fmtlib/fmt · ABR Exact (0/75 actions · 14 ms ninja!)", total: 0.18, restore: 0.17, cls: "c-abr", val: "0.18 s · 348× faster (-99.7%)" },
-        { label: "fmtlib/fmt · ABR +1 C++ Edit (21/75 actions)", total: 3.29, restore: 0.18, cls: "c-abr", val: "3.29 s · 19.4× faster (-94.8%)" },
-        { label: "facebook/zstd (v1.5.7, 105 actions) · Clean cmake + ninja", total: 47.3, restore: 0, cls: "c-clean", val: "47.3 s · baseline" },
-        { label: "facebook/zstd · ABR Exact (27 ms ninja · zstd --version ✅)", total: 0.28, restore: 0.26, cls: "c-abr", val: "0.28 s · 166× faster (1.27 s +1 edit)" }
+        { label: "fmt · Clean cmake + ninja", total: 81.56, restore: 0, cls: "c-clean", val: "81.56 s" },
+        { label: "fmt · Warm ccache (100% hits)", total: 1.16, restore: 0, cls: "c-http", val: "1.16 s" },
+        { label: "fmt · ABR Exact (0/75 actions)", total: 0.22, restore: 0.2, cls: "c-abr", val: "0.22 s" },
+        { label: "fmt · ABR +1 C++ Edit (21/75 actions)", total: 4.11, restore: 0, cls: "c-pr", val: "4.11 s" },
+        { label: "zstd · Clean cmake + ninja", total: 40.48, restore: 0, cls: "c-clean", val: "40.48 s" },
+        { label: "zstd · Warm ccache (100% hits)", total: 1.57, restore: 0, cls: "c-http", val: "1.57 s" },
+        { label: "zstd · ABR Exact", total: 0.28, restore: 0.258, cls: "c-abr", val: "0.28 s" },
+        { label: "zstd · ABR +1 C Edit (12/105 actions)", total: 1.29, restore: 0, cls: "c-pr", val: "1.29 s" }
       ],
       tasks: [
-        { label: "fmtlib/fmt · Naive Cache (76 / 75 actions)", ex: 75, fc: 0, utd: 0 },
-        { label: "fmtlib/fmt · ABR Exact (0 / 75 actions)", ex: 0, fc: 0, utd: 75 },
-        { label: "fmtlib/fmt · ABR +1 C++ Edit (21 / 75 actions)", ex: 21, fc: 0, utd: 54 },
-        { label: "facebook/zstd · Naive Cache (106 / 105 actions)", ex: 105, fc: 0, utd: 0 },
-        { label: "facebook/zstd · ABR +1 C Edit (12 / 105 actions)", ex: 12, fc: 0, utd: 93 }
+        { label: "fmt · ABR Exact", ex: 0, fc: 0, utd: 75 },
+        { label: "fmt · ABR +1 Edit", ex: 21, fc: 0, utd: 54 },
+        { label: "zstd · ABR +1 Edit", ex: 12, fc: 0, utd: 93 }
       ],
-      prNote: {
-        label: "Zero-Action C++ Ninja Builds · 14 ms fmt / 27 ms zstd (Run #49763276971)",
-        desc: "Without Git <code>mtime</code> normalization, plain tar cache restores hit <strong>0% reuse</strong> on both repos (<code>76/75</code> actions on <code>fmt</code>, <code>106/105</code> on <code>zstd</code>). With ABR, <code>fmtlib/fmt</code> dropped <strong>63.8 s → 0.18 s (348× faster)</strong> and <code>facebook/zstd</code> dropped <strong>47.3 s → 0.28 s (166× faster)</strong> while preserving relative shared-library symlinks (<code>libzstd.so → libzstd.so.1</code>).",
-        stats: [
-          { val: "348×", sub: "fmt speedup (63.8s → 0.18s)" },
-          { val: "166×", sub: "zstd speedup (47.3s → 0.28s)" },
-          { val: "14–27 ms", sub: "exact ninja build phase" }
-        ]
-      },
       facts: [
-        "<strong>Defeats Ninja's <code>.ninja_log</code> mtime trap:</strong> Fresh <code>git clone</code> timestamps invalidate every <code>.o</code> file under plain <code>actions/cache</code> (<code>0%</code> saved on both <code>fmt</code> and <code>zstd</code>); ABR's parallel <code>NormalizeGitMtimes</code> eliminates 100% of false rebuilds.",
-        "<strong>Sub-second +1 C/C++ edit rebuilds:</strong> Editing <code>src/format.cc</code> (<code>fmt</code>) or <code>programs/zstdcli.c</code> (<code>zstd</code>) rebuilt incrementally in <strong>3.29 s</strong> (<code>19.4×</code>) and <strong>1.27 s</strong> (<code>37.2×</code>).",
-        "<strong>Toolchain safety &amp; auto-detection:</strong> Pins <code>cmakeVersion</code>, <code>ninjaVersion</code>, and <code>compilerVersion</code>; <code>agent-build-reuse init</code> auto-detects <code>CMakeLists.txt</code> / <code>build.ninja</code>."
+        "<strong>fmt 11.1.4:</strong> 200 ms restore + 16 ms ninja; warm ccache totals 1.16 s. Naive cache: 80.45 s with no compile reuse.",
+        "<strong>zstd v1.5.7:</strong> 258 ms restore + 24 ms ninja; warm ccache totals 1.57 s. Naive cache: 41.20 s with no compile reuse.",
+        "<strong>Scope:</strong> ABR restores configured trees and linked outputs; these same-VM local timings are not cloud transfer benchmarks."
+      ]
+    },
+    evidence: {
+      name: "Ed25519 Signed Test-Evidence & Composite Actions",
+      subtitle: "Gradle TestKit benchmark on ubuntu-latest; eight real integration suites. Export + Gradle totals, with task-cache push disabled.",
+      runId: "49789521165",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49789521165",
+      maxSeconds: 52,
+      bars: [
+        { label: ":gradle-integration:test · Full test run", total: 49.42, restore: 0, cls: "c-clean", val: "49.42 s" },
+        { label: ":gradle-integration:test · Verify/export + skip", total: 13.53, restore: 0.065, cls: "c-abr", val: "13.53 s" }
+      ],
+      tasks: [],
+      facts: [
+        "<strong>8/8 TestKit suites skipped:</strong> 49.42 s full run → 13.53 s (65 ms verify/export + 13.46 s Gradle), 3.7× faster. Verification uses ed25519-pub: with disableTaskCachePush=true.",
+        "<strong>Composite actions E2E:</strong> publish-checkpoint → restore-checkpoint restored zstd in 216 ms, followed by 25 ms ninja and a successful zstd --version; CI holds only the public verification key.",
+        "<strong>Apple evidence:</strong> SwiftPM executed 0 tests after signed export-apple-skip-args verification in <a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49709689547\" target=\"_blank\" rel=\"noopener\">Run #49709689547</a>. This is a separate workload, not a timing comparison with Gradle."
+      ]
+    },
+    compression: {
+      name: "Archive Compression A/B · auto / fast / none",
+      subtitle: "Same ubuntu-latest VM, local Cargo target trees, 16 file-level shards. Chart shows restore only; capture time and payload tradeoffs below.",
+      runId: "49785351869",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869",
+      maxSeconds: 1.7,
+      bars: [
+        { label: "ripgrep · auto restore", total: 0.65, restore: 0, cls: "c-abr", val: "0.65 s" },
+        { label: "ripgrep · fast restore", total: 0.63, restore: 0, cls: "c-http", val: "0.63 s" },
+        { label: "ripgrep · none restore", total: 0.25, restore: 0, cls: "c-pr", val: "0.25 s" },
+        { label: "fd · auto restore", total: 1.55, restore: 0, cls: "c-abr", val: "1.55 s" },
+        { label: "fd · fast restore", total: 1.54, restore: 0, cls: "c-http", val: "1.54 s" },
+        { label: "fd · none restore", total: 0.97, restore: 0, cls: "c-pr", val: "0.97 s" }
+      ],
+      tasks: [],
+      facts: [
+        "<strong>ripgrep (261.3 MB input):</strong> auto: 79.3 MB, 0.91 s capture / 0.65 s restore; fast: 79.3 MB, 0.98 s / 0.63 s; none: 261.4 MB, 0.41 s / 0.25 s.",
+        "<strong>fd (746.7 MB input):</strong> auto: 223.2 MB, 2.22 s capture / 1.55 s restore; fast: 223.2 MB, 2.26 s / 1.54 s; none: 747.2 MB, 1.30 s / 0.97 s.",
+        "<strong>Tradeoff:</strong> none saves local CPU at about 3.3× the bytes; these measurements do not establish a WAN win. auto remains the default and skips Deflate for already compressed file types."
       ]
     },
     evolution: {
@@ -575,6 +592,11 @@
     const barsEl = document.getElementById("bench-bars");
     const tasksEl = document.getElementById("bench-tasks");
     const factsEl = document.getElementById("bench-facts");
+    const hasOutcomes = data.tasks.length > 0;
+    document.getElementById("bench-outcome-title").textContent = hasOutcomes
+      ? "Task Outcome Breakdown" : "Measurement Notes";
+    document.getElementById("bench-outcome-description").hidden = !hasOutcomes;
+    document.getElementById("bench-outcome-legend").hidden = !hasOutcomes;
 
     if (titleEl) titleEl.textContent = data.name;
     if (subEl) subEl.textContent = data.subtitle;
@@ -803,14 +825,14 @@ agent-build-reuse project-state capture \\
             "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | jq -r .value)
           echo "::add-mask::$JWT" && echo "jwt=$JWT" >> "$GITHUB_OUTPUT"
 
-      - name: Restore verified checkpoint (fail-open, zero-secret Ed25519, v0.5.0 CLI)
+      - name: Restore verified checkpoint (fail-open, zero-secret Ed25519, v0.6.0 CLI)
         uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
         with:
           server-url: \${{ vars.ABR_SERVER_URL }}
           ci-read-token: \${{ steps.oidc.outputs.jwt }}
           signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
           working-directory: /tmp/abr-workspace/app
-          cli-version: v0.5.0
+          cli-version: v0.6.0
           profile: incremental-experimental
           allow-experimental-history: "true"
           fallback-ancestors: "5"
@@ -836,7 +858,7 @@ agent-build-reuse project-state capture \\
 #     server-url: gs://your-abr-bucket/cache
 #     signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
 #     working-directory: /tmp/abr-workspace/app
-#     cli-version: v0.5.0
+#     cli-version: v0.6.0
 #     build-system: xcode
 #     normalize-git-mtimes: "true"
 #     fallback-ancestors: "5"`
