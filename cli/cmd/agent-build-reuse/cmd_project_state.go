@@ -103,8 +103,17 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			}
 			paths = append(paths, discovered...)
 		}
+		if cli.HasFlag(rest, "--auto-discover-rust") {
+			targetRel := cli.FlagValueOr(rest, "--target-dir", "target")
+			discovered, err := projectstate.DiscoverRustPaths(workingDir, targetRel)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed auto-discovering Rust Cargo target paths:", err)
+				return 1
+			}
+			paths = append(paths, discovered...)
+		}
 		if len(paths) == 0 {
-			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, or --auto-discover-xcode is required")
+			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, --auto-discover-xcode, or --auto-discover-rust is required")
 			return 1
 		}
 		if cli.HasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {

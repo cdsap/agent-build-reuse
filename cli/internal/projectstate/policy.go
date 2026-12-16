@@ -95,6 +95,20 @@ func CheckArtifactCompatibility(
 			return "INCOMPATIBLE_WORKSPACE_PATH"
 		}
 		return ""
+	case "rust":
+		if req.RustVersion != "" && req.RustVersion != current.RustVersion {
+			return fmt.Sprintf("INCOMPATIBLE_RUST_VERSION: expected=%s actual=%s", req.RustVersion, current.RustVersion)
+		}
+		if req.CargoVersion != "" && req.CargoVersion != current.CargoVersion {
+			return fmt.Sprintf("INCOMPATIBLE_CARGO_VERSION: expected=%s actual=%s", req.CargoVersion, current.CargoVersion)
+		}
+		if req.RustTarget != "" && req.RustTarget != current.RustTarget {
+			return fmt.Sprintf("INCOMPATIBLE_RUST_TARGET: expected=%s actual=%s", req.RustTarget, current.RustTarget)
+		}
+		if req.RequiresSameWorkspacePath && (req.WorkspacePathDigest == nil || *req.WorkspacePathDigest != currentWorkspaceDigest) {
+			return "INCOMPATIBLE_WORKSPACE_PATH"
+		}
+		return ""
 	}
 
 	if req.GradleVersion != current.GradleVersion {
@@ -168,14 +182,11 @@ func isProtectedSourceRoot(logicalPath string) bool {
 	}
 
 	// Only check segments BEFORE the module/toolchain output root ("build" for Gradle,
-	// ".build" for SwiftPM, "Build" or "SourcePackages" for Xcode DerivedData) for source/script
-	// roots, so generated/dependency outputs inside build directories (e.g. Protobuf's
-	// `.../build/extracted-include-protos/main/src`, SwiftPM C targets like
-	// `.build/arm64-apple-macosx/debug/_InstructionCounter.build/src`, or Xcode
-	// `.abr-derived-data/SourcePackages/checkouts/.../src`) are not falsely rejected.
+	// ".build" for SwiftPM, "Build" or "SourcePackages" for Xcode DerivedData, "target" for Cargo)
+	// for source/script roots, so generated/dependency outputs inside build directories are not falsely rejected.
 	buildIdx := -1
 	for i, seg := range segs {
-		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" {
+		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "target" {
 			buildIdx = i
 			break
 		}
@@ -223,7 +234,7 @@ func isExcludedFile(rel string, isHistoryRoot, excludeKotlinIc bool) bool {
 		strings.HasPrefix(rel, "Logs/") || strings.Contains(rel, "/Logs/") {
 		return true
 	}
-	if name == "build.db-wal" || name == "build.db-shm" {
+	if name == "build.db-wal" || name == "build.db-shm" || name == ".cargo-lock" {
 		return true
 	}
 	if excludeKotlinIc && !isHistoryRoot && isKotlinIncrementalPath(rel) {

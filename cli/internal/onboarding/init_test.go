@@ -114,4 +114,18 @@ func TestDetectXcodeAndSwiftPMProjects(t *testing.T) {
 	if xcInfo.BuildSystem != "xcode" || !strings.Contains(xcInfo.DefaultTasks, "xcodebuild") {
 		t.Fatalf("expected xcode detection, got %+v", xcInfo)
 	}
+
+	rustDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(rustDir, "Cargo.toml"), []byte("[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"), 0o644)
+	rustInfo := DetectProject(rustDir)
+	if rustInfo.BuildSystem != "rust" || rustInfo.DefaultTasks != "cargo build" {
+		t.Fatalf("expected rust detection, got %+v", rustInfo)
+	}
+	rustRes, err := Run(InitOptions{WorkingDir: rustDir, RepositoryID: "acme/rust-cli", RemoteURL: "s3://bucket", DryRun: true, WriteCI: true, WriteAgentGuide: true})
+	if err != nil {
+		t.Fatalf("rust init: %v", err)
+	}
+	if !strings.Contains(rustRes.CIWorkflow, "--build-system rust") || !strings.Contains(rustRes.AgentGuide, "--auto-discover-rust") {
+		t.Fatalf("unexpected rust init output:\n%s\n%s", rustRes.CIWorkflow, rustRes.AgentGuide)
+	}
 }

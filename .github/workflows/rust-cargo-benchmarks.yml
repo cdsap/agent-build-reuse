@@ -1,0 +1,242 @@
+name: Rust Cargo Real-World Benchmarks (Linux ubuntu-latest)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target to run: all, ripgrep, or fd"
+        required: false
+        default: "all"
+
+permissions:
+  contents: read
+
+jobs:
+  producer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ripgrep
+            repo_url: "https://github.com/BurntSushi/ripgrep.git"
+            ref: "14.1.1"
+            edit_file: "crates/cli/src/hostname.rs"
+            bin_path: "target/debug/rg"
+            shards: "16"
+          - id: fd
+            repo_url: "https://github.com/sharkdp/fd.git"
+            ref: "v10.2.0"
+            edit_file: "src/exit_codes.rs"
+            bin_path: "target/debug/fd"
+            shards: "16"
+    steps:
+      - name: Check target filter
+        id: filter
+        run: |
+          if [[ "${{ inputs.target || 'all' }}" != "all" && "${{ inputs.target }}" != "${{ matrix.id }}" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.filter.outputs.run == 'true'
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        if: steps.filter.outputs.run == 'true'
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+
+      - name: Build CLI, fetch crates, normalize Git mtimes, build & capture
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          "${RUNNER_TEMP}/agent-build-reuse" rust info
+
+          WS="/tmp/abr-rust/${{ matrix.id }}"
+          export CARGO_HOME="/tmp/abr-cargo-home-${{ matrix.id }}"
+          rm -rf "$WS" "$CARGO_HOME"
+          mkdir -p /tmp/abr-rust "$CARGO_HOME" "${RUNNER_TEMP}/out"
+
+          git clone -q --depth 1 --branch "${{ matrix.ref }}" "${{ matrix.repo_url }}" "$WS"
+          cd "$WS"
+          printf '\ntarget/\n.agent-build-reuse/\n' >> .git/info/exclude
+
+          # Pre-fetch crate registry so all scenarios compare compilation & reuse cleanly
+          cargo fetch --locked
+          "${RUNNER_TEMP}/agent-build-reuse" rust normalize-mtimes
+
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cargo build --locked 2>&1 | tee /tmp/prod.log | tail -n 30
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          PROD_MS=$((T1 - T0))
+          PROD_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/prod.log || true)
+
+          C0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" project-state capture \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "rust" \
+            --profile outputs-only \
+            --auto-discover-rust \
+            --bundle-shards "${{ matrix.shards }}" \
+            --store-dir "${RUNNER_TEMP}/out/abr-store" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture.log
+          C1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          CAP_MS=$((C1 - C0))
+
+          # Save raw tar.gz baseline simulating plain actions/cache (no Git mtime normalization)
+          tar -czf "${RUNNER_TEMP}/out/naive-target.tar.gz" target
+          # Save pre-fetched CARGO_HOME (simulating cached ~/.cargo/registry)
+          tar -czf "${RUNNER_TEMP}/out/cargo-home.tar.gz" -C "$CARGO_HOME" .
+          cp "${RUNNER_TEMP}/agent-build-reuse" "${RUNNER_TEMP}/out/agent-build-reuse"
+
+          ABR_KB=$(du -sk "${RUNNER_TEMP}/out/abr-store" | awk '{print $1}')
+          NAIVE_KB=$(du -sk "${RUNNER_TEMP}/out/naive-target.tar.gz" | awk '{print $1}')
+          echo "RUST_PRODUCER id=${{ matrix.id }} buildMs=${PROD_MS} compiles=${PROD_COMPILES} captureMs=${CAP_MS} abrStoreKB=${ABR_KB} naiveTarKB=${NAIVE_KB}"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.filter.outputs.run == 'true'
+        with:
+          name: rust-bench-${{ matrix.id }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+
+  consumer:
+    needs: [producer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ripgrep
+            repo_url: "https://github.com/BurntSushi/ripgrep.git"
+            ref: "14.1.1"
+            edit_file: "crates/cli/src/hostname.rs"
+            bin_path: "target/debug/rg"
+          - id: fd
+            repo_url: "https://github.com/sharkdp/fd.git"
+            ref: "v10.2.0"
+            edit_file: "src/exit_codes.rs"
+            bin_path: "target/debug/fd"
+    steps:
+      - name: Check target filter
+        id: filter
+        run: |
+          if [[ "${{ inputs.target || 'all' }}" != "all" && "${{ inputs.target }}" != "${{ matrix.id }}" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v7
+        if: steps.filter.outputs.run == 'true'
+        with:
+          name: rust-bench-${{ matrix.id }}
+          path: ${{ runner.temp }}/in
+
+      - name: Compare Clean CI vs Naive Cache vs ABR Exact vs ABR +1 Rust Edit (same VM)
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          chmod +x "${RUNNER_TEMP}/in/agent-build-reuse"
+          WS="/tmp/abr-rust/${{ matrix.id }}"
+          export CARGO_HOME="/tmp/abr-cargo-home-${{ matrix.id }}"
+          rm -rf "$CARGO_HOME"
+          mkdir -p /tmp/abr-rust "$CARGO_HOME"
+          tar -xzf "${RUNNER_TEMP}/in/cargo-home.tar.gz" -C "$CARGO_HOME"
+
+          clone_fresh() {
+            cd /tmp/abr-rust
+            rm -rf "$WS"
+            git clone -q --depth 1 --branch "${{ matrix.ref }}" "${{ matrix.repo_url }}" "$WS"
+            printf '\ntarget/\n.agent-build-reuse/\n' >> "$WS/.git/info/exclude"
+          }
+
+          # 1. Clean CI baseline (offline using warm CARGO_HOME)
+          clone_fresh
+          cd "$WS"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cargo build --locked --offline 2>&1 | tee /tmp/clean.log | tail -n 20
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          CLEAN_MS=$((T1 - T0))
+          CLEAN_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/clean.log || true)
+          echo "RUST_CLEAN id=${{ matrix.id }} buildMs=${CLEAN_MS} compiles=${CLEAN_COMPILES}"
+
+          # 2. Naive Cache (raw tar restore of target/, NO Git mtime normalization)
+          clone_fresh
+          cd "$WS"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          tar -xzf "${RUNNER_TEMP}/in/naive-target.tar.gz"
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          NAIVE_RESTORE_MS=$((R1 - R0))
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cargo build --locked --offline 2>&1 | tee /tmp/naive.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          NAIVE_BUILD_MS=$((B1 - B0))
+          NAIVE_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/naive.log || true)
+          echo "RUST_NAIVE_CACHE id=${{ matrix.id }} restoreMs=${NAIVE_RESTORE_MS} buildMs=${NAIVE_BUILD_MS} totalMs=$((NAIVE_RESTORE_MS + NAIVE_BUILD_MS)) compiles=${NAIVE_COMPILES}"
+
+          # 3. ABR Exact-Commit Restore (EXACT_COMMIT + Git mtime normalization)
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "${RUNNER_TEMP}/in/abr-store" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/in/agent-build-reuse" restore \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "rust" \
+            --commit HEAD \
+            --profile outputs-only \
+            --build-system rust \
+            --normalize-git-mtimes | tee /tmp/abr-exact-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "restored=true" /tmp/abr-exact-restore.log
+          EXACT_RESTORE_MS=$((R1 - R0))
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cargo build --locked --offline 2>&1 | tee /tmp/abr-exact-build.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          EXACT_BUILD_MS=$((B1 - B0))
+          EXACT_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/abr-exact-build.log || true)
+          # Verify restored binary executes (+x preserved)
+          "./${{ matrix.bin_path }}" --version
+          echo "RUST_ABR_EXACT id=${{ matrix.id }} restoreMs=${EXACT_RESTORE_MS} buildMs=${EXACT_BUILD_MS} totalMs=$((EXACT_RESTORE_MS + EXACT_BUILD_MS)) compiles=${EXACT_COMPILES}"
+
+          # 4. ABR +1 Real Rust File Edit (ANCESTOR_FALLBACK)
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "${RUNNER_TEMP}/in/abr-store" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          git config user.name "abr-bench"
+          git config user.email "abr-bench@example.com"
+          printf '\n#[allow(dead_code)]\npub const ABR_BENCH_MARKER: u32 = 42;\n' >> "${{ matrix.edit_file }}"
+          git add "${{ matrix.edit_file }}"
+          git commit -q -m "PR edit: modify ${{ matrix.edit_file }}"
+
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/in/agent-build-reuse" restore \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "rust" \
+            --commit HEAD \
+            --fallback-ancestors 3 \
+            --profile outputs-only \
+            --build-system rust \
+            --normalize-git-mtimes | tee /tmp/abr-pr-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/abr-pr-restore.log
+          PR_RESTORE_MS=$((R1 - R0))
+
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          cargo build --locked --offline 2>&1 | tee /tmp/abr-pr-build.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          PR_BUILD_MS=$((B1 - B0))
+          PR_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/abr-pr-build.log || true)
+          "./${{ matrix.bin_path }}" --version
+          echo "RUST_ABR_PR_EDIT id=${{ matrix.id }} restoreMs=${PR_RESTORE_MS} buildMs=${PR_BUILD_MS} totalMs=$((PR_RESTORE_MS + PR_BUILD_MS)) compiles=${PR_COMPILES}"

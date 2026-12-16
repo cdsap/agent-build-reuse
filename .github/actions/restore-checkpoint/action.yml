@@ -1,5 +1,5 @@
 name: "Restore Agent Build Reuse Checkpoint"
-description: "Verify and restore an HMAC-signed, tree-matched Gradle, Xcode, or SwiftPM build checkpoint from Cloud Run or direct gs:///s3:// bucket (fail-open)."
+description: "Verify and restore an HMAC-signed, tree-matched Gradle, Xcode, SwiftPM, or Rust/Cargo build checkpoint from Cloud Run or direct gs:///s3:// bucket (fail-open)."
 
 inputs:
   server-url:
@@ -34,7 +34,7 @@ inputs:
     required: false
     default: "outputs-only"
   build-system:
-    description: "Build system: gradle, xcode, or swiftpm."
+    description: "Build system: gradle, xcode, swiftpm, or rust."
     required: false
     default: "gradle"
   allow-experimental-history:
@@ -75,6 +75,18 @@ inputs:
     default: ""
   sdk-version:
     description: "Optional Apple SDK version pin (e.g. iphonesimulator18.2, macosx15.2)."
+    required: false
+    default: ""
+  rust-version:
+    description: "Optional explicit rustc version override (auto-detected when empty)."
+    required: false
+    default: ""
+  cargo-version:
+    description: "Optional explicit cargo version override (auto-detected when empty)."
+    required: false
+    default: ""
+  rust-target:
+    description: "Optional Rust target triple pin (e.g. x86_64-unknown-linux-gnu)."
     required: false
     default: ""
   os-family:
@@ -223,6 +235,9 @@ runs:
         INPUT_XCODE_BUILD: ${{ inputs.xcode-build }}
         INPUT_SWIFT_VER: ${{ inputs.swift-version }}
         INPUT_SDK_VER: ${{ inputs.sdk-version }}
+        INPUT_RUST_VER: ${{ inputs.rust-version }}
+        INPUT_CARGO_VER: ${{ inputs.cargo-version }}
+        INPUT_RUST_TARGET: ${{ inputs.rust-target }}
         INPUT_OS_FAMILY: ${{ inputs.os-family }}
         INPUT_OS_ARCH: ${{ inputs.os-arch }}
         INPUT_PATH_PREFIXES: ${{ inputs.path-prefixes }}
@@ -278,6 +293,15 @@ runs:
         fi
         if [[ -n "$INPUT_XCODE_BUILD" ]]; then
           ARGS+=(--xcode-build "$INPUT_XCODE_BUILD")
+        fi
+        if [[ -n "$INPUT_RUST_VER" ]]; then
+          ARGS+=(--rust-version "$INPUT_RUST_VER")
+        fi
+        if [[ -n "$INPUT_CARGO_VER" ]]; then
+          ARGS+=(--cargo-version "$INPUT_CARGO_VER")
+        fi
+        if [[ -n "$INPUT_RUST_TARGET" ]]; then
+          ARGS+=(--rust-target "$INPUT_RUST_TARGET")
         fi
         if [[ -n "$INPUT_SWIFT_VER" ]]; then
           ARGS+=(--swift-version "$INPUT_SWIFT_VER")
