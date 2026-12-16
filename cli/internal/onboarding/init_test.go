@@ -104,7 +104,7 @@ func TestDetectXcodeAndSwiftPMProjects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("swiftpm init: %v", err)
 	}
-	if !strings.Contains(res.CIWorkflow, "runs-on: macos-15") || !strings.Contains(res.CIWorkflow, "agent-build-reuse-darwin-arm64") || !strings.Contains(res.CIWorkflow, "--normalize-git-mtimes") {
+	if !strings.Contains(res.CIWorkflow, "runs-on: macos-latest") || !strings.Contains(res.CIWorkflow, "agent-build-reuse-darwin-arm64") || !strings.Contains(res.CIWorkflow, "--normalize-git-mtimes") {
 		t.Fatalf("unexpected swiftpm CI workflow:\n%s", res.CIWorkflow)
 	}
 

@@ -1,16 +1,18 @@
 name: "Restore Agent Build Reuse Checkpoint"
-description: "Verify and restore an HMAC-signed, tree-matched Gradle build checkpoint from a remote Agent Build Reuse server (fail-open)."
+description: "Verify and restore an HMAC-signed, tree-matched Gradle, Xcode, or SwiftPM build checkpoint from Cloud Run or direct gs:///s3:// bucket (fail-open)."
 
 inputs:
   server-url:
-    description: "Base URL of the remote agent-build-reuse-server (e.g. Cloud Run URL)."
+    description: "Remote server URL (https://...) or serverless direct bucket URI (gs://bucket/prefix or s3://bucket/prefix)."
     required: true
   ci-read-token:
-    description: "Read-only scoped CI token (CI_READ role)."
-    required: true
+    description: "Read-only scoped CI token (CI_READ role or OIDC JWT). Optional for direct s3:// or ADC gs:// buckets."
+    required: false
+    default: ""
   signing-secret:
     description: "HMAC-SHA256 manifest verification secret."
-    required: true
+    required: false
+    default: ""
   working-directory:
     description: "Checked-out repository directory to restore into."
     required: false
@@ -31,36 +33,64 @@ inputs:
     description: "Restore profile: outputs-only or incremental-experimental."
     required: false
     default: "outputs-only"
+  build-system:
+    description: "Build system: gradle, xcode, or swiftpm."
+    required: false
+    default: "gradle"
   allow-experimental-history:
     description: "Allow restoring .gradle incremental execution history when workspace path and toolchain match."
     required: false
     default: "false"
+  on-path-mismatch:
+    description: "Workspace path mismatch policy: fail (default) or downgrade-outputs-only."
+    required: false
+    default: "fail"
+  normalize-git-mtimes:
+    description: "Normalize Git tracked source file mtimes to commit timestamps before restore (recommended/auto for xcode & swiftpm)."
+    required: false
+    default: "false"
   gradle-version:
-    description: "Expected Gradle version."
+    description: "Expected Gradle version (when build-system=gradle)."
     required: false
     default: "9.7.1"
   java-major:
-    description: "Expected Java major version."
+    description: "Expected Java major version (when build-system=gradle)."
     required: false
     default: "21"
   java-vendor:
-    description: "Expected Java vendor."
+    description: "Expected Java vendor (when build-system=gradle)."
     required: false
     default: "Temurin"
+  xcode-version:
+    description: "Optional explicit Xcode version override (auto-detected on macOS when empty)."
+    required: false
+    default: ""
+  xcode-build:
+    description: "Optional explicit Xcode build number override (auto-detected on macOS when empty)."
+    required: false
+    default: ""
+  swift-version:
+    description: "Optional explicit Swift version override (auto-detected when empty)."
+    required: false
+    default: ""
+  sdk-version:
+    description: "Optional Apple SDK version pin (e.g. iphonesimulator18.2, macosx15.2)."
+    required: false
+    default: ""
   os-family:
-    description: "Expected OS family (linux, mac, windows)."
+    description: "Expected OS family (linux, mac, windows). Auto-detected from host OS when empty."
     required: false
-    default: "linux"
+    default: ""
   os-arch:
-    description: "Expected CPU architecture (amd64, aarch64)."
+    description: "Expected CPU architecture (amd64, aarch64). Auto-detected from host arch when empty."
     required: false
-    default: "amd64"
+    default: ""
   cli-binary:
     description: "Optional path to a prebuilt agent-build-reuse CLI binary. Takes highest precedence."
     required: false
     default: ""
   cli-version:
-    description: "Optional GitHub Release tag (e.g. v0.1.0 or latest) to download a verified prebuilt static binary (no Go required)."
+    description: "Optional GitHub Release tag (e.g. v0.3.0 or latest) to download a verified prebuilt static binary (no Go required)."
     required: false
     default: ""
   release-repo:
@@ -100,6 +130,9 @@ outputs:
   restored:
     description: "Whether a verified checkpoint was restored (true/false)."
     value: ${{ steps.restore.outputs.restored }}
+  downgraded:
+    description: "Whether restore gracefully downgraded to outputs-only on path mismatch (true/false)."
+    value: ${{ steps.restore.outputs.downgraded }}
   checkpoint-id:
     description: "Restored checkpoint ID (if any)."
     value: ${{ steps.restore.outputs.checkpoint_id }}
@@ -179,10 +212,17 @@ runs:
         INPUT_NS: ${{ inputs.namespace }}
         INPUT_COMMIT: ${{ inputs.commit }}
         INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_BUILD_SYSTEM: ${{ inputs.build-system }}
         INPUT_ALLOW_EXP: ${{ inputs.allow-experimental-history }}
+        INPUT_ON_PATH_MISMATCH: ${{ inputs.on-path-mismatch }}
+        INPUT_NORMALIZE_MTIMES: ${{ inputs.normalize-git-mtimes }}
         INPUT_GRADLE_VER: ${{ inputs.gradle-version }}
         INPUT_JAVA_MAJOR: ${{ inputs.java-major }}
         INPUT_JAVA_VENDOR: ${{ inputs.java-vendor }}
+        INPUT_XCODE_VER: ${{ inputs.xcode-version }}
+        INPUT_XCODE_BUILD: ${{ inputs.xcode-build }}
+        INPUT_SWIFT_VER: ${{ inputs.swift-version }}
+        INPUT_SDK_VER: ${{ inputs.sdk-version }}
         INPUT_OS_FAMILY: ${{ inputs.os-family }}
         INPUT_OS_ARCH: ${{ inputs.os-arch }}
         INPUT_PATH_PREFIXES: ${{ inputs.path-prefixes }}
@@ -193,7 +233,28 @@ runs:
         INPUT_LOCAL_CAS_MAX_BYTES: ${{ inputs.local-cas-max-bytes }}
       run: |
         set -euo pipefail
-        START_MS=$(date +%s%3N)
+        now_ms() {
+          python3 -c 'import time; print(int(time.time()*1000))' 2>/dev/null || echo $(( $(date +%s) * 1000 ))
+        }
+        START_MS=$(now_ms)
+
+        OS_FAMILY="$INPUT_OS_FAMILY"
+        if [[ -z "$OS_FAMILY" ]]; then
+          case "$(uname -s)" in
+            Darwin) OS_FAMILY="mac" ;;
+            Linux)  OS_FAMILY="linux" ;;
+            *)      OS_FAMILY="$(uname -s | tr '[:upper:]' '[:lower:]')" ;;
+          esac
+        fi
+        OS_ARCH="$INPUT_OS_ARCH"
+        if [[ -z "$OS_ARCH" ]]; then
+          case "$(uname -m)" in
+            arm64|aarch64) OS_ARCH="aarch64" ;;
+            x86_64|amd64)  OS_ARCH="amd64" ;;
+            *)             OS_ARCH="$(uname -m)" ;;
+          esac
+        fi
+
         ARGS=(
           restore
           --repo "$INPUT_REPO"
@@ -201,14 +262,37 @@ runs:
           --commit "$INPUT_COMMIT"
           --remote "$ABR_SERVER_URL"
           --profile "$INPUT_PROFILE"
-          --gradle-version "$INPUT_GRADLE_VER"
-          --java-major "$INPUT_JAVA_MAJOR"
-          --java-vendor "$INPUT_JAVA_VENDOR"
-          --os-family "$INPUT_OS_FAMILY"
-          --os-arch "$INPUT_OS_ARCH"
+          --build-system "$INPUT_BUILD_SYSTEM"
+          --os-family "$OS_FAMILY"
+          --os-arch "$OS_ARCH"
         )
+        if [[ "$INPUT_BUILD_SYSTEM" == "gradle" ]]; then
+          ARGS+=(
+            --gradle-version "$INPUT_GRADLE_VER"
+            --java-major "$INPUT_JAVA_MAJOR"
+            --java-vendor "$INPUT_JAVA_VENDOR"
+          )
+        fi
+        if [[ -n "$INPUT_XCODE_VER" ]]; then
+          ARGS+=(--xcode-version "$INPUT_XCODE_VER")
+        fi
+        if [[ -n "$INPUT_XCODE_BUILD" ]]; then
+          ARGS+=(--xcode-build "$INPUT_XCODE_BUILD")
+        fi
+        if [[ -n "$INPUT_SWIFT_VER" ]]; then
+          ARGS+=(--swift-version "$INPUT_SWIFT_VER")
+        fi
+        if [[ -n "$INPUT_SDK_VER" ]]; then
+          ARGS+=(--sdk-version "$INPUT_SDK_VER")
+        fi
         if [[ "$INPUT_ALLOW_EXP" == "true" ]]; then
           ARGS+=(--allow-experimental-history)
+        fi
+        if [[ -n "$INPUT_ON_PATH_MISMATCH" ]]; then
+          ARGS+=(--on-path-mismatch "$INPUT_ON_PATH_MISMATCH")
+        fi
+        if [[ "$INPUT_NORMALIZE_MTIMES" == "true" ]]; then
+          ARGS+=(--normalize-git-mtimes)
         fi
         if [[ -n "$INPUT_FALLBACK_ANCESTORS" && "$INPUT_FALLBACK_ANCESTORS" != "0" ]]; then
           ARGS+=(--fallback-ancestors "$INPUT_FALLBACK_ANCESTORS")
@@ -234,18 +318,21 @@ runs:
         fi
 
         OUT="$("$ABR_BIN" "${ARGS[@]}")"
-        END_MS=$(date +%s%3N)
+        END_MS=$(now_ms)
         DURATION_MS=$((END_MS - START_MS))
         echo "$OUT"
 
-        RESTORED=$(echo "$OUT" | sed -n 's/.*restored=\([^ ]*\).*/\1/p')
-        CP_ID=$(echo "$OUT" | sed -n 's/.*checkpoint=\([^ ]*\).*/\1/p')
-        MATCH_MODE=$(echo "$OUT" | sed -n 's/.*matchMode=\([^ ]*\).*/\1/p')
-        MATCHED_COMMIT=$(echo "$OUT" | sed -n 's/.*matchedCommit=\([^ ]*\).*/\1/p')
-        ARTIFACTS=$(echo "$OUT" | sed -n 's/.*artifacts=\([^ ]*\).*/\1/p')
-        REASON=$(echo "$OUT" | sed -n 's/.*reason=\([^ ]*\).*/\1/p')
+        SUMMARY_LINE="$(printf '%s\n' "$OUT" | grep '^CI restore:' | tail -n 1 || true)"
+        RESTORED=$(printf '%s\n' "$SUMMARY_LINE" | sed -n 's/.*restored=\([^ ]*\).*/\1/p')
+        DOWNGRADED=$(printf '%s\n' "$SUMMARY_LINE" | sed -n 's/.*downgraded=\([^ ]*\).*/\1/p')
+        CP_ID=$(printf '%s\n' "$SUMMARY_LINE" | sed -n 's/.*checkpoint=\([^ ]*\).*/\1/p')
+        MATCH_MODE=$(printf '%s\n' "$SUMMARY_LINE" | sed -n 's/.*matchMode=\([^ ]*\).*/\1/p')
+        MATCHED_COMMIT=$(printf '%s\n' "$SUMMARY_LINE" | sed -n 's/.*matchedCommit=\([^ ]*\).*/\1/p')
+        ARTIFACTS=$(printf '%s\n' "$SUMMARY_LINE" | sed -n 's/.*artifacts=\([^ ]*\).*/\1/p')
+        REASON=$(printf '%s\n' "$SUMMARY_LINE" | sed -n 's/.*reason=\([^ ]*\).*/\1/p')
 
         echo "restored=${RESTORED:-false}" >> "$GITHUB_OUTPUT"
+        echo "downgraded=${DOWNGRADED:-false}" >> "$GITHUB_OUTPUT"
         echo "checkpoint_id=${CP_ID:-}" >> "$GITHUB_OUTPUT"
         echo "match_mode=${MATCH_MODE:-}" >> "$GITHUB_OUTPUT"
         echo "matched_commit=${MATCHED_COMMIT:-}" >> "$GITHUB_OUTPUT"

@@ -50,6 +50,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleTestEvidence(args[1:], workingDir, stateDir, stdout, stderr)
 	case "init":
 		return handleInit(args[1:], workingDir, stdout, stderr)
+	case "xcode":
+		return handleXcode(args[1:], workingDir, stdout, stderr)
 	default:
 		printUsage(stdout)
 		return 1
@@ -83,6 +85,7 @@ Usage:
   agent-build-reuse restore --commit <sha> [--remote <url>] [--profile outputs-only]
   agent-build-reuse test-evidence [capture|verify|export-init-script] [options]
   agent-build-reuse init [--backend cloudrun|gcs|s3] [--remote <url>] [--write-ci] [--write-agent-guide] [--install-hooks]
+  agent-build-reuse xcode [info|normalize-mtimes] [options]
   agent-build-reuse version
 `, model.CLIVersion, model.SchemaVersionV1)
 }
