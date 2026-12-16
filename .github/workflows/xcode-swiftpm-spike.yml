@@ -64,7 +64,7 @@ jobs:
               os.makedirs(src_dir, exist_ok=True)
               for f in range(1, n_files + 1):
                   imp = f"import Mod{m-1:02d}\n" if mod_deps else ""
-                  prev_call = f" + Mod{m-1:02d}File{f:02d}.compute(x)" if mod_deps else ""
+                  prev_call = f" &+ Mod{m-1:02d}File{f:02d}.compute(x)" if mod_deps else ""
                   code = (
                       f"{imp}public struct {name}File{f:02d}: Sendable {{\n"
                       f"    public static func compute(_ x: Int) -> Int {{\n"
