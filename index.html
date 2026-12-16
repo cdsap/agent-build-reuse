@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agent-build-reuse — Reuse Coding-Agent Gradle Builds in CI</title>
-  <meta name="description" content="Stack verified project-state checkpoints on top of setup-gradle and native Build Cache so CI skips hundreds of non-cacheable Android and JVM tasks as UP-TO-DATE.">
+  <title>agent-build-reuse — Reuse Coding-Agent Gradle, Xcode &amp; SwiftPM Builds in CI</title>
+  <meta name="description" content="Stack verified project-state checkpoints on top of setup-gradle, native Build Cache, and Apple llbuild so CI skips non-cacheable Android/JVM tasks and Xcode/SwiftPM compilations.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -34,13 +34,12 @@
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <div class="hero-eyebrow">Gradle Build State Reuse · Cloud Run + GCS + GitHub Actions</div>
-          <h1>Stop re-running Gradle tasks your coding agent <em>already built</em>.</h1>
+          <div class="hero-eyebrow">Gradle · Xcode &amp; SwiftPM · Cloud Run, GCS &amp; S3</div>
+          <h1>Stop re-running builds your coding agent <em>already verified</em>.</h1>
           <p class="hero-lead">
-            <code>agent-build-reuse</code> stacks cleanly on top of <code>gradle/actions/setup-gradle</code>,
-            native Build Cache, and Gradle's Configuration Cache. It ships HMAC-signed outputs and compatible
-            execution history from a coding agent to CI so non-cacheable Android and JVM tasks resolve
-            straight to <code>UP-TO-DATE</code>.
+            <code>agent-build-reuse</code> stacks on top of <code>setup-gradle</code>, native Build Cache, and Apple's
+            <code>llbuild</code>. Ship HMAC-signed outputs via Cloud Run or serverless <code>gs://</code> / <code>s3://</code>
+            so CI resolves tasks to <code>UP-TO-DATE</code> and skips up to <code>100%</code> of Swift compiles.
           </p>
 
           <div class="hero-actions">
@@ -59,12 +58,12 @@
               <div class="ledger-label">Actionable Android tasks <code>UP-TO-DATE</code> (99.6%)</div>
             </div>
             <div class="ledger-item">
-              <div class="ledger-num">0.92 s</div>
-              <div class="ledger-label">120-module WAN restore (14,757 files, 16 shards)</div>
+              <div class="ledger-num accent">0 / 428</div>
+              <div class="ledger-label"><code>xcodebuild</code> compiles on <code>macos-latest</code> (8.5× SwiftPM)</div>
             </div>
             <div class="ledger-item">
               <div class="ledger-num">0 deps</div>
-              <div class="ledger-label">Pure-Go static CLI &amp; Cloud Run server (stdlib)</div>
+              <div class="ledger-label">Pure-Go static CLI (<code>linux</code>/<code>darwin</code>), Cloud Run, <code>gs://</code> &amp; <code>s3://</code></div>
             </div>
           </div>
         </div>
@@ -74,9 +73,10 @@
           <div class="tw-head">
             <span class="tw-title">Live CI Build Timeline</span>
             <div class="segmented" role="tablist" aria-label="Timeline dataset">
-              <button class="seg-btn race-tab active" data-race="nowinandroid" type="button">Now in Android</button>
+              <button class="seg-btn race-tab active" data-race="nowinandroid" type="button">Android</button>
               <button class="seg-btn race-tab" data-race="jvm200" type="button">200m JVM</button>
               <button class="seg-btn race-tab" data-race="jvm120" type="button">120m JVM</button>
+              <button class="seg-btn race-tab" data-race="swiftpm" type="button">SwiftPM</button>
             </div>
           </div>
 
@@ -106,11 +106,11 @@
         <div class="section-header">
           <div class="section-index">01 / Architecture</div>
           <div>
-            <h2 class="section-title">Control plane on Cloud Run, bulk artifacts straight to GCS</h2>
+            <h2 class="section-title">Cloud Run + GCS or serverless direct buckets</h2>
             <p class="section-desc">
-              Remote coding agents produce checkpoints with scoped write tokens. GitHub Actions CI runners
-              authenticate keyless via RS256 OIDC JWTs, verify signatures locally, and pull large shards directly
-              from GCS without hitting Cloud Run's 32 MiB HTTP/1.1 limit.
+              Remote coding agents produce HMAC-signed checkpoints for Gradle, Xcode, or SwiftPM. GitHub Actions
+              CI runners authenticate keyless via RS256 OIDC (with direct GCS V4 Signed URLs &ge; 4 MiB) or connect
+              straight to serverless <code>gs://</code> / <code>s3://</code> buckets with zero server to operate.
             </p>
           </div>
         </div>
@@ -145,8 +145,8 @@
                 <rect id="node-agent" class="arch-node active" x="20" y="34" width="275" height="172" rx="8" fill="#ffffff" stroke="#cbc6b8" stroke-width="1.4"/>
                 <text x="38" y="60" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">01 · PRODUCER_WRITE</text>
                 <text x="38" y="84" fill="#14161a" font-family="Inter, sans-serif" font-size="16" font-weight="700">Remote Coding Agent</text>
-                <text x="38" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">./gradlew :app:assembleDemoDebug</text>
-                <text x="38" y="131" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">--auto-discover-gradle --quiesce</text>
+                <text x="38" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Gradle / xcodebuild / swift build</text>
+                <text x="38" y="131" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">--auto-discover-gradle / -xcode</text>
                 <text x="38" y="152" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">--bundle-shards 16 (LPT pack)</text>
                 <text x="38" y="176" fill="#1d4ed8" font-family="JetBrains Mono, monospace" font-size="11">HMAC-SHA256 sign + bind HEAD</text>
               </g>
@@ -173,10 +173,10 @@
                 <rect id="node-ci" class="arch-node" x="785" y="34" width="275" height="172" rx="8" fill="#ffffff" stroke="#cbc6b8" stroke-width="1.4"/>
                 <text x="803" y="60" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">03 · KEYLESS OIDC (CI_READ)</text>
                 <text x="803" y="84" fill="#14161a" font-family="Inter, sans-serif" font-size="16" font-weight="700">GitHub Actions Runner</text>
-                <text x="803" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">setup-gradle@v6 + v0.1.2 static CLI</text>
-                <text x="803" y="131" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Verify HMAC + SHA-256 + atomic mv</text>
-                <text x="803" y="155" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">549 / 551 tasks UP-TO-DATE</text>
-                <text x="803" y="176" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">25.8 s total (-82.9% vs Clean)</text>
+                <text x="803" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Linux / macOS + v0.3.0 static CLI</text>
+                <text x="803" y="131" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">HMAC + SHA-256 + atomic + symlinks</text>
+                <text x="803" y="155" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">549/551 Android · 0/428 Xcode</text>
+                <text x="803" y="176" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">25.8 s Android · 8.5× SwiftPM</text>
               </g>
 
               <!-- Edge Annotations -->
@@ -191,17 +191,17 @@
             <button class="stage-col active" data-stage="agent" type="button">
               <div class="stage-num">STEP 01</div>
               <h3>Capture &amp; Shard</h3>
-              <p>Quiesces Gradle, auto-discovers included builds, packs 16 size-balanced shards, signs with HMAC-SHA256.</p>
+              <p>Quiesces Gradle or checks Xcode WAL quiescence, auto-discovers modules, packs balanced shards, and signs with HMAC-SHA256.</p>
             </button>
             <button class="stage-col" data-stage="gcp" type="button">
               <div class="stage-num">STEP 02</div>
-              <h3>Direct GCS Transfer</h3>
-              <p>Blobs &ge; 4 MiB stream straight to/from GCS via short-lived V4 Signed URLs (IAM <code>:signBlob</code>, zero keys).</p>
+              <h3>Direct GCS / S3 Transfer</h3>
+              <p>Streams blobs &ge; 4 MiB via GCS V4 Signed URLs (IAM <code>:signBlob</code>) or directly to serverless <code>gs://</code> &amp; <code>s3://</code> buckets.</p>
             </button>
             <button class="stage-col" data-stage="ci" type="button">
               <div class="stage-num">STEP 03</div>
               <h3>Keyless OIDC Restore</h3>
-              <p>Downloads static <code>v0.1.2</code> CLI (no Go required), verifies digests, installs via same-FS atomic rename.</p>
+              <p>Downloads static <code>v0.3.0</code> CLI (<code>linux</code>/<code>darwin</code>), verifies digests, normalizes Git mtimes, and installs atomically.</p>
             </button>
             <button class="stage-col" data-stage="pr" type="button">
               <div class="stage-num">STEP 04</div>
@@ -219,10 +219,10 @@
         <div class="section-header">
           <div class="section-index">02 / Benchmarks</div>
           <div>
-            <h2 class="section-title">Verified live runs across real Android and 200-module JVM</h2>
+            <h2 class="section-title">Verified live runs across Android, 200-module JVM &amp; Apple Silicon</h2>
             <p class="section-desc">
-              Measured end-to-end on GitHub Actions <code>ubuntu-latest</code> runners against ephemeral GCP Cloud Run v2 + GCS
-              stacks, all sharing the same warm official <code>gradle/actions/setup-gradle@v6</code> dependency cache.
+              Measured end-to-end on GitHub Actions <code>ubuntu-latest</code> (<code>setup-gradle@v6</code> + Cloud Run/GCS)
+              and <code>macos-latest</code> (<code>Xcode 26.6</code>, <code>Swift 6.3.3</code>, <code>llbuild</code>).
             </p>
           </div>
         </div>
@@ -310,18 +310,18 @@
           <div class="chapter-list" role="tablist" aria-label="Video chapters">
             <button class="chapter-btn active" data-chapter="race" type="button">
               <div class="chapter-kicker">VIDEO 01 · TIMELINE &amp; FLOW</div>
-              <h3>Android Build Timeline &amp; Architecture</h3>
-              <p>Replays the calibrated <code>android/nowinandroid</code> race (150.7 s → 25.8 s) and steps through the direct GCS signed transfer schematic.</p>
+              <h3>Android &amp; SwiftPM Timelines</h3>
+              <p>Replays the calibrated <code>android/nowinandroid</code> (150.7 s → 25.8 s) and Apple Silicon SwiftPM (21.2 s → 2.5 s) races plus the architecture flow.</p>
             </button>
             <button class="chapter-btn" data-chapter="benchmarks" type="button">
               <div class="chapter-kicker">VIDEO 02 · LIVE RESULTS</div>
-              <h3>Benchmark Explorer Across 4 Datasets</h3>
-              <p>Switches across <code>android/nowinandroid</code>, 200-module JVM, 120-module JVM, and the Round 2 → Round 5 CAS optimization curve.</p>
+              <h3>Benchmark Explorer Across 5 Datasets</h3>
+              <p>Switches across <code>android/nowinandroid</code>, 200-module JVM, 120-module JVM, live <code>macos-latest</code> Xcode/SwiftPM, and CAS evolution.</p>
             </button>
             <button class="chapter-btn" data-chapter="quickstart" type="button">
               <div class="chapter-kicker">VIDEO 03 · WORKFLOW &amp; CLI</div>
-              <h3>Deploy, Capture &amp; Keyless OIDC CI</h3>
-              <p>Walks through the 3 setup steps and replays real log output from deploy, sharded capture, OIDC restore, and PR merge fallback.</p>
+              <h3>Init, Gradle OIDC &amp; macOS Xcode CI</h3>
+              <p>Walks through <code>agent-build-reuse init</code>, serverless buckets, Gradle OIDC restore, and verified <code>macos-latest</code> Xcode logs.</p>
             </button>
           </div>
         </div>
@@ -334,19 +334,22 @@
         <div class="section-header">
           <div class="section-index">04 / Quickstart</div>
           <div>
-            <h2 class="section-title">Three steps on top of your existing Gradle setup</h2>
+            <h2 class="section-title">Onboard in one command across Gradle, Xcode &amp; SwiftPM</h2>
             <p class="section-desc">
-              Provision a scale-to-zero Cloud Run + GCS stack with Terraform, capture build state from your
-              coding agent, and restore keyless in GitHub Actions with a verified prebuilt <code>v0.3.0</code> binary.
+              Auto-generate CI workflows and <code>AGENTS.md</code> with <code>agent-build-reuse init</code>, connect
+              to Cloud Run + GCS or serverless <code>gs://</code> / <code>s3://</code> buckets, and restore with verified
+              prebuilt <code>v0.3.0</code> static binaries on Linux and macOS.
             </p>
           </div>
         </div>
 
         <div class="bench-toolbar">
           <div class="bench-tabs" role="tablist" aria-label="Quickstart steps">
-            <button class="pill-tab qs-tab" data-qs="gcp" type="button">01. Deploy GCP Stack</button>
-            <button class="pill-tab qs-tab" data-qs="agent" type="button">02. Agent Capture</button>
-            <button class="pill-tab qs-tab active" data-qs="ci" type="button">03. GitHub Actions CI</button>
+            <button class="pill-tab qs-tab" data-qs="init" type="button">01. Quick Init / Serverless</button>
+            <button class="pill-tab qs-tab" data-qs="gcp" type="button">02. Deploy GCP Stack</button>
+            <button class="pill-tab qs-tab" data-qs="agent" type="button">03. Agent Capture</button>
+            <button class="pill-tab qs-tab active" data-qs="ci" type="button">04. Gradle CI (OIDC)</button>
+            <button class="pill-tab qs-tab" data-qs="xcode" type="button">05. Xcode &amp; SwiftPM</button>
           </div>
         </div>
 
@@ -361,14 +364,15 @@
 
           <div id="terminal-demo" class="code-frame">
             <div class="code-bar">
-              <span>verified-run-49281471544.log</span>
-              <span>v0.1.2</span>
+              <span id="term-header-file">verified-live-runs.log</span>
+              <span>v0.3.0</span>
             </div>
             <div class="log-tabs">
-              <button class="log-tab" data-term="deploy" type="button">01 deploy-gcp</button>
+              <button class="log-tab" data-term="deploy" type="button">01 deploy</button>
               <button class="log-tab" data-term="capture" type="button">02 capture</button>
-              <button class="log-tab active" data-term="restore" type="button">03 oidc-restore</button>
+              <button class="log-tab active" data-term="restore" type="button">03 android</button>
               <button class="log-tab" data-term="prmerge" type="button">04 pr-merge</button>
+              <button class="log-tab" data-term="xcode" type="button">05 xcode</button>
             </div>
             <div id="term-body" class="log-body" aria-live="polite"></div>
           </div>
@@ -402,14 +406,14 @@
             <p>Every checkpoint is verified via <code>X-ABR-Signature</code> and every downloaded byte is SHA-256 checked before same-filesystem atomic installation.</p>
           </div>
           <div class="spec-cell">
-            <span class="spec-code">GCS V4 SIGNED</span>
-            <h3>Direct Object Transfer (&ge; 4 MiB)</h3>
-            <p>Large Android shards stream straight between runners and GCS via IAM <code>:signBlob</code> with zero static keys and zero <code>Authorization</code> leakage.</p>
+            <span class="spec-code">DIRECT GCS / S3</span>
+            <h3>Serverless Buckets &amp; Signed Offload</h3>
+            <p>Use pure-Go <code>gs://</code> / <code>s3://</code> direct buckets with zero server, or Cloud Run with IAM <code>:signBlob</code> V4 Signed URL offload (&ge; 4 MiB).</p>
           </div>
           <div class="spec-cell">
-            <span class="spec-code">POLICY GUARD</span>
-            <h3>Strict Source &amp; CC Boundaries</h3>
-            <p>Never transfers <code>.gradle/configuration-cache</code>; blocks <code>.git</code>, <code>src/</code>, <code>.pem</code>, <code>.key</code>, and <code>.env</code> while allowing generated outputs under <code>*/build/</code>.</p>
+            <span class="spec-code">POLICY &amp; SYMLINKS</span>
+            <h3>Safe Boundaries &amp; Apple Toolchains</h3>
+            <p>Preserves workspace-internal relative symlinks (<code>.framework</code>, <code>.build/debug</code>), normalizes Git mtimes for <code>llbuild</code>, pins Xcode/Swift versions, and blocks escaping links, <code>.git</code>, and secrets.</p>
           </div>
           <div class="spec-cell">
             <span class="spec-code">HEAD^2 FIRST</span>
@@ -428,11 +432,12 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div class="mono">agent-build-reuse · Apache-2.0 · Go stdlib + Terraform + Gradle</div>
+      <div class="mono">agent-build-reuse · Apache-2.0 · Go stdlib · Gradle, Xcode &amp; SwiftPM</div>
       <div class="footer-links">
         <a href="https://github.com/cdsap/agent-build-reuse" target="_blank" rel="noopener">Repository</a>
-        <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/live-gcp-github-actions-e2e.md" target="_blank" rel="noopener">Full Benchmark Report</a>
-        <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/gcp-ephemeral-deployment.md" target="_blank" rel="noopener">GCP Deploy Guide</a>
+        <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/live-gcp-github-actions-e2e.md" target="_blank" rel="noopener">Android &amp; JVM Report</a>
+        <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/xcode-swiftpm-spike.md" target="_blank" rel="noopener">Xcode &amp; SwiftPM Report</a>
+        <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/serverless-direct-buckets.md" target="_blank" rel="noopener">Serverless Guide</a>
         <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.3.0" target="_blank" rel="noopener">Release v0.3.0</a>
       </div>
     </div>
