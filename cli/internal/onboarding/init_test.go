@@ -114,4 +114,11 @@ func TestDetectXcodeAndSwiftPMProjects(t *testing.T) {
 	if xcInfo.BuildSystem != "xcode" || !strings.Contains(xcInfo.DefaultTasks, "xcodebuild") {
 		t.Fatalf("expected xcode detection, got %+v", xcInfo)
 	}
+	xcRes, err := Run(InitOptions{WorkingDir: xcDir, RepositoryID: "acme/app", RemoteURL: "gs://bucket", DryRun: true, WriteCI: true})
+	if err != nil {
+		t.Fatalf("xcode init: %v", err)
+	}
+	if !strings.Contains(xcRes.CIWorkflow, "runs-on: macos-latest") || !strings.Contains(xcRes.CIWorkflow, "--build-system xcode") {
+		t.Fatalf("unexpected xcode CI workflow:\n%s", xcRes.CIWorkflow)
+	}
 }
