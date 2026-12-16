@@ -85,6 +85,10 @@ inputs:
     description: "Path to Go cli/ source directory when neither cli-binary nor cli-version is provided."
     required: false
     default: "cli"
+  write-summary:
+    description: "Append a markdown publish summary table to GITHUB_STEP_SUMMARY (true/false)."
+    required: false
+    default: "true"
 
 outputs:
   checkpoint-id:
@@ -170,6 +174,7 @@ runs:
         INPUT_BUILD_DIR: ${{ inputs.build-dir }}
         INPUT_QUIESCE: ${{ inputs.quiesce }}
         INPUT_BIND_COMMIT: ${{ inputs.bind-commit }}
+        INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
       run: |
         set -euo pipefail
         ARGS=(
@@ -211,3 +216,21 @@ runs:
         echo "$OUT"
         CP_ID="$(echo "$OUT" | sed -n 's/^Published checkpoint \([^ ]*\).*/\1/p' | head -n 1)"
         echo "checkpoint_id=${CP_ID}" >> "$GITHUB_OUTPUT"
+
+        if [[ "${INPUT_WRITE_SUMMARY}" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          CAP_LINE="$(echo "$OUT" | grep '^Captured ' | tail -n 1 || true)"
+          SIG_MODE="none"
+          if [[ -n "${AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY:-}" ]]; then
+            SIG_MODE="Ed25519"
+          elif [[ -n "${AGENT_BUILD_REUSE_SIGNING_SECRET:-}" ]]; then
+            SIG_MODE="HMAC-SHA256"
+          fi
+          {
+            echo "### agent-build-reuse Publish (✅ Checkpoint Published)"
+            echo ""
+            echo "| Build System | Checkpoint | Shards | Compression | Signature | Details |"
+            echo "| --- | --- | ---: | --- | --- | --- |"
+            echo "| \`${INPUT_BUILD_SYSTEM}\` | \`${CP_ID:-unknown}\` | \`${INPUT_SHARDS}\` | \`${INPUT_COMPRESSION}\` | ${SIG_MODE} | \`${CAP_LINE}\` |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi

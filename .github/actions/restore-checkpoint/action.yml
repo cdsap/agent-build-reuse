@@ -153,6 +153,10 @@ inputs:
     description: "Optional max byte cap for local-cas-dir LRU pruning (0 = unlimited)."
     required: false
     default: "0"
+  write-summary:
+    description: "Append a markdown restore summary table to GITHUB_STEP_SUMMARY (true/false)."
+    required: false
+    default: "true"
 
 outputs:
   restored:
@@ -276,6 +280,7 @@ runs:
         INPUT_FALLBACK_COMMIT: ${{ inputs.fallback-commit }}
         INPUT_LOCAL_CAS_DIR: ${{ inputs.local-cas-dir }}
         INPUT_LOCAL_CAS_MAX_BYTES: ${{ inputs.local-cas-max-bytes }}
+        INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
       run: |
         set -euo pipefail
         now_ms() {
@@ -403,3 +408,22 @@ runs:
         echo "restored_artifacts=${ARTIFACTS:-0}" >> "$GITHUB_OUTPUT"
         echo "reason=${REASON:-UNKNOWN}" >> "$GITHUB_OUTPUT"
         echo "duration_ms=${DURATION_MS}" >> "$GITHUB_OUTPUT"
+
+        if [[ "${INPUT_WRITE_SUMMARY}" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          SIG_MODE="none"
+          if [[ -n "${AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY:-}" ]]; then
+            SIG_MODE="Ed25519 (zero-secret public key)"
+          elif [[ -n "${AGENT_BUILD_REUSE_SIGNING_SECRET:-}" ]]; then
+            SIG_MODE="HMAC-SHA256"
+          fi
+          STATUS_ICON="⚠️ Fallback"
+          [[ "${RESTORED:-false}" == "true" ]] && STATUS_ICON="✅ Restored"
+          {
+            echo "### agent-build-reuse Restore (${STATUS_ICON})"
+            echo ""
+            echo "| Build System | Match Mode | Checkpoint | Artifacts | Signature | Restore Duration | Reason |"
+            echo "| --- | --- | --- | ---: | --- | ---: | --- |"
+            echo "| \`${INPUT_BUILD_SYSTEM}\` | \`${MATCH_MODE:-MISS}\` | \`${CP_ID:-none}\` | \`${ARTIFACTS:-0}\` | ${SIG_MODE} | **${DURATION_MS} ms** | \`${REASON:-UNKNOWN}\` |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
