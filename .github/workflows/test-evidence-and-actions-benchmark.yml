@@ -151,11 +151,11 @@ jobs:
 
           cd repo-src
           # Warm compile once so we measure pure :test execution savings
-          ./gradlew :abr-core:testClasses --no-daemon --no-build-cache >/dev/null
+          ./gradlew :gradle-integration:testClasses --no-daemon --no-build-cache >/dev/null
 
-          # 1. Clean :abr-core:test (rerun-tasks)
+          # 1. Clean :gradle-integration:test (rerun-tasks)
           T0=$(now_ms)
-          ./gradlew :abr-core:test --rerun-tasks --no-daemon --no-build-cache >/tmp/gradle-test-full.log 2>&1
+          ./gradlew :gradle-integration:test --rerun --no-daemon --no-build-cache >/tmp/gradle-test-full.log 2>&1
           T1=$(now_ms)
           FULL_MS=$((T1 - T0))
 
@@ -163,8 +163,8 @@ jobs:
           "$BIN" test-evidence capture \
             --repo "bench/gradle-te" \
             --namespace "te" \
-            --task ":abr-core:test" \
-            --junit-dir abr-core/build/test-results/test \
+            --task ":gradle-integration:test" \
+            --junit-dir gradle-integration/build/test-results/test \
             --context "jvm-21" \
             --env "linux-amd64" \
             --signing-private-key "${{ steps.setup.outputs.priv_key }}" \
@@ -175,7 +175,7 @@ jobs:
           "$BIN" test-evidence export-init-script \
             --repo "bench/gradle-te" \
             --namespace "te" \
-            --task ":abr-core:test" \
+            --task ":gradle-integration:test" \
             --in /tmp/gradle-evidence.json \
             --context "jvm-21" \
             --env "linux-amd64" \
@@ -183,11 +183,11 @@ jobs:
             --out /tmp/abr-skip.init.gradle.kts
           E1=$(now_ms)
 
-          # 4. Run :abr-core:test with init script (reusing verified classes)
+          # 4. Run :gradle-integration:test with init script (reusing verified classes)
           S0=$(now_ms)
-          ./gradlew :abr-core:test --rerun-tasks --no-daemon --no-build-cache --init-script /tmp/abr-skip.init.gradle.kts >/tmp/gradle-test-skip.log 2>&1
+          ./gradlew :gradle-integration:test --rerun --no-daemon --no-build-cache --init-script /tmp/abr-skip.init.gradle.kts >/tmp/gradle-test-skip.log 2>&1
           S1=$(now_ms)
-          echo "TE_GRADLE_CORE fullMs=${FULL_MS} exportMs=$((E1 - E0)) skipMs=$((S1 - S0))"
+          echo "TE_GRADLE_INTEGRATION fullMs=${FULL_MS} exportMs=$((E1 - E0)) skipMs=$((S1 - S0))"
 
       - name: Prepare CMake/Ninja workspace for live publish-checkpoint -> restore-checkpoint Action E2E
         run: |
