@@ -457,7 +457,7 @@
       },
       facts: [
         "<strong>Why plain <code>actions/cache</code> fails <code>llbuild</code>:</strong> Fresh <code>git clone</code> timestamps make every <code>.swift</code> file look newer than <code>build.db</code>, forcing <code>100%</code> recompilation on <code>swift-syntax</code>, <code>lottie-ios</code>, and <code>SwiftFormat</code>. <code>agent-build-reuse</code> normalizes Git source mtimes and preserves output mtimes, <code>+x</code> bits, and relative symlinks.",
-        "<strong>Controlled same-VM Xcode 26 comparison (Run #49709689547):</strong> On <code>airbnb/lottie-ios</code> iOS Simulator, ABR achieved the fastest <code>xcodebuild</code> build phase (<strong>32.7 s</strong> vs <strong>38.9 s</strong> Xcode 26 Compilation Cache vs <strong>66.8 s</strong> Clean; <strong>3/604</strong> compiles). Apple <code>test-evidence</code> (<code>--skip</code> / <code>-skip-testing:</code>) also verified <strong>0</strong> tests run after skip.",
+        "<strong>Stacked ABR + Xcode 26 Compilation Cache (Run #49751679630):</strong> With 16 file-level shards, <code>flate.BestSpeed</code>, pruned <code>SourcePackages/repositories/</code> (<code>-28%</code> compressed size), and <code>--include-compilation-cache</code>, <code>airbnb/lottie-ios</code> hit <strong>42.3 s</strong> total (<strong>31.7 s</strong> <code>xcodebuild</code>, <strong>3/604</strong> compiles) — <strong>beating standalone Xcode 26 Compilation Cache (47.3 s / 46.0 s build) by 5.0 s</strong> on the exact same VM, and cutting <code>+1 Swift edit</code> builds by <strong>-14.0 s</strong> (<code>lottie-ios</code>) and <strong>-10.9 s</strong> (<code>SwiftFormat</code>).",
         "<strong>100-Module Swift Scale (1,200 files):</strong> Restored 8,373 files in <strong>3.86 s</strong> for <strong>0 / 569 compiles</strong> (<strong>14.5 s</strong> exact, <strong>11.4 s</strong> +1 edit vs <strong>39.9 s</strong> clean and <strong>34.4 s</strong> naive cache)."
       ]
     },
@@ -766,14 +766,14 @@ agent-build-reuse project-state capture \\
             "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | jq -r .value)
           echo "::add-mask::$JWT" && echo "jwt=$JWT" >> "$GITHUB_OUTPUT"
 
-      - name: Restore verified checkpoint (fail-open, prebuilt v0.4.0 CLI)
+      - name: Restore verified checkpoint (fail-open, prebuilt v0.4.1 CLI)
         uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
         with:
           server-url: \${{ vars.ABR_SERVER_URL }}
           ci-read-token: \${{ steps.oidc.outputs.jwt }}
           signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
           working-directory: /tmp/abr-workspace/app
-          cli-version: v0.4.0
+          cli-version: v0.4.1
           profile: incremental-experimental
           allow-experimental-history: "true"
           fallback-ancestors: "5"
@@ -784,13 +784,13 @@ agent-build-reuse project-state capture \\
     },
     xcode: {
       filename: ".github/workflows/ios-macos-ci.yml",
-      code: `# Producer (coding agent): normalize Git mtimes before building, then capture DerivedData
+      code: `# Producer (coding agent): normalize Git mtimes, build with Xcode 26 Compilation Cache, capture stacked shards
 agent-build-reuse xcode normalize-mtimes
-xcodebuild -scheme App -destination 'platform=macOS' -derivedDataPath .abr-derived-data build
+xcodebuild -scheme App -destination 'platform=macOS' -derivedDataPath .abr-derived-data COMPILATION_CACHE_ENABLE_CACHING=YES build
 agent-build-reuse project-state capture \\
   --repo your-org/your-apple-repo --profile outputs-only \\
-  --auto-discover-xcode --derived-data-path .abr-derived-data \\
-  --bundle-shards 8 --remote gs://your-abr-bucket/cache \\
+  --auto-discover-xcode --derived-data-path .abr-derived-data --include-compilation-cache \\
+  --bundle-shards 16 --remote gs://your-abr-bucket/cache \\
   --publish-checkpoint --bind-commit HEAD
 
 # CI Consumer (GitHub Actions macos-latest): restore verified checkpoint (fail-open)
@@ -799,7 +799,7 @@ agent-build-reuse project-state capture \\
 #     server-url: gs://your-abr-bucket/cache
 #     signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
 #     working-directory: /tmp/abr-workspace/app
-#     cli-version: v0.4.0
+#     cli-version: v0.4.1
 #     build-system: xcode
 #     normalize-git-mtimes: "true"
 #     fallback-ancestors: "5"`

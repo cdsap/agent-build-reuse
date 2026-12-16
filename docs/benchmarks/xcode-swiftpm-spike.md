@@ -49,6 +49,34 @@ To eliminate `macos-26-arm64` cross-VM host CPU variance completely, all 5 scena
 
 - **Live `macos-latest` Apple `test-evidence` E2E (`Run 49709689547`):** `swift test --parallel --xunit-output test-results.xml` → `agent-build-reuse test-evidence capture` (`3/3` signed suites) → `export-apple-skip-args` (`-skip-testing:CalcTests/AlphaTests ...` & `--skip CalcTests.AlphaTests ...`) → `swift test --parallel $SWIFT_FLAGS` verified **`0` tests executed** after skip.
 
+### 1.4 Stacked ABR + Xcode 26 Compilation Cache & File-Level Parallel Sharding (`v0.4.1`, [Run `49751679630`](https://github.com/cdsap/agent-build-reuse/actions/runs/49751679630))
+
+In [PR #153](https://github.com/cdsap/agent-build-reuse/pull/153), we shipped three targeted optimizations for Xcode/SwiftPM/Rust workloads:
+1. **File-level LPT parallel sharding (`--bundle-shards 16`) + `flate.BestSpeed`:** Single-root build trees (`DerivedData`, `.build`, `target/`) are now split at file granularity across all 16 parallel shards (`SplitRoot: true`) with shared-staging fail-closed atomic restore — cutting `lottie-ios` capture to **`4.03 s`** (`4.80 s` stacked) and `SwiftFormat` capture to **`0.40 s`** (`0.96 s` stacked).
+2. **`SourcePackages/repositories/` pruning:** Excludes redundant bare Git mirrors inside `DerivedData` once `SourcePackages/checkouts/` exists, reducing `airbnb/lottie-ios` outputs-only payload from `649.3 MB → 534.2 MB` uncompressed (`-17.7%`) and **`327.7 MB → 236.0 MB` compressed (`-28.0%`)**.
+3. **Stacked Xcode 26 Compilation Cache (`--include-compilation-cache`):** Captures `DerivedData/CompilationCache.noindex` alongside `Build/Products`, `Build/Intermediates.noindex`, and `SourcePackages` so `llbuild` skips unchanged targets **and** LLVM CAS accelerates `SwiftEmitModule`, Explicit Modules, and `+1 Swift edit` rebuilds.
+
+Controlled same-VM 7-scenario comparison on `macos-26-arm64` ([Run `49751679630`](https://github.com/cdsap/agent-build-reuse/actions/runs/49751679630), `3/3` jobs green):
+
+| Project & Scenario (Exact Same `macos-26-arm64` VM) | Restore / Setup | `xcodebuild` | **Total Wall Time** | Swift Compiles | Speedup vs Clean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`airbnb/lottie-ios`** (`4.6.1`, iOS Simulator `arm64`) — Clean CI | `0.00 s` | `67.62 s` | **`67.62 s`** | `604` | `1.00×` |
+| `airbnb/lottie-ios` — Naive Cache (no `mtime` norm) | `4.87 s` | `49.86 s` | `54.73 s` | `604` | `1.24×` |
+| `airbnb/lottie-ios` — **Xcode 26 Compilation Cache (standalone)** | `1.31 s` (APFS `cp -R`) | `46.03 s` | `47.34 s` | `604` | `1.43×` |
+| `airbnb/lottie-ios` — ABR Outputs-Only Exact (16 shards) | `8.19 s` | `44.08 s` | `52.26 s` | **`3 / 604`** | `1.29×` |
+| `airbnb/lottie-ios` — ABR Outputs-Only +1 Swift Edit (`LottieLogger.swift`) | `8.05 s` | `57.16 s` | `65.20 s` | `120 / 604` | `1.04×` |
+| `airbnb/lottie-ios` — **ABR Stacked (`--include-compilation-cache`, Exact)** | `10.67 s` | **`31.67 s`** | **`42.33 s`** | **`3 / 604`** (`99.5%`) | **`1.60×` (`-5.0 s` vs Xcode Cache!)** |
+| `airbnb/lottie-ios` — **ABR Stacked (`--include-compilation-cache`, +1 Edit)** | `10.17 s` | **`41.04 s`** | **`51.20 s`** | `120 / 604` | **`1.32×` (`-14.0 s` vs unstacked!)** |
+| **`nicklockwood/SwiftFormat`** (`0.64.8`, macOS `.xcodeproj`) — Clean CI | `0.00 s` | `61.46 s` | **`61.46 s`** | `206` | `1.00×` |
+| `nicklockwood/SwiftFormat` — Naive Cache (no `mtime` norm) | `1.13 s` | `36.31 s` | `37.44 s` | `206` | `1.64×` |
+| `nicklockwood/SwiftFormat` — **Xcode 26 Compilation Cache (standalone)** | `0.46 s` (APFS `cp -R`) | `18.86 s` | **`19.32 s`** | `206` | **`3.18×`** |
+| `nicklockwood/SwiftFormat` — ABR Outputs-Only Exact (16 shards) | `1.83 s` | `22.42 s` | `24.25 s` | **`2 / 206`** | `2.53×` |
+| `nicklockwood/SwiftFormat` — ABR Outputs-Only +1 Swift Edit | `1.73 s` | `34.65 s` | `36.37 s` | `7 / 206` | `1.69×` |
+| `nicklockwood/SwiftFormat` — **ABR Stacked (`--include-compilation-cache`, Exact)** | `4.18 s` | **`18.60 s`** | **`22.78 s`** | **`2 / 206`** (`99.0%`) | **`2.70×` (fastest build phase!)** |
+| `nicklockwood/SwiftFormat` — **ABR Stacked (`--include-compilation-cache`, +1 Edit)** | `2.35 s` | **`23.14 s`** | **`25.49 s`** | `7 / 206` | **`2.41×` (`-10.9 s` vs unstacked!)** |
+
+> **Takeaway:** Stacking ABR with `--include-compilation-cache` gets the best of both worlds: on `airbnb/lottie-ios`, ABR Stacked (`42.33 s` total, **`31.67 s` `xcodebuild`**) **beat standalone Xcode 26 Compilation Cache (`47.34 s` total, `46.03 s` `xcodebuild`) by `5.01 s` (`10.6%` faster total, `31.2%` faster build)** even against local APFS `cp -R` restore, and slashed `+1 Swift edit` rebuilds by **`-14.0 s`** (`lottie-ios`) and **`-10.9 s`** (`SwiftFormat`). On `SwiftFormat`, ABR Stacked also achieved the fastest `xcodebuild` phase (`18.60 s` vs `18.86 s` standalone Compilation Cache).
+
 ---
 
 ## 2. Earlier Validation Runs (25-Module Fixture on `macos-latest` & Local Apple Silicon)
