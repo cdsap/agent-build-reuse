@@ -2,7 +2,7 @@
 
 **Live interactive site & recorded demos:** [`https://cdsap.github.io/agent-build-reuse/`](https://cdsap.github.io/agent-build-reuse/)
 
-Reuse coding-agent Gradle build work in CI by capturing validated source state, promoting relevant native Gradle Build Cache entries, and (where safe and beneficial) transferring project outputs and compatible incremental execution state.
+Reuse coding-agent Gradle, Xcode, and SwiftPM build work in CI by capturing validated source state, promoting relevant native Build Cache entries, and (where safe and beneficial) transferring signed project outputs and compatible incremental execution state.
 
 Reference implementation for test-class attestation reuse: [`cdsap/agent-test-reuse`](https://github.com/cdsap/agent-test-reuse).
 
@@ -49,6 +49,16 @@ Validated end-to-end across ephemeral GCP Cloud Run v2 + GCS stacks (`us-central
 | **200-module JVM — Batched Gzip CAS** (`24,434` files → `11,093` unique blobs, `3,229` cross-run dedup) ([Run `49190886797`](https://github.com/cdsap/agent-build-reuse/actions/runs/49190886797)) | `122.8 s` | `97.6 s` (`406 EX / 202 FC`) | **`77.9 s`** (**-36.6%** vs clean, **-20.2%** vs HTTP cache) | `13.5 s` 1st / **`1.73 s`** 2nd dedup / **`10.6 s`** restore | **`76.0 s`** (**-38.1%** vs clean) | **`0 EX / 809 UTD`** / `15 EX / 794 UTD` |
 
 > **Real-world Android & scale takeaways:** On Google's open-source **`android/nowinandroid`** (`:app:assembleDemoDebug`, `551` actionable tasks, native Configuration Cache + Isolated Projects), stacking `agent-build-reuse` on top of `setup-gradle@v6` turns **`549/551` tasks (`99.6%`) `UP-TO-DATE`** (eliminating the `234` non-cacheable Android packaging/DEX/resource tasks that both remote `HttpBuildCache` and `setup-gradle@v6`'s local `~/.gradle/caches/build-cache-1` cache must still re-run). Total CI time drops from **`150.7 s` → `25.8 s`** (**`-82.9%` / `5.8×` vs clean**, **`-25.0%` vs `34.4 s` remote `HttpBuildCache`**, and **`-16.8%` vs `31.0 s` `setup-gradle@v6` local build cache** [`3.22 s` GH Cache restore + `27.8 s` Gradle, `207 MB` in GH Cache vs `84.9 MiB` in GCS]). On the **PR merge + 1 Kotlin edit** workload (`SettingsViewModel.kt`), ABR finishes in **`50.6 s`** (`19 EX / 532 UTD`) vs **`59.1 s`** (`4.11 s` restore + `55.0 s` Gradle, `244 EX / 307 FC`) with `setup-gradle@v6` local build cache (**`-14.5%`**). On synthetic multi-module JVM scale tests, `--bundle-shards 16` restores **120 modules (`14,757` files) in `0.92 s`** (`26.0 s` total, **-61.1% vs clean**) and **200 modules (`24,434` files, `128.3 MB`) in `1.97 s`** (`46.9 s` total, **-56.0% vs clean / -57.3% vs warm HTTP cache**).
+
+### Apple Silicon Xcode & SwiftPM Build Reuse ([Full Report](docs/benchmarks/xcode-swiftpm-spike.md))
+
+Validated across **3 separate fresh GitHub Actions `macos-latest` (`macos-26-arm64`, `Xcode 26.6 / 17F113`, `Swift 6.3.3`) VMs** ([Run `49687306748`](https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748), `25` Swift library modules + dynamic `DynKit` + `SwiftApp`, `301` `.swift` files) and on warm local Apple Silicon, preserving output `mtime`s, `+x` executable bits, and safe workspace-internal relative symlinks (`.build/debug -> arm64-apple-macosx/debug`, `.framework` bundles) with Git `mtime` normalization (`agent-build-reuse xcode normalize-mtimes`):
+
+| Environment & Build System | Clean Compilations | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 Swift Edit (`ANCESTOR_FALLBACK`) | Payload (Uncompressed → Compressed) |
+|---|---:|---|---|---|
+| **Live `macos-latest` — `xcodebuild`** ([Run `49687306748`](https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748)) | `428` compiles | **`0 / 428` compiles (`100.0%` skipped)** · `** BUILD SUCCEEDED **` | **`5 / 428` compiles (`98.8%` skipped)** · `1.17 s` restore | `2,515` files (`19.9 MB → 5.00 MB`) |
+| **Live `macos-latest` — `swift build`** ([Run `49687306748`](https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748)) | `147` compiles (`6.16 s` build / `13.82 s` wall) | **`0 / 147` compiles (`100.0%` skipped)** · `2.14 s` build · `test -L .build/debug` ✅ | **`2 / 147` compiles (`98.6%` skipped)** · **`8.15 s` total (`-41.0%`)** | `2,148` files (`13.0 MB → 4.29 MB`) |
+| **Local Apple Silicon — `swift build`** (warm host, `git clone`) | `233` compiles (`21.22 s`) | **`0 / 233` compiles** · **`2.49 s` total (`-88.3%` / `8.5×`)** | **`2 / 233` compiles** · **`2.24 s` total (`-89.4%` / `9.5×`)** | `2,143` files (`29.4 MB → 9.8 MB`) |
 
 ## Build the Native Go Binaries
 
@@ -99,7 +109,7 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 - [Live GCP Cloud Run + GCS + GitHub Actions E2E Report (`android/nowinandroid` & 200-Module Scale)](docs/benchmarks/live-gcp-github-actions-e2e.md)
 - [Path-Relocation & Workspace-Path Analysis (Gradle 9.x)](docs/benchmarks/path-relocation-analysis.md)
 - [Multi-Commit Coding-Agent Session Benchmark (10 Commits: Archive vs CAS)](docs/benchmarks/multi-commit-session-benchmark.md)
-- [Xcode & SwiftPM Build Reuse Spike Report (Apple Silicon `llbuild`)](docs/benchmarks/xcode-swiftpm-spike.md)
+- [Xcode & SwiftPM Build Reuse Report (Apple Silicon `llbuild` GA)](docs/benchmarks/xcode-swiftpm-spike.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
 
 ## Development & Validation
