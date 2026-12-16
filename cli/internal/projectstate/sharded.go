@@ -333,6 +333,9 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		if !isSubPath(wsAbs, target) {
 			return 0, 0, "OWNED_ROOT_ESCAPES_WORKSPACE: " + lp
 		}
+		if reason := symlinkParentReason(wsAbs, lp); reason != "" {
+			return 0, 0, reason
+		}
 		cleanRoots = append(cleanRoots, lp)
 	}
 
@@ -363,6 +366,11 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		return false
 	}
 
+	links, reason := zipSymlinks(zr.File, cleanRoots, maxBytes)
+	if reason != "" {
+		return 0, 0, reason
+	}
+
 	var fileCount int
 	var totalUncompressed int64
 	for _, f := range zr.File {
@@ -385,6 +393,14 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		}
 		if !isUnderOwned(cleanName) {
 			return 0, 0, "OUTSIDE_OWNED_ROOT: " + cleanName
+		}
+		if target, ok := links[cleanName]; ok {
+			totalUncompressed += int64(len(target))
+			if totalUncompressed > maxBytes {
+				return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
+			}
+			fileCount++
+			continue
 		}
 		stagedDest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(cleanName)))
 		if !isSubPath(stagingRoot, stagedDest) {
@@ -431,6 +447,10 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		fileCount++
 	}
 
+	if reason := installSymlinks(stagingRoot, cleanRoots, links); reason != "" {
+		return 0, 0, reason
+	}
+
 	// 3. Transactionally install each declared root onto the workspace filesystem (O(1) rename).
 	for _, r := range cleanRoots {
 		ownedTarget := filepath.Clean(filepath.Join(wsAbs, filepath.FromSlash(r)))
@@ -465,20 +485,7 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 	var files int
 	var uncompressed int64
 	for _, targetPath := range targetPaths {
-		var paths []string
-		err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && d.Name() == ".git" {
-				return filepath.SkipDir
-			}
-			if d.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			paths = append(paths, p)
-			return nil
-		})
+		paths, links, err := scanCapturePaths(wsAbs, targetPath)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -494,10 +501,27 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 				continue
 			}
 			info, err := os.Lstat(p)
-			if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			if err != nil {
 				continue
 			}
-			if info.IsDir() {
+			if info.Mode()&os.ModeSymlink != 0 {
+				hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
+				hdr.SetMode(os.ModeSymlink | 0o777)
+				w, err := zw.CreateHeader(hdr)
+				if err != nil {
+					return nil, 0, 0, err
+				}
+				target, ok := links[rel]
+				if !ok {
+					return nil, 0, 0, fmt.Errorf("%s", unsafeSymlink(rel))
+				}
+				n, err := io.WriteString(w, target)
+				if err != nil {
+					return nil, 0, 0, err
+				}
+				files++
+				uncompressed += int64(n)
+			} else if info.IsDir() {
 				hdr := &zip.FileHeader{Name: rel + "/", Method: zip.Deflate}
 				if preserveMtimes {
 					hdr.Modified = info.ModTime().UTC()

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -517,20 +516,7 @@ func hashFileStreaming(path string) (string, int64, error) {
 }
 
 func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]CASFileEntry, map[string]scannedFileMeta, error) {
-	var paths []string
-	err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if d.Type()&os.ModeSymlink != 0 || d.IsDir() {
-			return nil
-		}
-		paths = append(paths, p)
-		return nil
-	})
+	paths, links, err := scanCapturePaths(wsAbs, targetPath)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -545,6 +531,10 @@ func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, prese
 		}
 		rel = filepath.ToSlash(rel)
 		if isExcludedFile(rel, isHistoryRoot, excludeKotlinIc) {
+			continue
+		}
+		if target, ok := links[rel]; ok {
+			entries = append(entries, CASFileEntry{Path: rel, SymlinkTarget: target})
 			continue
 		}
 		info, err := os.Lstat(p)

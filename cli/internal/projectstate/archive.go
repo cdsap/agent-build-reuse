@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -333,12 +332,17 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		return 0, 0, "ARCHIVE_CORRUPT: " + err.Error()
 	}
 
-	var fileCount int
-	var totalUncompressed int64
-
 	if len(zr.File) > a.Limits.MaxEntriesPerArtifact {
 		return 0, 0, "ARCHIVE_ENTRY_LIMIT_EXCEEDED"
 	}
+
+	links, reason := zipSymlinks(zr.File, []string{ownedLogicalRoot}, a.Limits.MaxUncompressedBytesPerArtifact)
+	if reason != "" {
+		return 0, 0, reason
+	}
+
+	var fileCount int
+	var totalUncompressed int64
 
 	for _, f := range zr.File {
 		rawName := f.Name
@@ -357,6 +361,14 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		}
 		if cleanName != ownedLogicalRoot && !strings.HasPrefix(cleanName, ownedLogicalRoot+"/") {
 			return 0, 0, fmt.Sprintf("OUTSIDE_OWNED_ROOT: %s not under %s", cleanName, ownedLogicalRoot)
+		}
+		if target, ok := links[cleanName]; ok {
+			totalUncompressed += int64(len(target))
+			if totalUncompressed > a.Limits.MaxUncompressedBytesPerArtifact {
+				return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
+			}
+			fileCount++
+			continue
 		}
 		stagedDest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(cleanName)))
 		if !isSubPath(stagingRoot, stagedDest) {
@@ -403,6 +415,10 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		fileCount++
 	}
 
+	if reason := installSymlinks(stagingRoot, []string{ownedLogicalRoot}, links); reason != "" {
+		return 0, 0, reason
+	}
+
 	if reject := installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, ownedTarget); reject != "" {
 		return 0, 0, reject
 	}
@@ -421,12 +437,15 @@ func validateCaptureRoot(wsAbs, rawLogical, profile string, req CaptureRequest) 
 	if !isSubPath(wsAbs, tp) {
 		return lp, "", false, false, "ESCAPES_WORKSPACE"
 	}
+	if reason := symlinkParentReason(wsAbs, lp); reason != "" {
+		return lp, "", false, false, reason
+	}
 	info, err := os.Lstat(tp)
 	if err != nil {
 		return lp, "", false, false, "NOT_FOUND"
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return lp, "", false, false, "SYMLINK_REJECTED"
+		return lp, "", false, false, unsafeSymlink(lp)
 	}
 	isHist = isGradleHistoryPath(lp)
 	if isHist && profile != ProfileIncrementalExperimental {
@@ -446,6 +465,9 @@ func validateCaptureRoot(wsAbs, rawLogical, profile string, req CaptureRequest) 
 }
 
 func installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, ownedTarget string) string {
+	if reason := symlinkParentReason(wsAbs, ownedLogicalRoot); reason != "" {
+		return reason
+	}
 	backupDir, cleanupBackup, err := workspaceTempDir(wsAbs, "abr-state-backup-*")
 	if err != nil {
 		return "BACKUP_DIR_ERROR: " + err.Error()
@@ -486,20 +508,7 @@ func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, pre
 	var files int
 	var uncompressed int64
 
-	var paths []string
-	err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		paths = append(paths, p)
-		return nil
-	})
+	paths, links, err := scanCapturePaths(wsAbs, targetPath)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -515,10 +524,27 @@ func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, pre
 			continue
 		}
 		info, err := os.Lstat(p)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil {
 			continue
 		}
-		if info.IsDir() {
+		if info.Mode()&os.ModeSymlink != 0 {
+			hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
+			hdr.SetMode(os.ModeSymlink | 0o777)
+			w, err := zw.CreateHeader(hdr)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			target, ok := links[rel]
+			if !ok {
+				return nil, 0, 0, fmt.Errorf("%s", unsafeSymlink(rel))
+			}
+			n, err := io.WriteString(w, target)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			files++
+			uncompressed += int64(n)
+		} else if info.IsDir() {
 			hdr := &zip.FileHeader{Name: rel + "/", Method: zip.Deflate}
 			if preserveMtimes {
 				hdr.Modified = info.ModTime().UTC()

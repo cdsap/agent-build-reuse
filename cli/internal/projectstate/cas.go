@@ -18,8 +18,9 @@ const (
 	casBatchWorkerConcurrency = 8
 )
 
-// CASFileEntry describes one regular file stored by SHA-256 content digest.
+// CASFileEntry describes a regular file blob or a relative symlink.
 type CASFileEntry struct {
+	SymlinkTarget   string `json:"symlinkTarget,omitempty"`
 	Path            string `json:"path"`
 	BlobDigest      string `json:"blobDigest"`
 	SizeBytes       int64  `json:"sizeBytes"`
