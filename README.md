@@ -61,7 +61,7 @@ Validated across **12 separate fresh GitHub Actions `macos-latest` (`macos-26-ar
 | **`airbnb/lottie-ios` (`4.6.1`, `Lottie.xcworkspace` iOS Simulator)** | `604` compiles (`112.0 s` prod / `44.8 s` fast VM) | **`604 / 604` compiles (`0%` saved!)** | **`3 / 604` compiles (`99.5%` skipped)** (`59.9 s`, `-46.5%` vs prod) | **`120 / 604` compiles (`80.1%` skipped)** (`42.3 s`) | `4,556` files (`649.3 MB → 327.7 MB`) |
 | **`nicklockwood/SwiftFormat` (`0.64.8`, `SwiftFormat.xcodeproj` macOS)** | `206` compiles (`105.5 s` `SwiftCompile` CPU) | **`206 / 206` compiles (`0%` saved!)** | **`2 / 206` compiles (`99.0%` skipped; `SwiftCompile` `0.0 s`!)** | **`7 / 206` compiles (`96.6%` skipped; `SwiftCompile` `4.2 s`)** | `1,082` files (`49.6 MB → 15.5 MB`, `2.5×` smaller than tar) |
 
-> **Controlled same-VM Xcode 26 comparison ([Run `49709689547`](https://github.com/cdsap/agent-build-reuse/actions/runs/49709689547)):** On the exact same `macos-26-arm64` VM, `airbnb/lottie-ios` iOS Simulator dropped from `66.84 s` Clean → `39.70 s` Xcode 26 Native Compilation Cache (`38.90 s` build) vs **`41.08 s` ABR Exact (`32.68 s` `xcodebuild` — fastest build phase, `3/604` compiles)**. Apple `test-evidence` (`export-apple-skip-args`) was also verified live on `macos-latest` (`0` executed tests after `--skip`).
+> **Controlled same-VM Xcode 26 Stacked Comparison ([Run `49751679630`](https://github.com/cdsap/agent-build-reuse/actions/runs/49751679630)):** With file-level 16-shard parallelism, `flate.BestSpeed`, `SourcePackages/repositories/` pruning (`-28%` compressed payload), and stacked `--include-compilation-cache`, **`airbnb/lottie-ios` iOS Simulator hit `42.33 s` total (`31.67 s` `xcodebuild`, `3/604` compiles) — beating standalone Xcode 26 Compilation Cache (`47.34 s` total, `46.03 s` `xcodebuild`) by `5.0 s` on the exact same `macos-26-arm64` VM**, and cutting `+1 Swift edit` rebuilds by **`-14.0 s`** (`lottie-ios`) and **`-10.9 s`** (`SwiftFormat`, where stacked `xcodebuild` reached **`18.60 s`** vs `18.86 s` standalone Compilation Cache). Apple `test-evidence` (`export-apple-skip-args`) was also verified live on `macos-latest` (`0` executed tests after `--skip`).
 
 ### Rust (`cargo` / `target/`) Real-World Benchmarks ([Full Report](docs/benchmarks/rust-cargo-benchmarks.md))
 
@@ -86,7 +86,7 @@ brew install agent-build-reuse
   with:
     server-url: ${{ vars.ABR_SERVER_URL }} # or gs://bucket/prefix / s3://bucket/prefix
     build-system: gradle # gradle | xcode | swiftpm | rust
-    cli-version: v0.4.0
+    cli-version: v0.4.1
 ```
 
 ### Build the Native Go Binaries from Source
