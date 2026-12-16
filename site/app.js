@@ -168,6 +168,51 @@
           winner: false
         }
       ]
+    },
+    swiftpm: {
+      meta: "Apple Silicon · 25 Swift Modules + SwiftApp · 301 .swift files · Swift 6.3.3",
+      axisMax: 24,
+      ticks: ["0s", "4s", "8s", "12s", "16s", "20s", "24s"],
+      speedupFactor: 4.5,
+      buildVerb: "running swift build…",
+      lanes: [
+        {
+          id: "abr-pr",
+          title: "ABR +1 Swift Edit (ANCESTOR_FALLBACK)",
+          tag: "9.5× faster · 2 / 233 compiles",
+          tagCls: "tag-pine",
+          cls: "abr",
+          restoreSec: 0.71,
+          totalSec: 2.24,
+          finalStatus: "2 compiled · 231 skipped",
+          sub: "0.71s restore + mtime norm + 1.52s incremental build",
+          winner: true
+        },
+        {
+          id: "abr",
+          title: "ABR Exact-Commit Restore (llbuild)",
+          tag: "8.5× faster · 0 / 233 compiles",
+          tagCls: "tag-pine",
+          cls: "abr",
+          restoreSec: 0.67,
+          totalSec: 2.49,
+          finalStatus: "0 compiled · 233 skipped",
+          sub: "0.67s restore (.build/debug symlink + +x preserved)",
+          winner: true
+        },
+        {
+          id: "clean",
+          title: "Clean swift build (fresh git clone)",
+          tag: "Baseline",
+          tagCls: "tag-rust",
+          cls: "clean",
+          restoreSec: 0,
+          totalSec: 21.22,
+          finalStatus: "233 compiled · 0 skipped",
+          sub: "Full 25-module + SwiftApp compilation from scratch",
+          winner: false
+        }
+      ]
     }
   };
 
@@ -251,7 +296,7 @@
           } else if (l.restoreSec > 0 && cur < l.restoreSec) {
             statEl.textContent = l.id === "local" ? "restoring cache…" : "restoring shards…";
           } else {
-            statEl.textContent = "running Gradle…";
+            statEl.textContent = ds.buildVerb || "running Gradle…";
           }
         }
       });
@@ -548,19 +593,19 @@
       src: "videos/build-race-nowinandroid.webm",
       poster: "videos/build-race-nowinandroid.png",
       urlLabel: "shot-scraper · videos/build-race-nowinandroid.webm",
-      desc: "Live android/nowinandroid build timeline (150.7 s → 25.8 s) and direct GCS V4 Signed URL architecture flow."
+      desc: "Live android/nowinandroid (150.7 s → 25.8 s) and Apple Silicon SwiftPM (21.2 s → 2.5 s) timelines plus architecture flow."
     },
     benchmarks: {
       src: "videos/benchmark-explorer.webm",
       poster: "videos/benchmark-explorer.png",
       urlLabel: "shot-scraper · videos/benchmark-explorer.webm",
-      desc: "Interactive comparison across android/nowinandroid, 200-module JVM, 120-module JVM, and CAS scale evolution."
+      desc: "Interactive comparison across android/nowinandroid, 200-module JVM, 120-module JVM, live macos-latest Xcode/SwiftPM, and CAS evolution."
     },
     quickstart: {
       src: "videos/quickstart-workflow.webm",
       poster: "videos/quickstart-workflow.png",
       urlLabel: "shot-scraper · videos/quickstart-workflow.webm",
-      desc: "3-step deployment, agent capture, keyless GitHub Actions OIDC restore, and PR merge ancestor fallback logs."
+      desc: "One-command init, serverless gs:///s3:// backends, Gradle OIDC restore, and verified macos-latest Xcode/SwiftPM logs."
     }
   };
 
@@ -590,6 +635,24 @@
   // 5. Quickstart Code + Verified Log Replay
   // ---------------------------------------------------------------------------
   const QUICKSTART_TABS = {
+    init: {
+      filename: "quick-init-serverless.sh",
+      code: `# Auto-detect Gradle, Android, Xcode, or SwiftPM & scaffold CI + AGENTS.md
+# Works with serverless gs:// or s3:// buckets (zero Cloud Run server needed!)
+agent-build-reuse init \\
+  --remote gs://your-abr-bucket/cache \\
+  --write-ci \\
+  --write-agent-guide \\
+  --install-hooks
+
+# Or target an AWS S3 / R2 / MinIO bucket (pure-Go SigV4, zero SDK deps):
+agent-build-reuse init \\
+  --remote s3://your-abr-bucket/cache \\
+  --write-ci --write-agent-guide
+
+# Preview planned files without writing anything:
+agent-build-reuse init --remote gs://your-abr-bucket/cache --dry-run`
+    },
     gcp: {
       filename: "deploy-ephemeral-gcp.sh",
       code: `# 1. Provision scale-to-zero Cloud Run v2 + GCS bucket + Secret Manager + IAM :signBlob
@@ -669,6 +732,28 @@ agent-build-reuse project-state capture \\
       - name: Run Gradle (stacked on setup-gradle -> up to 99.6% UP-TO-DATE)
         working-directory: /tmp/abr-workspace/app
         run: ./gradlew :app:assembleDemoDebug --no-daemon`
+    },
+    xcode: {
+      filename: ".github/workflows/ios-macos-ci.yml",
+      code: `# Producer (coding agent): normalize Git mtimes before building, then capture DerivedData
+agent-build-reuse xcode normalize-mtimes
+xcodebuild -scheme App -destination 'platform=macOS' -derivedDataPath .abr-derived-data build
+agent-build-reuse project-state capture \\
+  --repo your-org/your-apple-repo --profile outputs-only \\
+  --auto-discover-xcode --derived-data-path .abr-derived-data \\
+  --bundle-shards 8 --remote gs://your-abr-bucket/cache \\
+  --publish-checkpoint --bind-commit HEAD
+
+# CI Consumer (GitHub Actions macos-latest): restore verified checkpoint (fail-open)
+# - uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@main
+#   with:
+#     server-url: gs://your-abr-bucket/cache
+#     signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
+#     working-directory: /tmp/abr-workspace/app
+#     cli-version: v0.3.0
+#     build-system: xcode
+#     normalize-git-mtimes: "true"
+#     fallback-ancestors: "5"`
     }
   };
 
@@ -727,6 +812,17 @@ agent-build-reuse project-state capture \\
       { cls: "dim", text: "> Task :feature:settings:impl:compileDemoDebugKotlin (incremental)" },
       { cls: "ok", text: "BUILD SUCCESSFUL in 46s" },
       { cls: "ok", text: "551 actionable tasks: 19 executed, 532 up-to-date  (96.6% UP-TO-DATE, -66.4% vs clean)" }
+    ],
+    xcode: [
+      { cls: "cmd", text: "$ agent-build-reuse xcode info   # Live macos-26-arm64 (Run #49687306748)" },
+      { cls: "dim", text: "Host: os=darwin arch=arm64 · Xcode: version=26.6 build=17F113 · Swift: version=6.3.3" },
+      { cls: "cmd", text: "$ agent-build-reuse restore --build-system xcode --normalize-git-mtimes ..." },
+      { cls: "dim", text: "Normalized Git tracked file mtimes: 303 file(s) (llbuild build.db valid across VMs)" },
+      { cls: "ok", text: "CI restore: restored=true matchMode=EXACT_COMMIT artifacts=3 reason=RESTORED_OK" },
+      { cls: "cmd", text: "$ xcodebuild -scheme SwiftApp -destination 'platform=macOS' -derivedDataPath .abr-derived-data build" },
+      { cls: "ok", text: "** BUILD SUCCEEDED **   XCODE_COMPILES=0 / 428  (100.0% skipped)" },
+      { cls: "note", text: "PR +1 Swift edit (ANCESTOR_FALLBACK): XCODE_COMPILES=5 / 428 (98.8% skipped)" },
+      { cls: "ok", text: "SwiftPM exact: SPM_COMPILES=0 / 147 · test -L .build/debug OK · +x exec OK" }
     ]
   };
 
