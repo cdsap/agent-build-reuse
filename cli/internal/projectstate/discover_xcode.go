@@ -28,6 +28,12 @@ func DiscoverSwiftPMPaths(wsDir string) ([]string, error) {
 // DerivedData path (e.g. `.abr-derived-data` or `DerivedData`).
 // Deliberately excludes huge non-CI directories (Index.noindex, Logs, ModuleCache.noindex, Previews).
 func DiscoverXcodePaths(wsDir, derivedDataRel string) ([]string, error) {
+	return DiscoverXcodePathsWithOptions(wsDir, derivedDataRel, false)
+}
+
+// DiscoverXcodePathsWithOptions discovers reusable DerivedData directories and optionally includes
+// Xcode 26's native `CompilationCache.noindex` so ABR and Xcode's Compilation Cache can stack.
+func DiscoverXcodePathsWithOptions(wsDir, derivedDataRel string, includeCompilationCache bool) ([]string, error) {
 	wsAbs, err := filepath.Abs(wsDir)
 	if err != nil {
 		return nil, err
@@ -49,6 +55,9 @@ func DiscoverXcodePaths(wsDir, derivedDataRel string) ([]string, error) {
 		rel + "/Build/Products",
 		rel + "/Build/Intermediates.noindex",
 		rel + "/SourcePackages",
+	}
+	if includeCompilationCache {
+		candidates = append(candidates, rel+"/CompilationCache.noindex")
 	}
 	var out []string
 	for _, c := range candidates {

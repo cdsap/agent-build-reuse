@@ -516,6 +516,7 @@ func installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, owne
 func packPathToZip(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]byte, int, int64, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
+	registerFastDeflate(zw)
 	var files int
 	var uncompressed int64
 

@@ -145,4 +145,23 @@ func TestProtectedSourceRootAllowsSwiftPMAndXcodeOutputSubdirs(t *testing.T) {
 			t.Fatalf("expected sensitive/source path %q to be blocked as protected source root", p)
 		}
 	}
+
+	// Verify CompilationCache.noindex opt-in discovery and SourcePackages/repositories exclusion.
+	ws := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(ws, ".abr-derived-data", "Build", "Products"), 0o755)
+	_ = os.MkdirAll(filepath.Join(ws, ".abr-derived-data", "CompilationCache.noindex"), 0o755)
+	withoutCC, err := DiscoverXcodePathsWithOptions(ws, ".abr-derived-data", false)
+	if err != nil || len(withoutCC) != 1 {
+		t.Fatalf("expected 1 path without compilation cache, got %v err=%v", withoutCC, err)
+	}
+	withCC, err := DiscoverXcodePathsWithOptions(ws, ".abr-derived-data", true)
+	if err != nil || len(withCC) != 2 {
+		t.Fatalf("expected 2 paths with compilation cache, got %v err=%v", withCC, err)
+	}
+	if !isExcludedFile(".abr-derived-data/SourcePackages/repositories/swift-123/objects/pack/a.pack", false, false) {
+		t.Fatalf("expected SourcePackages/repositories to be excluded")
+	}
+	if isProtectedSourceRoot(".abr-derived-data/CompilationCache.noindex/src/cache.db") {
+		t.Fatalf("expected CompilationCache.noindex subdirs to be allowed")
+	}
 }

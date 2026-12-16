@@ -90,7 +90,8 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 		}
 		if cli.HasFlag(rest, "--auto-discover-xcode") {
 			ddRel := cli.FlagValueOr(rest, "--derived-data-path", ".abr-derived-data")
-			discovered, err := projectstate.DiscoverXcodePaths(workingDir, ddRel)
+			includeCompCache := cli.HasFlag(rest, "--include-compilation-cache")
+			discovered, err := projectstate.DiscoverXcodePathsWithOptions(workingDir, ddRel, includeCompCache)
 			if err != nil {
 				fmt.Fprintln(stderr, "Failed auto-discovering Xcode DerivedData paths:", err)
 				return 1

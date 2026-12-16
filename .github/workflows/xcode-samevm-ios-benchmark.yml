@@ -84,16 +84,31 @@ jobs:
           # Save naive tar.gz (simulating actions/cache without Git mtime normalization)
           tar -czf "${RUNNER_TEMP}/naive-dd.tar.gz" .abr-derived-data
 
-          # --- 0b. Warm Xcode 26 Native Compilation Cache separately ---
+          # --- 0b. Warm Xcode 26 Native Compilation Cache separately & capture ABR Stacked (--include-compilation-cache) ---
+          STORE_STACKED="${RUNNER_TEMP}/abr-store-stacked"
+          mkdir -p "$STORE_STACKED"
           clone_fresh
           cd "$WS"
+          "${RUNNER_TEMP}/agent-build-reuse" xcode normalize-mtimes
           eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=0 build" 2>&1 | tail -n 10
           if [[ -d "$WS/.abr-derived-data/CompilationCache.noindex" ]]; then
             cp -R "$WS/.abr-derived-data/CompilationCache.noindex" "$COMPCACHE/CompilationCache.noindex"
+            tar -czf "$COMPCACHE/compcache.tar.gz" -C "$WS/.abr-derived-data" CompilationCache.noindex
             echo "COMPCACHE_KB=$(du -sk "$COMPCACHE/CompilationCache.noindex" | awk '{print $1}')"
           else
             echo "COMPCACHE_KB=0"
           fi
+          "${RUNNER_TEMP}/agent-build-reuse" project-state capture \
+            --repo "samevm/${{ matrix.id }}" \
+            --namespace "xcode-stacked" \
+            --profile outputs-only \
+            --auto-discover-xcode \
+            --include-compilation-cache \
+            --derived-data-path ".abr-derived-data" \
+            --bundle-shards 16 \
+            --store-dir "$STORE_STACKED" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture-stacked.log
 
           # --- 1. Clean CI (same warm VM, fresh checkout, empty DerivedData) ---
           clone_fresh
@@ -188,6 +203,59 @@ jobs:
           ABR_PR_BUILD_MS=$((B1 - B0))
           ABR_PR_COMPILES=$(count_compiles /tmp/abr-pr.log)
           echo "SAMEVM_ABR_PR_EDIT id=${{ matrix.id }} restoreMs=${ABR_PR_RESTORE_MS} buildMs=${ABR_PR_BUILD_MS} totalMs=$((ABR_PR_RESTORE_MS + ABR_PR_BUILD_MS)) compiles=${ABR_PR_COMPILES}"
+
+          # --- 6. ABR Stacked + Xcode 26 Compilation Cache (Exact Commit, 16 file-level shards) ---
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "$STORE_STACKED" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "samevm/${{ matrix.id }}" \
+            --namespace "xcode-stacked" \
+            --commit HEAD \
+            --profile outputs-only \
+            --build-system xcode \
+            --normalize-git-mtimes | tee /tmp/abr-stacked-exact-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "restored=true" /tmp/abr-stacked-exact-restore.log
+          STK_EXACT_RESTORE_MS=$((R1 - R0))
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=0 -showBuildTimingSummary build" 2>&1 | tee /tmp/abr-stacked-exact.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          STK_EXACT_BUILD_MS=$((B1 - B0))
+          STK_EXACT_COMPILES=$(count_compiles /tmp/abr-stacked-exact.log)
+          echo "SAMEVM_ABR_STACKED_EXACT id=${{ matrix.id }} restoreMs=${STK_EXACT_RESTORE_MS} buildMs=${STK_EXACT_BUILD_MS} totalMs=$((STK_EXACT_RESTORE_MS + STK_EXACT_BUILD_MS)) compiles=${STK_EXACT_COMPILES}"
+
+          # --- 7. ABR Stacked + Xcode 26 Compilation Cache (+1 Swift Edit, ANCESTOR_FALLBACK) ---
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "$STORE_STACKED" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          git config user.name "abr-bench"
+          git config user.email "abr-bench@example.com"
+          printf '\npublic let abrSameVmMarker: Int = 42\n' >> "${{ matrix.edit_file }}"
+          git add "${{ matrix.edit_file }}"
+          git commit -q -m "PR edit: ${{ matrix.edit_file }}"
+
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "samevm/${{ matrix.id }}" \
+            --namespace "xcode-stacked" \
+            --commit HEAD \
+            --fallback-ancestors 3 \
+            --profile outputs-only \
+            --build-system xcode \
+            --normalize-git-mtimes | tee /tmp/abr-stacked-pr-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/abr-stacked-pr-restore.log
+          STK_PR_RESTORE_MS=$((R1 - R0))
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=0 -showBuildTimingSummary build" 2>&1 | tee /tmp/abr-stacked-pr.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          STK_PR_BUILD_MS=$((B1 - B0))
+          STK_PR_COMPILES=$(count_compiles /tmp/abr-stacked-pr.log)
+          echo "SAMEVM_ABR_STACKED_PR_EDIT id=${{ matrix.id }} restoreMs=${STK_PR_RESTORE_MS} buildMs=${STK_PR_BUILD_MS} totalMs=$((STK_PR_RESTORE_MS + STK_PR_BUILD_MS)) compiles=${STK_PR_COMPILES}"
 
   # 2. Live macos-latest verification of Apple test-evidence (#142) & Swift path relocation (#144)
   apple-test-evidence-and-relocation:
