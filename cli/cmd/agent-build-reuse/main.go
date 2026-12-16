@@ -56,6 +56,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleRust(args[1:], workingDir, stdout, stderr)
 	case "keygen":
 		return handleKeygen(args[1:], stdout, stderr)
+	case "mcp":
+		return handleMCP(workingDir, stdin, stdout, stderr)
 	default:
 		printUsage(stdout)
 		return 1
@@ -92,6 +94,7 @@ Usage:
   agent-build-reuse xcode [info|normalize-mtimes] [options]
   agent-build-reuse rust [info|normalize-mtimes] [options]
   agent-build-reuse keygen [--json]
+  agent-build-reuse mcp
   agent-build-reuse version
 `, model.CLIVersion, model.SchemaVersionV1)
 }

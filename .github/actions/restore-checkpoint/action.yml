@@ -9,8 +9,12 @@ inputs:
     description: "Read-only scoped CI token (CI_READ role or OIDC JWT). Optional for direct s3:// or ADC gs:// buckets."
     required: false
     default: ""
+  signing-public-key:
+    description: "Asymmetric Ed25519 public key (ed25519-pub:...) for zero-secret fork-safe manifest verification."
+    required: false
+    default: ""
   signing-secret:
-    description: "HMAC-SHA256 manifest verification secret."
+    description: "Legacy HMAC-SHA256 manifest verification secret (used when signing-public-key is unset)."
     required: false
     default: ""
   working-directory:
@@ -219,6 +223,7 @@ runs:
         ABR_BIN: ${{ steps.cli.outputs.bin }}
         ABR_SERVER_URL: ${{ inputs.server-url }}
         AGENT_BUILD_REUSE_CI_TOKEN: ${{ inputs.ci-read-token }}
+        AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY: ${{ inputs.signing-public-key }}
         AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ inputs.signing-secret }}
         INPUT_REPO: ${{ inputs.repository }}
         INPUT_NS: ${{ inputs.namespace }}

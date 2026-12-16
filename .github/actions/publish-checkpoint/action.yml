@@ -1,0 +1,203 @@
+name: "Publish Agent Build Reuse Checkpoint"
+description: "Capture, sign (Ed25519 or HMAC-SHA256), and publish a verified Gradle, Xcode, SwiftPM, Rust, or CMake/Ninja build checkpoint to Cloud Run or direct gs:///s3:// bucket."
+
+inputs:
+  server-url:
+    description: "Remote server URL (https://...) or serverless direct bucket URI (gs://bucket/prefix or s3://bucket/prefix)."
+    required: true
+  producer-token:
+    description: "Producer bearer token (PRODUCER_WRITE / PROMOTER_BIND). Optional for direct s3:// or ADC gs:// buckets."
+    required: false
+    default: ""
+  signing-private-key:
+    description: "Ed25519 private signing key (ed25519-priv:...) for zero-secret fork-safe CI verification."
+    required: false
+    default: ""
+  signing-secret:
+    description: "Legacy HMAC-SHA256 shared manifest signing secret (used if signing-private-key is unset)."
+    required: false
+    default: ""
+  working-directory:
+    description: "Repository directory containing build outputs."
+    required: false
+    default: "."
+  repository:
+    description: "Logical repository ID (owner/repo)."
+    required: false
+    default: "${{ github.repository }}"
+  namespace:
+    description: "Checkpoint namespace."
+    required: false
+    default: "default"
+  build-system:
+    description: "Build system: gradle, xcode, swiftpm, rust, or ninja."
+    required: false
+    default: "gradle"
+  profile:
+    description: "Capture profile: outputs-only or incremental-experimental."
+    required: false
+    default: "outputs-only"
+  bundle-shards:
+    description: "Number of parallel archive shards (default 16)."
+    required: false
+    default: "16"
+  compression:
+    description: "Archive compression mode: auto (default), fast, or none."
+    required: false
+    default: "auto"
+  derived-data-path:
+    description: "Workspace-relative Xcode DerivedData path (when build-system=xcode)."
+    required: false
+    default: ".abr-derived-data"
+  include-compilation-cache:
+    description: "Include Xcode 26 DerivedData/CompilationCache.noindex for stacked llbuild + LLVM CAS reuse."
+    required: false
+    default: "false"
+  target-dir:
+    description: "Workspace-relative Cargo target directory (when build-system=rust)."
+    required: false
+    default: "target"
+  build-dir:
+    description: "Workspace-relative CMake/Ninja build directory (when build-system=ninja)."
+    required: false
+    default: "build"
+  quiesce:
+    description: "Stop Gradle daemons before capturing incremental-experimental history."
+    required: false
+    default: "false"
+  bind-commit:
+    description: "Git commit ref to bind to the published checkpoint (default HEAD)."
+    required: false
+    default: "HEAD"
+  cli-binary:
+    description: "Optional path to a prebuilt agent-build-reuse CLI binary."
+    required: false
+    default: ""
+  cli-version:
+    description: "Optional GitHub Release tag (e.g. v0.5.0 or latest) to download verified static binary."
+    required: false
+    default: ""
+  release-repo:
+    description: "GitHub repository hosting prebuilt release binaries when cli-version is set."
+    required: false
+    default: "cdsap/agent-build-reuse"
+  cli-source-dir:
+    description: "Path to Go cli/ source directory when neither cli-binary nor cli-version is provided."
+    required: false
+    default: "cli"
+
+outputs:
+  checkpoint-id:
+    description: "Published checkpoint ID."
+    value: ${{ steps.publish.outputs.checkpoint_id }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve, download, or build agent-build-reuse CLI
+      id: cli
+      shell: bash
+      env:
+        INPUT_CLI_BINARY: ${{ inputs.cli-binary }}
+        INPUT_CLI_VERSION: ${{ inputs.cli-version }}
+        INPUT_RELEASE_REPO: ${{ inputs.release-repo }}
+        INPUT_CLI_SOURCE_DIR: ${{ inputs.cli-source-dir }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$INPUT_CLI_BINARY" && -x "$INPUT_CLI_BINARY" ]]; then
+          echo "bin=$INPUT_CLI_BINARY" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        OUT_BIN="${RUNNER_TEMP}/agent-build-reuse"
+        if [[ -n "$INPUT_CLI_VERSION" ]]; then
+          OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          ARCH_RAW="$(uname -m)"
+          case "$ARCH_RAW" in
+            x86_64|amd64) ARCH="amd64" ;;
+            arm64|aarch64) ARCH="arm64" ;;
+            *) echo "Unsupported architecture: $ARCH_RAW" >&2; exit 1 ;;
+          esac
+          ASSET="agent-build-reuse-${OS}-${ARCH}"
+          if [[ "$INPUT_CLI_VERSION" == "latest" ]]; then
+            BASE_URL="https://github.com/${INPUT_RELEASE_REPO}/releases/latest/download"
+          else
+            BASE_URL="https://github.com/${INPUT_RELEASE_REPO}/releases/download/${INPUT_CLI_VERSION}"
+          fi
+          TMP_DL="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DL"' EXIT
+          curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DL}/${ASSET}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DL}/SHA256SUMS.txt"
+          (cd "$TMP_DL" && grep " ${ASSET}$" SHA256SUMS.txt | (sha256sum -c - 2>/dev/null || shasum -a 256 -c -))
+          chmod +x "${TMP_DL}/${ASSET}"
+          mv "${TMP_DL}/${ASSET}" "$OUT_BIN"
+          echo "bin=$OUT_BIN" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        if [[ ! -x "$OUT_BIN" ]]; then
+          (cd "$INPUT_CLI_SOURCE_DIR" && CGO_ENABLED=0 go build -o "$OUT_BIN" ./cmd/agent-build-reuse)
+        fi
+        echo "bin=$OUT_BIN" >> "$GITHUB_OUTPUT"
+
+    - name: Capture and publish signed checkpoint
+      id: publish
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ABR_BIN: ${{ steps.cli.outputs.bin }}
+        ABR_SERVER_URL: ${{ inputs.server-url }}
+        AGENT_BUILD_REUSE_PRODUCER_TOKEN: ${{ inputs.producer-token }}
+        AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY: ${{ inputs.signing-private-key }}
+        AGENT_BUILD_REUSE_SIGNING_SECRET: ${{ inputs.signing-secret }}
+        INPUT_REPO: ${{ inputs.repository }}
+        INPUT_NS: ${{ inputs.namespace }}
+        INPUT_BUILD_SYSTEM: ${{ inputs.build-system }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_SHARDS: ${{ inputs.bundle-shards }}
+        INPUT_COMPRESSION: ${{ inputs.compression }}
+        INPUT_DD: ${{ inputs.derived-data-path }}
+        INPUT_INCLUDE_CC: ${{ inputs.include-compilation-cache }}
+        INPUT_TARGET_DIR: ${{ inputs.target-dir }}
+        INPUT_BUILD_DIR: ${{ inputs.build-dir }}
+        INPUT_QUIESCE: ${{ inputs.quiesce }}
+        INPUT_BIND_COMMIT: ${{ inputs.bind-commit }}
+      run: |
+        set -euo pipefail
+        ARGS=(
+          project-state capture
+          --repo "$INPUT_REPO"
+          --namespace "$INPUT_NS"
+          --remote "$ABR_SERVER_URL"
+          --profile "$INPUT_PROFILE"
+          --build-system "$INPUT_BUILD_SYSTEM"
+          --bundle-shards "$INPUT_SHARDS"
+          --compression "$INPUT_COMPRESSION"
+          --publish-checkpoint
+          --bind-commit "$INPUT_BIND_COMMIT"
+        )
+        case "$INPUT_BUILD_SYSTEM" in
+          gradle)
+            ARGS+=(--auto-discover-gradle)
+            [[ "$INPUT_QUIESCE" == "true" ]] && ARGS+=(--quiesce)
+            ;;
+          xcode)
+            ARGS+=(--auto-discover-xcode --derived-data-path "$INPUT_DD")
+            [[ "$INPUT_INCLUDE_CC" == "true" ]] && ARGS+=(--include-compilation-cache)
+            ;;
+          swiftpm)
+            ARGS+=(--auto-discover-swiftpm)
+            ;;
+          rust)
+            ARGS+=(--auto-discover-rust --target-dir "$INPUT_TARGET_DIR")
+            ;;
+          ninja)
+            ARGS+=(--auto-discover-ninja --build-dir "$INPUT_BUILD_DIR")
+            ;;
+          *)
+            echo "Unsupported build-system: $INPUT_BUILD_SYSTEM" >&2
+            exit 1
+            ;;
+        esac
+        OUT="$("$ABR_BIN" "${ARGS[@]}")"
+        echo "$OUT"
+        CP_ID="$(echo "$OUT" | sed -n 's/^Published checkpoint \([^ ]*\).*/\1/p' | head -n 1)"
+        echo "checkpoint_id=${CP_ID}" >> "$GITHUB_OUTPUT"
