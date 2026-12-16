@@ -89,3 +89,22 @@ go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
   bindings/v1/<repoKey>/<namespace>/trees/<treeSha>.json
   gradle-cache/<repoKey>/<namespace>/<nativeGradleCacheKey>
 ```
+
+## Garbage collection
+
+Stop all readers, writers, capture/publish jobs, and servers using the target store before running destructive GC. There is no distributed GC lock; running GC alongside publication can delete blobs that an in-flight checkpoint is about to reference. Keep access exclusive until the command completes.
+
+```bash
+agent-build-reuse gc --dry-run --json
+agent-build-reuse gc --store-dir /path/to/store --older-than 7d
+agent-build-reuse gc --remote gs://bucket/abr-v1 --older-than 7d --dry-run
+agent-build-reuse gc --remote s3://bucket/abr-v1 --older-than 168h --json
+```
+
+The default local store is `.agent-build-reuse/store` in the working directory. `--older-than` accepts positive Go durations or day counts (`7d`); its default is seven days. Remote GC supports direct GCS and S3 stores with the same environment authentication as direct capture/publish. HTTP server URLs are not supported.
+
+GC scans the entire configured root/prefix across repositories and namespaces because blobs are shared. It removes checkpoints whose creation time and storage modification time both predate the cutoff, their signatures and commit/tree bindings, and old blobs unreachable from retained checkpoints. It preserves cache payloads, state archives, and files referenced by CAS manifests. Recently modified blobs and unrelated object layouts are retained. Malformed/unsupported checkpoints, bindings, unreadable listings, and invalid CAS manifests abort planning before deletion. Signature sidecars are removed with their checkpoints; GC uses storage access authority and does not authenticate manifest signatures.
+
+`--dry-run` performs the same inspection and prints candidates without deleting. JSON reports include `dryRun`, `cutoff`, `inspected`, `candidates` (key, size, modification time), and `deleted`. Deletion stops at the first error and exits nonzero; the report records completed deletions. Rerun after fixing the error while keeping store access exclusive. GC does not remove empty local directories, staging/session data, native Gradle cache objects, or unrelated objects. Bucket lifecycle TTLs operate independently of GC and can expire referenced data.
+
+For ephemeral S3 infrastructure and GitHub Actions OIDC roles, see [the AWS Terraform module](../infra/terraform/aws/README.md).

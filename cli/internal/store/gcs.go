@@ -20,12 +20,16 @@ import (
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
 )
 
-// ObjectStore is the minimal key/value blob backend implemented by both local disk and GCS.
+// ObjectStore is the minimal key/value blob backend implemented by local disk, GCS, and S3.
 type ObjectStore interface {
 	GetObject(key string) ([]byte, error)
 	PutObject(key string, data []byte, contentType string) error
 	PutObjectIfAbsent(key string, data []byte, contentType string) error
 	ExistsObject(key string) (bool, error)
+	// ListPrefix returns all matching keys relative to the configured root/prefix.
+	ListPrefix(prefix string) ([]ObjectInfo, error)
+	// DeleteObject succeeds if the object is already absent.
+	DeleteObject(key string) error
 }
 
 // StreamingObjectStore extends ObjectStore with streaming reads and writes to avoid
