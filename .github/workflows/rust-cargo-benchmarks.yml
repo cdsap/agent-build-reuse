@@ -183,6 +183,34 @@ jobs:
           NAIVE_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/naive.log || true)
           echo "RUST_NAIVE_CACHE id=${{ matrix.id }} restoreMs=${NAIVE_RESTORE_MS} buildMs=${NAIVE_BUILD_MS} totalMs=$((NAIVE_RESTORE_MS + NAIVE_BUILD_MS)) compiles=${NAIVE_COMPILES}"
 
+          # 2b. Warm sccache (same VM, fresh target/, warm local disk SCCACHE_DIR)
+          SCCACHE_BIN="${RUNNER_TEMP}/sccache"
+          if [[ ! -x "$SCCACHE_BIN" ]]; then
+            curl -fsSL "https://github.com/mozilla/sccache/releases/download/v0.10.0/sccache-v0.10.0-x86_64-unknown-linux-musl.tar.gz" \
+              | tar -xz -C "${RUNNER_TEMP}" --strip-components=1 "sccache-v0.10.0-x86_64-unknown-linux-musl/sccache"
+            chmod +x "$SCCACHE_BIN"
+          fi
+          "$SCCACHE_BIN" --version
+          SCCACHE_DIR="/tmp/abr-sccache-${{ matrix.id }}"
+          rm -rf "$SCCACHE_DIR"
+          mkdir -p "$SCCACHE_DIR"
+          # Warm sccache once on a fresh clone (CARGO_INCREMENTAL=0 required by sccache)
+          clone_fresh
+          cd "$WS"
+          SCCACHE_DIR="$SCCACHE_DIR" RUSTC_WRAPPER="$SCCACHE_BIN" CARGO_INCREMENTAL=0 cargo build --locked --offline >/tmp/sccache-warm.log 2>&1
+          "$SCCACHE_BIN" --zero-stats >/dev/null 2>&1 || true
+          # Measure warm sccache on fresh clone (clean target/, warm SCCACHE_DIR)
+          clone_fresh
+          cd "$WS"
+          S0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          SCCACHE_DIR="$SCCACHE_DIR" RUSTC_WRAPPER="$SCCACHE_BIN" CARGO_INCREMENTAL=0 cargo build --locked --offline 2>&1 | tee /tmp/sccache-hit.log | tail -n 15
+          S1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          SCCACHE_MS=$((S1 - S0))
+          SCCACHE_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/sccache-hit.log || true)
+          SCCACHE_KB=$(du -sk "$SCCACHE_DIR" | awk '{print $1}')
+          "$SCCACHE_BIN" --show-stats | grep -E "Compile requests|Cache hits|Cache misses|Non-cacheable" || true
+          echo "RUST_SCCACHE_WARM id=${{ matrix.id }} buildMs=${SCCACHE_MS} compiles=${SCCACHE_COMPILES} cacheKB=${SCCACHE_KB}"
+
           # 3. ABR Exact-Commit Restore (EXACT_COMMIT + Git mtime normalization)
           clone_fresh
           mkdir -p "$WS/.agent-build-reuse"
@@ -240,3 +268,34 @@ jobs:
           PR_COMPILES=$(grep -cE '^\s*Compiling ' /tmp/abr-pr-build.log || true)
           "./${{ matrix.bin_path }}" --version
           echo "RUST_ABR_PR_EDIT id=${{ matrix.id }} restoreMs=${PR_RESTORE_MS} buildMs=${PR_BUILD_MS} totalMs=$((PR_RESTORE_MS + PR_BUILD_MS)) compiles=${PR_COMPILES}"
+
+          # 5. Compression mode A/B (auto vs fast vs none) on real Cargo target/
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "${RUNNER_TEMP}/in/abr-store" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          "${RUNNER_TEMP}/in/agent-build-reuse" restore \
+            --repo "bench/${{ matrix.id }}" --namespace "rust" --commit HEAD \
+            --profile outputs-only --build-system rust --normalize-git-mtimes >/dev/null
+          for MODE in auto fast none; do
+            CSTORE="/tmp/abr-comp-${{ matrix.id }}-${MODE}"
+            rm -rf "$CSTORE"
+            C0=$(python3 -c 'import time; print(int(time.time()*1000))')
+            CAP_OUT=$("${RUNNER_TEMP}/in/agent-build-reuse" project-state capture \
+              --repo "bench/${{ matrix.id }}" --namespace "comp-${MODE}" \
+              --profile outputs-only --auto-discover-rust --bundle-shards 16 \
+              --compression "${MODE}" --store-dir "$CSTORE" \
+              --publish-checkpoint --bind-commit HEAD)
+            C1=$(python3 -c 'import time; print(int(time.time()*1000))')
+            COMP_BYTES=$(echo "$CAP_OUT" | sed -n 's/.*compressed=\([0-9]*\)B.*/\1/p')
+            UNCOMP_BYTES=$(echo "$CAP_OUT" | sed -n 's/.*uncompressed=\([0-9]*\)B.*/\1/p')
+            rm -rf "$WS/target" "$WS/.agent-build-reuse"
+            mkdir -p "$WS/.agent-build-reuse"
+            cp -R "$CSTORE" "$WS/.agent-build-reuse/store"
+            R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+            "${RUNNER_TEMP}/in/agent-build-reuse" restore \
+              --repo "bench/${{ matrix.id }}" --namespace "comp-${MODE}" --commit HEAD \
+              --profile outputs-only --build-system rust --normalize-git-mtimes >/dev/null
+            R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+            echo "COMP_AB id=${{ matrix.id }} mode=${MODE} uncompressedB=${UNCOMP_BYTES} compressedB=${COMP_BYTES} captureMs=$((C1 - C0)) restoreMs=$((R1 - R0))"
+          done

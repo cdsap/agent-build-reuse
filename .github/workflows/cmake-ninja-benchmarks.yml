@@ -40,13 +40,14 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: repo-src/cli/go.sum
 
-      - name: Install ninja-build & build agent-build-reuse CLI
+      - name: Install ninja-build, ccache & build agent-build-reuse CLI
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build
+          sudo apt-get install -y -qq ninja-build ccache
           cmake --version | head -n 1
           ninja --version
+          ccache --version | head -n 1
           c++ --version | head -n 1
           (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
           "${RUNNER_TEMP}/agent-build-reuse" ninja info
@@ -115,6 +116,29 @@ jobs:
           NAIVE_BUILD_MS=$((B1 - B0))
           NAIVE_ACTIONS=$(count_actions /tmp/naive.log)
           echo "NINJA_NAIVE id=${{ matrix.id }} restoreMs=${NAIVE_RESTORE_MS} buildMs=${NAIVE_BUILD_MS} totalMs=$((NAIVE_RESTORE_MS + NAIVE_BUILD_MS)) actions=${NAIVE_ACTIONS}"
+
+          # 2b. Warm ccache (same VM, fresh cmake-build/, warm local CCACHE_DIR)
+          export CCACHE_DIR="$BASE/ccache-dir"
+          rm -rf "$CCACHE_DIR"
+          mkdir -p "$CCACHE_DIR"
+          clone_fresh
+          cd "$WS"
+          cmake -S "${{ matrix.cmake_src }}" -B "${{ matrix.build_dir }}" -G Ninja ${{ matrix.cmake_args }} \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache >/dev/null
+          ninja -C "${{ matrix.build_dir }}" >/dev/null 2>&1
+          ccache -z >/dev/null
+          clone_fresh
+          cd "$WS"
+          CC0=$(now_ms)
+          cmake -S "${{ matrix.cmake_src }}" -B "${{ matrix.build_dir }}" -G Ninja ${{ matrix.cmake_args }} \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache >/dev/null
+          ninja -C "${{ matrix.build_dir }}" > /tmp/ccache-hit.log 2>&1
+          CC1=$(now_ms)
+          CCACHE_MS=$((CC1 - CC0))
+          CCACHE_ACTIONS=$(count_actions /tmp/ccache-hit.log)
+          CCACHE_KB=$(du -sk "$CCACHE_DIR" | awk '{print $1}')
+          ccache -s | head -n 15 || true
+          echo "NINJA_CCACHE_WARM id=${{ matrix.id }} buildMs=${CCACHE_MS} actions=${CCACHE_ACTIONS} cacheKB=${CCACHE_KB}"
 
           # 3. ABR Exact Commit (EXACT_COMMIT, Ed25519 + 16 shards + Git mtime normalization)
           clone_fresh

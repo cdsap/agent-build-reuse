@@ -1,0 +1,248 @@
+name: Real-World Test-Evidence & Ed25519 Actions Benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apple-realworld-test-evidence:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.sum
+
+      - name: Benchmark real-world SwiftFormat swift test (Clean vs ABR + Ed25519 test-evidence --skip)
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          BIN="${RUNNER_TEMP}/agent-build-reuse"
+
+          KEYS_JSON="$("$BIN" keygen --json)"
+          PRIV_KEY="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["privateKey"])' <<< "$KEYS_JSON")"
+          PUB_KEY="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["publicKey"])' <<< "$KEYS_JSON")"
+
+          WS="/tmp/abr-te-swiftformat"
+          rm -rf "$WS"
+          git clone --depth 1 --branch "0.64.8" https://github.com/nicklockwood/SwiftFormat.git "$WS" >/dev/null 2>&1
+          cd "$WS"
+          "$BIN" xcode normalize-mtimes
+
+          now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
+
+          # Build tests once so we measure pure test-execution savings cleanly AND clean build+test
+          B0=$(now_ms)
+          swift build --build-tests >/tmp/sf-build-tests.log 2>&1
+          B1=$(now_ms)
+          echo "TE_SWIFTFORMAT_BUILD_TESTS_MS=$((B1 - B0))"
+
+          # 1. Baseline: run full real SwiftFormat test suite (thousands of real Swift tests)
+          T0=$(now_ms)
+          swift test --skip-build --parallel --xunit-output test-results.xml >/tmp/sf-test-full.log 2>&1
+          T1=$(now_ms)
+          FULL_TEST_MS=$((T1 - T0))
+          TEST_COUNT="$(python3 -c 'import xml.etree.ElementTree as ET; r=ET.parse("test-results.xml").getroot(); print(sum(int(ts.attrib.get("tests",0)) for ts in (r.findall(".//testsuite") or [r])))')"
+          echo "TE_SWIFTFORMAT_FULL testMs=${FULL_TEST_MS} tests=${TEST_COUNT}"
+
+          # 2. Capture Ed25519-signed test evidence (producer uses private key)
+          C0=$(now_ms)
+          "$BIN" test-evidence capture \
+            --repo "bench/swiftformat" \
+            --namespace "te" \
+            --task ":test" \
+            --junit-dir test-results.xml \
+            --context "swift-6.3" \
+            --env "macos-arm64" \
+            --signing-private-key "$PRIV_KEY" \
+            --out /tmp/sf-evidence.json
+          C1=$(now_ms)
+          echo "TE_SWIFTFORMAT_CAPTURE_MS=$((C1 - C0))"
+
+          # 3. Verify & export --skip args in CI using ONLY Ed25519 PUBLIC key (zero secrets!)
+          E0=$(now_ms)
+          "$BIN" test-evidence export-apple-skip-args \
+            --repo "bench/swiftformat" \
+            --namespace "te" \
+            --task ":test" \
+            --in /tmp/sf-evidence.json \
+            --context "swift-6.3" \
+            --env "macos-arm64" \
+            --signing-public-key "$PUB_KEY" \
+            --format swift-test \
+            --out /tmp/sf-skip-args.txt
+          E1=$(now_ms)
+          SKIP_FLAGS="$(tr '\n' ' ' < /tmp/sf-skip-args.txt)"
+
+          # 4. Run swift test with exported --skip args
+          S0=$(now_ms)
+          # shellcheck disable=SC2086
+          swift test --skip-build --parallel $SKIP_FLAGS >/tmp/sf-test-skipped.log 2>&1
+          S1=$(now_ms)
+          SKIP_TEST_MS=$((S1 - S0))
+          SKIP_EXEC_COUNT="$(grep -oE 'Executed [0-9]+ tests?' /tmp/sf-test-skipped.log | tail -n 1 || echo 'Executed 0 tests')"
+          echo "TE_SWIFTFORMAT_SKIPPED exportMs=$((E1 - E0)) testMs=${SKIP_TEST_MS} totalMs=$((E1 - E0 + SKIP_TEST_MS)) summary=\"${SKIP_EXEC_COUNT}\""
+
+  gradle-test-evidence-and-ed25519-actions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.sum
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build CLI & Server and generate Ed25519 keypair
+        id: setup
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse-server" ./cmd/agent-build-reuse-server)
+          KEYS_JSON="$("${RUNNER_TEMP}/agent-build-reuse" keygen --json)"
+          PRIV_KEY="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["privateKey"])' <<< "$KEYS_JSON")"
+          PUB_KEY="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["publicKey"])' <<< "$KEYS_JSON")"
+          echo "::add-mask::${PRIV_KEY}"
+          echo "priv_key=${PRIV_KEY}" >> "$GITHUB_OUTPUT"
+          echo "pub_key=${PUB_KEY}" >> "$GITHUB_OUTPUT"
+
+      - name: Start zero-trust agent-build-reuse-server (Ed25519 PUBLIC key only!)
+        run: |
+          set -euo pipefail
+          export ABR_REPOSITORY_ID="bench/actions-e2e"
+          export ABR_NAMESPACE="v050"
+          export ABR_PRODUCER_TOKEN="prod-tok-e2e"
+          export ABR_CI_READ_TOKEN="ci-tok-e2e"
+          export ABR_SIGNING_PUBLIC_KEY="${{ steps.setup.outputs.pub_key }}"
+          export ABR_STORAGE_DIR="${RUNNER_TEMP}/server-data"
+          nohup "${RUNNER_TEMP}/agent-build-reuse-server" --port 18080 >/tmp/abr-server.log 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
+              echo "Zero-trust Ed25519 server healthy on :18080"
+              exit 0
+            fi
+            sleep 0.2
+          done
+          cat /tmp/abr-server.log
+          exit 1
+
+      - name: Benchmark real Gradle test-evidence (Clean vs Ed25519 export-init-script)
+        run: |
+          set -euo pipefail
+          BIN="${RUNNER_TEMP}/agent-build-reuse"
+          now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
+
+          cd repo-src
+          # Warm compile once so we measure pure :test execution savings
+          ./gradlew :abr-core:testClasses --no-daemon --no-build-cache >/dev/null
+
+          # 1. Clean :abr-core:test (rerun-tasks)
+          T0=$(now_ms)
+          ./gradlew :abr-core:test --rerun-tasks --no-daemon --no-build-cache >/tmp/gradle-test-full.log 2>&1
+          T1=$(now_ms)
+          FULL_MS=$((T1 - T0))
+
+          # 2. Capture Ed25519-signed test evidence
+          "$BIN" test-evidence capture \
+            --repo "bench/gradle-te" \
+            --namespace "te" \
+            --task ":abr-core:test" \
+            --junit-dir abr-core/build/test-results/test \
+            --context "jvm-21" \
+            --env "linux-amd64" \
+            --signing-private-key "${{ steps.setup.outputs.priv_key }}" \
+            --out /tmp/gradle-evidence.json
+
+          # 3. Verify with ONLY Ed25519 public key & export Gradle init script
+          E0=$(now_ms)
+          "$BIN" test-evidence export-init-script \
+            --repo "bench/gradle-te" \
+            --namespace "te" \
+            --task ":abr-core:test" \
+            --in /tmp/gradle-evidence.json \
+            --context "jvm-21" \
+            --env "linux-amd64" \
+            --signing-public-key "${{ steps.setup.outputs.pub_key }}" \
+            --out /tmp/abr-skip.init.gradle.kts
+          E1=$(now_ms)
+
+          # 4. Run :abr-core:test with init script (reusing verified classes)
+          S0=$(now_ms)
+          ./gradlew :abr-core:test --rerun-tasks --no-daemon --no-build-cache --init-script /tmp/abr-skip.init.gradle.kts >/tmp/gradle-test-skip.log 2>&1
+          S1=$(now_ms)
+          echo "TE_GRADLE_CORE fullMs=${FULL_MS} exportMs=$((E1 - E0)) skipMs=$((S1 - S0))"
+
+      - name: Prepare CMake/Ninja workspace for live publish-checkpoint -> restore-checkpoint Action E2E
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          WS="${RUNNER_TEMP}/action-ws"
+          rm -rf "$WS"
+          git clone --depth 1 --branch "v1.5.7" https://github.com/facebook/zstd.git "$WS" >/dev/null 2>&1
+          cd "$WS"
+          "${RUNNER_TEMP}/agent-build-reuse" ninja normalize-mtimes
+          cmake -S build/cmake -B cmake-build -G Ninja -DZSTD_BUILD_TESTS=OFF >/dev/null
+          ninja -C cmake-build >/dev/null
+
+      - name: Test live publish-checkpoint Composite Action (Ed25519 private key)
+        id: pub
+        uses: ./repo-src/.github/actions/publish-checkpoint
+        with:
+          server-url: "http://127.0.0.1:18080"
+          producer-token: "prod-tok-e2e"
+          signing-private-key: ${{ steps.setup.outputs.priv_key }}
+          working-directory: ${{ runner.temp }}/action-ws
+          repository: "bench/actions-e2e"
+          namespace: "v050"
+          build-system: "ninja"
+          build-dir: "cmake-build"
+          bundle-shards: "16"
+          compression: "auto"
+          cli-binary: ${{ runner.temp }}/agent-build-reuse
+
+      - name: Wipe outputs to simulate fresh CI runner
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/action-ws/cmake-build"
+
+      - name: Test live restore-checkpoint Composite Action (ONLY Ed25519 PUBLIC key — zero secrets!)
+        id: res
+        uses: ./repo-src/.github/actions/restore-checkpoint
+        with:
+          server-url: "http://127.0.0.1:18080"
+          ci-read-token: "ci-tok-e2e"
+          signing-public-key: ${{ steps.setup.outputs.pub_key }}
+          working-directory: ${{ runner.temp }}/action-ws
+          repository: "bench/actions-e2e"
+          namespace: "v050"
+          build-system: "ninja"
+          cli-binary: ${{ runner.temp }}/agent-build-reuse
+
+      - name: Assert Ed25519 Actions E2E outputs & zero-compile Ninja build
+        run: |
+          set -euo pipefail
+          test "${{ steps.res.outputs.restored }}" == "true"
+          test "${{ steps.res.outputs.match-mode }}" == "EXACT_COMMIT"
+          cd "${RUNNER_TEMP}/action-ws"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          ninja -C cmake-build
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          ./cmake-build/programs/zstd --version
+          echo "ACTIONS_ED25519_E2E checkpoint=${{ steps.pub.outputs.checkpoint-id }} restoreMs=${{ steps.res.outputs.duration-ms }} ninjaMs=$((T1 - T0)) restored=${{ steps.res.outputs.restored }}"
