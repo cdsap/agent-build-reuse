@@ -110,3 +110,69 @@ GC scans the entire configured root/prefix across repositories and namespaces be
 `--dry-run` performs the same inspection and prints candidates without deleting. JSON reports include `dryRun`, `cutoff`, `inspected`, `candidates` (key, size, modification time), and `deleted`. Deletion stops at the first error and exits nonzero; the report records completed deletions. Rerun after fixing the error while keeping store access exclusive. GC does not remove empty local directories, staging/session data, native Gradle cache objects, or unrelated objects. Bucket lifecycle TTLs operate independently of GC and can expire referenced data.
 
 For ephemeral S3 infrastructure and GitHub Actions OIDC roles, see [the AWS Terraform module](../infra/terraform/aws/README.md).
+
+### Go and Node/TypeScript
+
+Go captures a workspace-local `GOCACHE`, not `GOMODCACHE`. Set it before building:
+
+```bash
+export GOCACHE="$PWD/.gocache"
+agent-build-reuse go info
+agent-build-reuse go normalize-mtimes
+go test -json -count=1 ./... > tests.json
+agent-build-reuse project-state capture --build-system go --auto-discover-go \
+  --publish-checkpoint --bind-commit HEAD
+agent-build-reuse restore --build-system go
+```
+
+`--go-cache-dir <path>` overrides `GOCACHE` for discovery; the fallback is
+`.gocache`. Absolute paths are accepted only inside the workspace. Symlinked
+cache roots and global caches are rejected. Restore into the same relative cache
+path and set `GOCACHE` accordingly. `--go-version` and `--node-version` override
+runtime version detection; restores reject mismatched runtime versions or OS/arch.
+Both ecosystems preserve output mtimes. Go CI restore normalizes tracked source
+mtimes; Go's cache keys still determine whether restored entries are usable.
+Node restore keeps checkout source mtimes so timestamp-based TypeScript checks
+notice edits; use explicit normalization only when source identity is known.
+
+Node discovery supports root projects and nested packages:
+
+```bash
+agent-build-reuse node info
+agent-build-reuse node normalize-mtimes
+npm run build
+agent-build-reuse project-state capture --build-system node --auto-discover-node \
+  --publish-checkpoint --bind-commit HEAD
+agent-build-reuse restore --build-system node
+```
+
+Discovery captures `dist`, `.next/cache`, `.turbo`, and `*.tsbuildinfo` (or
+`tsbuildinfo`) files. It skips `node_modules`, Git metadata, and generated output
+subtrees. Install dependencies separately and rerun the build tool after restore;
+framework caches and TypeScript determine what must be rebuilt. Tool versions,
+configuration and environment that affect builds should also be included in your
+existing context/environment fingerprints.
+
+Go test evidence uses full, uncached runs: `go test -json -count=1 ./...`.
+Do not capture selected runs using `-run` or `-skip`; the stream cannot prove that
+all subtests were selected. Interrupted packages, failed tests, and skipped
+subtests are ineligible. Evidence identifiers include the package import path.
+
+```bash
+agent-build-reuse test-evidence capture --go-test-json tests.json
+agent-build-reuse test-evidence export-go-skip-args \
+  --package example.com/project/pkg --out go-skip-args.txt
+mapfile -t skip_args < go-skip-args.txt
+go test "${skip_args[@]}" example.com/project/pkg
+```
+
+The exporter writes one argument per line and requires a single package import
+path. Run that package alone with these arguments. Signature, source, context,
+environment, freshness, force-run and dry-run checks use the existing evidence
+resolution rules. Use the existing signing options for shared evidence.
+
+The [Go/TypeScript benchmark workflow](../.github/workflows/go-node-benchmarks.yml)
+executes real builds on `ubuntu-latest`, reports clean/warm/restored/edited timings,
+capture cost and stored bytes, and checks emitted output changes after an edit.
+These small fixtures validate functionality on one VM at one path; results do not
+claim production speedups. JSON measurements are uploaded as workflow artifacts.

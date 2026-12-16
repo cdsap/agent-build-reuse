@@ -130,6 +130,10 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 		compat.BuildSystem = "xcode"
 	} else if HasFlag(args, "--auto-discover-swiftpm") {
 		compat.BuildSystem = "swiftpm"
+	} else if HasFlag(args, "--auto-discover-go") {
+		compat.BuildSystem = "go"
+	} else if HasFlag(args, "--auto-discover-node") {
+		compat.BuildSystem = "node"
 	} else if HasFlag(args, "--auto-discover-rust") {
 		compat.BuildSystem = "rust"
 	} else if HasFlag(args, "--auto-discover-ninja") {
@@ -165,7 +169,17 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 	if v := FlagValue(args, "--compiler-version"); v != "" {
 		compat.CompilerVersion = v
 	}
-	if compat.BuildSystem == "xcode" {
+	if compat.BuildSystem == "go" {
+		compat.GoVersion = FlagValue(args, "--go-version")
+		if compat.GoVersion == "" {
+			compat.GoVersion = DetectGoVersion()
+		}
+	} else if compat.BuildSystem == "node" {
+		compat.NodeVersion = FlagValue(args, "--node-version")
+		if compat.NodeVersion == "" {
+			compat.NodeVersion = DetectNodeVersion()
+		}
+	} else if compat.BuildSystem == "xcode" {
 		if compat.XcodeVersion == "" || compat.XcodeBuild == "" {
 			v, b := DetectXcodeVersion()
 			if compat.XcodeVersion == "" {
@@ -321,4 +335,23 @@ func detectJavaMajor() string {
 		}
 	}
 	return "21"
+}
+
+func DetectGoVersion() string {
+	out, err := exec.Command("go", "version").Output()
+	if err == nil {
+		fields := strings.Fields(string(out))
+		if len(fields) >= 3 {
+			return fields[2]
+		}
+	}
+	return ""
+}
+
+func DetectNodeVersion() string {
+	out, err := exec.Command("node", "--version").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

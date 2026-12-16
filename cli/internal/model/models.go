@@ -200,6 +200,8 @@ type CompatibilityRequirements struct {
 	CMakeVersion              string            `json:"cmakeVersion,omitempty"`
 	NinjaVersion              string            `json:"ninjaVersion,omitempty"`
 	CompilerVersion           string            `json:"compilerVersion,omitempty"`
+	GoVersion                 string            `json:"goVersion,omitempty"`
+	NodeVersion               string            `json:"nodeVersion,omitempty"`
 	OSFamily                  string            `json:"osFamily"`
 	OSArch                    string            `json:"osArch"`
 	RequiresSameWorkspacePath bool              `json:"requiresSameWorkspacePath"`

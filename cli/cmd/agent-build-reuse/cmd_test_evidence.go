@@ -18,7 +18,7 @@ import (
 
 func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: agent-build-reuse test-evidence [capture|verify|export-init-script|export-apple-skip-args] [options]")
+		fmt.Fprintln(stderr, "Usage: agent-build-reuse test-evidence [capture|verify|export-init-script|export-apple-skip-args|export-go-skip-args] [options]")
 		return 1
 	}
 	sub, rest := args[0], args[1:]
@@ -40,10 +40,11 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 	switch sub {
 	case "capture":
 		junitDirs := cli.FlagValues(rest, "--junit-dir")
+		goJSONs := cli.FlagValues(rest, "--go-test-json")
 		xcresultJSONs := cli.FlagValues(rest, "--xcresult-json")
 		xcresultBundles := cli.FlagValues(rest, "--xcresult-bundle")
-		if len(junitDirs) == 0 && len(xcresultJSONs) == 0 && len(xcresultBundles) == 0 {
-			fmt.Fprintln(stderr, "At least one --junit-dir <dir|file>, --xcresult-json <file>, or --xcresult-bundle <path.xcresult> is required")
+		if len(goJSONs) == 0 && len(junitDirs) == 0 && len(xcresultJSONs) == 0 && len(xcresultBundles) == 0 {
+			fmt.Fprintln(stderr, "At least one --go-test-json <file>, --junit-dir <dir|file>, --xcresult-json <file>, or --xcresult-bundle <path.xcresult> is required")
 			return 1
 		}
 		var minModTime time.Time
@@ -62,6 +63,14 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 
 		var classes []testevidence.ClassEvidence
+		if len(goJSONs) > 0 {
+			parsed, err := testevidence.ParseGoTestJSON(goJSONs, minModTime, seq, nowStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed parsing Go test JSON:", err)
+				return 1
+			}
+			classes = append(classes, parsed...)
+		}
 		if len(junitDirs) > 0 {
 			parsed, err := testevidence.ParseFreshJUnitXML(junitDirs, minModTime, seq, nowStr)
 			if err != nil {
@@ -132,7 +141,7 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 			taskPath, len(manifest.Tests), passed, manifest.Signature != "", outPath)
 		return 0
 
-	case "verify", "export-init-script", "export-apple-skip-args":
+	case "verify", "export-init-script", "export-apple-skip-args", "export-go-skip-args":
 		inPath := cli.FlagValueOr(rest, "--in", filepath.Join(stateDir, "test-evidence.json"))
 		raw, err := os.ReadFile(inPath)
 		if err != nil {
@@ -168,6 +177,31 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 			ForceRun:                  cli.HasFlag(rest, "--force-run"),
 			DryRun:                    cli.HasFlag(rest, "--dry-run"),
 		})
+		if sub == "export-go-skip-args" {
+			pkg := cli.FlagValue(rest, "--package")
+			if pkg == "" {
+				fmt.Fprintln(stderr, "--package <Go import path> is required; invoke go test for that package only")
+				return 1
+			}
+			skipArgs := testevidence.RenderGoTestSkipArgs(res.ReusedClasses, pkg)
+			content := strings.Join(skipArgs, "\n")
+			if content != "" {
+				content += "\n"
+			}
+			if out := cli.FlagValue(rest, "--out"); out != "" {
+				if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+				if err := os.WriteFile(out, []byte(content), 0o644); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+			} else {
+				fmt.Fprint(stdout, content)
+			}
+			return 0
+		}
 		if sub == "export-init-script" {
 			outPath := cli.FlagValue(rest, "--out")
 			if outPath == "" {
