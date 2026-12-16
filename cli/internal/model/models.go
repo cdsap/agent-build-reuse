@@ -318,6 +318,13 @@ func RepoKey(repositoryID string) (string, error) {
 }
 
 func SignManifest(secret, repositoryID, namespace string, payload []byte) string {
+	if IsEd25519PrivateKey(secret) {
+		return signManifestEd25519(secret, repositoryID, namespace, payload)
+	}
+	if IsEd25519PublicKey(secret) {
+		// Public keys can only verify, never sign.
+		return ""
+	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(repositoryID))
 	mac.Write([]byte{0})
@@ -328,7 +335,13 @@ func SignManifest(secret, repositoryID, namespace string, payload []byte) string
 }
 
 func VerifyManifest(secret, repositoryID, namespace string, payload []byte, provided string) bool {
-	if strings.TrimSpace(provided) == "" {
+	if strings.TrimSpace(provided) == "" || strings.TrimSpace(secret) == "" {
+		return false
+	}
+	if IsEd25519Key(secret) {
+		return verifyManifestEd25519(secret, repositoryID, namespace, payload, provided)
+	}
+	if strings.HasPrefix(strings.TrimSpace(provided), Ed25519SignaturePrefix) {
 		return false
 	}
 	expected := SignManifest(secret, repositoryID, namespace, payload)

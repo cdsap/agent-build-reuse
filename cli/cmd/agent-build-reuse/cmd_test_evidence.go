@@ -25,7 +25,15 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 	repoID := cli.FlagValueOr(rest, "--repo", cli.RepoIDFromDir(workingDir))
 	namespace := cli.FlagValueOr(rest, "--namespace", "default")
 	taskPath := cli.FlagValueOr(rest, "--task", ":test")
-	signingSecret := cli.ResolveToken(rest, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	signingSecret := ""
+	if sub == "capture" {
+		signingSecret = cli.ResolveToken(rest, "--signing-private-key", "AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY")
+	} else {
+		signingSecret = cli.ResolveToken(rest, "--signing-public-key", "AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY")
+	}
+	if signingSecret == "" {
+		signingSecret = cli.ResolveToken(rest, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	}
 	ctxFP := cli.FlagValue(rest, "--context")
 	envFP := cli.FlagValue(rest, "--env")
 

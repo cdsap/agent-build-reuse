@@ -79,15 +79,16 @@ func main() {
 func loadConfigFromFlagsAndEnv(args []string) (ServerConfig, error) {
 	fs := flag.NewFlagSet("agent-build-reuse-server", flag.ContinueOnError)
 	var (
-		port          = fs.String("port", envOr("PORT", "8080"), "HTTP listen port")
-		gcsBucket     = fs.String("gcs-bucket", os.Getenv("ABR_GCS_BUCKET"), "GCS bucket name (gs://bucket or bucket)")
-		gcsPrefix     = fs.String("gcs-prefix", envOr("ABR_GCS_PREFIX", "abr-v1"), "Optional object prefix inside GCS bucket")
-		storageDir    = fs.String("storage-dir", envOr("ABR_STORAGE_DIR", "/tmp/abr-server-data"), "Local storage directory when --gcs-bucket is unset")
-		signingSecret = fs.String("signing-secret", os.Getenv("ABR_SIGNING_SECRET"), "Optional HMAC-SHA256 manifest signing secret")
-		oidcEnabled   = fs.Bool("oidc", strings.EqualFold(strings.TrimSpace(os.Getenv("ABR_OIDC_ENABLED")), "true"), "Enable GitHub Actions OIDC JWT authentication for CI_READ")
-		oidcAudience  = fs.String("oidc-audience", strings.TrimSpace(os.Getenv("ABR_OIDC_AUDIENCE")), "Expected OIDC JWT aud claim")
-		oidcIssuer    = fs.String("oidc-issuer", envOr("ABR_OIDC_ISSUER", server.DefaultGitHubOIDCIssuer), "Expected OIDC JWT iss claim")
-		oidcJWKSURL   = fs.String("oidc-jwks-url", envOr("ABR_OIDC_JWKS_URL", server.DefaultGitHubOIDCJWKSURL), "OIDC JWKS URL")
+		port             = fs.String("port", envOr("PORT", "8080"), "HTTP listen port")
+		gcsBucket        = fs.String("gcs-bucket", os.Getenv("ABR_GCS_BUCKET"), "GCS bucket name (gs://bucket or bucket)")
+		gcsPrefix        = fs.String("gcs-prefix", envOr("ABR_GCS_PREFIX", "abr-v1"), "Optional object prefix inside GCS bucket")
+		storageDir       = fs.String("storage-dir", envOr("ABR_STORAGE_DIR", "/tmp/abr-server-data"), "Local storage directory when --gcs-bucket is unset")
+		signingSecret    = fs.String("signing-secret", os.Getenv("ABR_SIGNING_SECRET"), "Optional HMAC-SHA256 manifest signing secret")
+		signingPublicKey = fs.String("signing-public-key", os.Getenv("ABR_SIGNING_PUBLIC_KEY"), "Optional Ed25519 public key (ed25519-pub:...) for zero-trust manifest verification")
+		oidcEnabled      = fs.Bool("oidc", strings.EqualFold(strings.TrimSpace(os.Getenv("ABR_OIDC_ENABLED")), "true"), "Enable GitHub Actions OIDC JWT authentication for CI_READ")
+		oidcAudience     = fs.String("oidc-audience", strings.TrimSpace(os.Getenv("ABR_OIDC_AUDIENCE")), "Expected OIDC JWT aud claim")
+		oidcIssuer       = fs.String("oidc-issuer", envOr("ABR_OIDC_ISSUER", server.DefaultGitHubOIDCIssuer), "Expected OIDC JWT iss claim")
+		oidcJWKSURL      = fs.String("oidc-jwks-url", envOr("ABR_OIDC_JWKS_URL", server.DefaultGitHubOIDCJWKSURL), "OIDC JWKS URL")
 	)
 	if err := fs.Parse(args); err != nil {
 		return ServerConfig{}, err
@@ -116,12 +117,17 @@ func loadConfigFromFlagsAndEnv(args []string) (ServerConfig, error) {
 		}
 	}
 
+	effectiveSigningKey := strings.TrimSpace(*signingSecret)
+	if pub := strings.TrimSpace(*signingPublicKey); pub != "" {
+		effectiveSigningKey = pub
+	}
+
 	return ServerConfig{
 		Port:                    *port,
 		GCSBucket:               strings.TrimSpace(*gcsBucket),
 		GCSPrefix:               *gcsPrefix,
 		StorageDir:              *storageDir,
-		SigningSecret:           *signingSecret,
+		SigningSecret:           effectiveSigningKey,
 		Tokens:                  tokens,
 		OIDCEnabled:             *oidcEnabled,
 		OIDCIssuer:              *oidcIssuer,

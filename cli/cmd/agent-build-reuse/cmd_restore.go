@@ -20,7 +20,10 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 	commitRef := cli.FlagValueOr(args, "--commit", "HEAD")
 	remoteURL := cli.FlagValue(args, "--remote")
 	token := cli.ResolveToken(args, "--token", "AGENT_BUILD_REUSE_CI_TOKEN")
-	signingSecret := cli.ResolveToken(args, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	signingSecret := cli.ResolveToken(args, "--signing-public-key", "AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY")
+	if signingSecret == "" {
+		signingSecret = cli.ResolveToken(args, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	}
 	allowExperimental := cli.HasFlag(args, "--allow-experimental-history")
 	profile := projectstate.ProfileOutputsOnly
 	if cli.FlagValue(args, "--profile") == projectstate.ProfileIncrementalExperimental {
