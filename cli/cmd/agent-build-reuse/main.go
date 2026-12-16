@@ -36,6 +36,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleSession(args[1:], workingDir, sessionStore, journalStore, stdout, stderr)
 	case "run":
 		return handleRun(args[1:], workingDir, sessionStore, journalStore, stderr)
+	case "gc":
+		return handleGC(args[1:], stateDir, stdout, stderr)
 	case "checkpoint":
 		return handleCheckpoint(args[1:], workingDir, stateDir, sessionStore, stdout, stderr)
 	case "project-state":
@@ -98,6 +100,7 @@ Usage:
   agent-build-reuse ninja [info|normalize-mtimes] [options]
   agent-build-reuse keygen [--json]
   agent-build-reuse mcp
+  agent-build-reuse gc [--older-than 7d] [--dry-run] [--json] [--store-dir <path> | --remote <gs://...|s3://...>]
   agent-build-reuse version
 `, model.CLIVersion, model.SchemaVersionV1)
 }
