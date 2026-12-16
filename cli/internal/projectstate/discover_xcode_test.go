@@ -118,3 +118,31 @@ func TestXcodeAndSwiftPMCompatibilityChecks(t *testing.T) {
 		t.Fatalf("expected INCOMPATIBLE_SWIFT_VERSION, got %q", reason)
 	}
 }
+
+func TestProtectedSourceRootAllowsSwiftPMAndXcodeOutputSubdirs(t *testing.T) {
+	allowed := []string{
+		".build/arm64-apple-macosx/debug/_InstructionCounter.build/src/counter.c.o",
+		".abr-derived-data/SourcePackages/checkouts/swift/site/src/index.html",
+		".abr-derived-data/Build/Intermediates.noindex/Target.build/src/gen.swift",
+		"app/build/generated/ksp/debug/src/Foo.kt",
+	}
+	for _, p := range allowed {
+		if isProtectedSourceRoot(p) {
+			t.Fatalf("expected output subdir %q to be allowed, but was blocked as protected source root", p)
+		}
+	}
+
+	blocked := []string{
+		"src/main/App.swift",
+		"Sources/MyMod/src/Foo.swift",
+		".build/arm64-apple-macosx/debug/.git/config",
+		".abr-derived-data/SourcePackages/checkouts/foo/.git/HEAD",
+		".build/secret.pem",
+		".abr-derived-data/Build/Products/Debug/signing.key",
+	}
+	for _, p := range blocked {
+		if !isProtectedSourceRoot(p) {
+			t.Fatalf("expected sensitive/source path %q to be blocked as protected source root", p)
+		}
+	}
+}

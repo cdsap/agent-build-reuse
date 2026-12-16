@@ -8,9 +8,9 @@ on:
         required: false
         default: "macos-latest"
       cli_version:
-        description: "Released agent-build-reuse tag to benchmark (e.g. v0.3.0)"
+        description: "Released agent-build-reuse tag to benchmark (empty = build from this repo's source)"
         required: false
-        default: "v0.3.0"
+        default: ""
       target:
         description: "Target to run: all, swift-syntax-spm, lottie-ios-xcode, swiftformat-xcode, or scale100-spm"
         required: false
@@ -44,7 +44,7 @@ jobs:
             repo_url: "https://github.com/airbnb/lottie-ios.git"
             ref: "4.6.1"
             build_system: "xcode"
-            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build"
             edit_file: "Sources/Public/Logging/LottieLogger.swift"
             shards: "16"
           - id: swiftformat-xcode
@@ -52,7 +52,7 @@ jobs:
             repo_url: "https://github.com/nicklockwood/SwiftFormat.git"
             ref: "0.64.8"
             build_system: "xcode"
-            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build"
             edit_file: "Sources/CodeClimateReporter.swift"
             shards: "16"
           - id: scale100-spm
@@ -73,19 +73,33 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download verified static agent-build-reuse CLI (${{ inputs.cli_version || 'v0.3.0' }})
+      - uses: actions/checkout@v7
+        if: steps.filter.outputs.run == 'true' && inputs.cli_version == ''
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        if: steps.filter.outputs.run == 'true' && inputs.cli_version == ''
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+
+      - name: Acquire agent-build-reuse CLI (prebuilt release or source)
         if: steps.filter.outputs.run == 'true'
         run: |
           set -euo pipefail
-          VER="${{ inputs.cli_version || 'v0.3.0' }}"
-          BASE="https://github.com/cdsap/agent-build-reuse/releases/download/${VER}"
-          TMP="$(mktemp -d)"
-          trap 'rm -rf "$TMP"' EXIT
-          curl -fsSL "$BASE/agent-build-reuse-darwin-arm64" -o "$TMP/agent-build-reuse-darwin-arm64"
-          curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt"
-          (cd "$TMP" && grep " agent-build-reuse-darwin-arm64$" SHA256SUMS.txt | shasum -a 256 -c -)
-          chmod +x "$TMP/agent-build-reuse-darwin-arm64"
-          mv "$TMP/agent-build-reuse-darwin-arm64" "${RUNNER_TEMP}/agent-build-reuse"
+          VER="${{ inputs.cli_version }}"
+          if [[ -n "$VER" ]]; then
+            BASE="https://github.com/cdsap/agent-build-reuse/releases/download/${VER}"
+            TMP="$(mktemp -d)"
+            trap 'rm -rf "$TMP"' EXIT
+            curl -fsSL "$BASE/agent-build-reuse-darwin-arm64" -o "$TMP/agent-build-reuse-darwin-arm64"
+            curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt"
+            (cd "$TMP" && grep " agent-build-reuse-darwin-arm64$" SHA256SUMS.txt | shasum -a 256 -c -)
+            chmod +x "$TMP/agent-build-reuse-darwin-arm64"
+            mv "$TMP/agent-build-reuse-darwin-arm64" "${RUNNER_TEMP}/agent-build-reuse"
+          else
+            (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          fi
           "${RUNNER_TEMP}/agent-build-reuse" xcode info
 
       - name: Prepare workspace & normalize Git source mtimes
@@ -212,6 +226,7 @@ jobs:
           if [[ -f "${RUNNER_TEMP}/repo.bundle" ]]; then
             cp "${RUNNER_TEMP}/repo.bundle" "${RUNNER_TEMP}/out/repo.bundle"
           fi
+          cp "${RUNNER_TEMP}/agent-build-reuse" "${RUNNER_TEMP}/out/agent-build-reuse"
 
           echo "BENCH_PRODUCER id=${{ matrix.id }} buildMs=${PROD_MS} compiles=${PROD_COMPILES} captureMs=${CAP_MS} abrStoreKB=${ABR_BYTES} naiveTarKB=${NAIVE_BYTES}"
 
@@ -240,12 +255,12 @@ jobs:
             repo_url: "https://github.com/airbnb/lottie-ios.git"
             ref: "4.6.1"
             build_system: "xcode"
-            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build"
           - id: swiftformat-xcode
             repo_url: "https://github.com/nicklockwood/SwiftFormat.git"
             ref: "0.64.8"
             build_system: "xcode"
-            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build"
           - id: scale100-spm
             repo_url: "synthetic"
             ref: "synthetic"
@@ -275,6 +290,7 @@ jobs:
           mkdir -p /tmp/abr-bench
 
           clone_fresh() {
+            cd /tmp/abr-bench
             rm -rf "$WS"
             if [[ "${{ matrix.repo_url }}" == "synthetic" ]]; then
               git clone -q "${RUNNER_TEMP}/in/repo.bundle" "$WS"
@@ -336,13 +352,13 @@ jobs:
             repo_url: "https://github.com/airbnb/lottie-ios.git"
             ref: "4.6.1"
             build_system: "xcode"
-            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            build_cmd: "xcodebuild -workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/abr-bench/lottie-ios-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build"
             edit_file: "Sources/Public/Logging/LottieLogger.swift"
           - id: swiftformat-xcode
             repo_url: "https://github.com/nicklockwood/SwiftFormat.git"
             ref: "0.64.8"
             build_system: "xcode"
-            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO build"
+            build_cmd: "xcodebuild -project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx -derivedDataPath /tmp/abr-bench/swiftformat-xcode/.abr-derived-data CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build"
             edit_file: "Sources/CodeClimateReporter.swift"
           - id: scale100-spm
             repo_url: "synthetic"
@@ -360,20 +376,6 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download verified static agent-build-reuse CLI (${{ inputs.cli_version || 'v0.3.0' }})
-        if: steps.filter.outputs.run == 'true'
-        run: |
-          set -euo pipefail
-          VER="${{ inputs.cli_version || 'v0.3.0' }}"
-          BASE="https://github.com/cdsap/agent-build-reuse/releases/download/${VER}"
-          TMP="$(mktemp -d)"
-          trap 'rm -rf "$TMP"' EXIT
-          curl -fsSL "$BASE/agent-build-reuse-darwin-arm64" -o "$TMP/agent-build-reuse-darwin-arm64"
-          curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt"
-          (cd "$TMP" && grep " agent-build-reuse-darwin-arm64$" SHA256SUMS.txt | shasum -a 256 -c -)
-          chmod +x "$TMP/agent-build-reuse-darwin-arm64"
-          mv "$TMP/agent-build-reuse-darwin-arm64" "${RUNNER_TEMP}/agent-build-reuse"
-
       - uses: actions/download-artifact@v7
         if: steps.filter.outputs.run == 'true'
         with:
@@ -384,10 +386,13 @@ jobs:
         if: steps.filter.outputs.run == 'true'
         run: |
           set -euo pipefail
+          chmod +x "${RUNNER_TEMP}/in/agent-build-reuse"
+          cp "${RUNNER_TEMP}/in/agent-build-reuse" "${RUNNER_TEMP}/agent-build-reuse"
           WS="/tmp/abr-bench/${{ matrix.id }}"
           mkdir -p /tmp/abr-bench
 
           clone_fresh() {
+            cd /tmp/abr-bench
             rm -rf "$WS"
             if [[ "${{ matrix.repo_url }}" == "synthetic" ]]; then
               git clone -q "${RUNNER_TEMP}/in/repo.bundle" "$WS"

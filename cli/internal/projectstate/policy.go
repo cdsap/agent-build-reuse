@@ -167,12 +167,15 @@ func isProtectedSourceRoot(logicalPath string) bool {
 		return true
 	}
 
-	// Only check segments BEFORE the module's "build" output directory for source/script roots,
-	// so generated outputs inside build/ (e.g. Protobuf's `.../build/extracted-include-protos/main/src`
-	// or Kotlin DSL precompiled script outputs `.../build/.../*.gradle.kts`) are not falsely rejected.
+	// Only check segments BEFORE the module/toolchain output root ("build" for Gradle,
+	// ".build" for SwiftPM, "Build" or "SourcePackages" for Xcode DerivedData) for source/script
+	// roots, so generated/dependency outputs inside build directories (e.g. Protobuf's
+	// `.../build/extracted-include-protos/main/src`, SwiftPM C targets like
+	// `.build/arm64-apple-macosx/debug/_InstructionCounter.build/src`, or Xcode
+	// `.abr-derived-data/SourcePackages/checkouts/.../src`) are not falsely rejected.
 	buildIdx := -1
 	for i, seg := range segs {
-		if seg == "build" {
+		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" {
 			buildIdx = i
 			break
 		}
