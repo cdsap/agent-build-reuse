@@ -128,12 +128,35 @@ func requireValidLogicalPath(raw string) (string, error) {
 			return "", fmt.Errorf("%w: non-local Windows path %q", model.ErrInvalidID, raw)
 		}
 		for _, seg := range strings.Split(lp, "/") {
-			if strings.ContainsAny(seg, `<>:"|?*`) || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			if isUnsafeWindowsSegment(seg) {
 				return "", fmt.Errorf("%w: unsafe Windows path %q", model.ErrInvalidID, raw)
 			}
 		}
 	}
 	return lp, nil
+}
+
+func isUnsafeWindowsSegment(seg string) bool {
+	if strings.ContainsAny(seg, `<>:"|?*`) || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+		return true
+	}
+	for i := 0; i < len(seg); i++ {
+		if seg[i] < 0x20 {
+			return true
+		}
+	}
+	base := seg
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	base = strings.TrimRight(base, " ")
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
 }
 
 func filesystemPathKey(p string) string {

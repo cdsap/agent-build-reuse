@@ -55,6 +55,19 @@ func TestWindowsUnsafeLogicalPaths(t *testing.T) {
 	}
 }
 
+func TestIsUnsafeWindowsSegment(t *testing.T) {
+	for _, seg := range []string{"file:stream", "NUL", "nul.tar.gz", "COM1.txt", "com9 .log", "LPT1", "CON", "PRN", "AUX", "trailing.", "trailing ", "a?b", "bad\x01char"} {
+		if !isUnsafeWindowsSegment(seg) {
+			t.Errorf("expected unsafe Windows segment %q", seg)
+		}
+	}
+	for _, seg := range []string{"build", "classes", "COM10.txt", "console.txt", "null.txt", ".gradle"} {
+		if isUnsafeWindowsSegment(seg) {
+			t.Errorf("expected safe Windows segment %q", seg)
+		}
+	}
+}
+
 func TestIsSubPathAllowsDotDotPrefix(t *testing.T) {
 	base := t.TempDir()
 	if !isSubPath(base, filepath.Join(base, "..cache")) {
