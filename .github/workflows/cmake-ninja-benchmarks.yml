@@ -21,7 +21,7 @@ jobs:
             build_dir: "cmake-build"
             cmake_args: "-DFMT_TEST=ON -DFMT_DOC=OFF"
             edit_file: "src/format.cc"
-            verify_cmd: "./cmake-build/bin/core-test --gtest_filter=* >/dev/null 2>&1 || test -x ./cmake-build/bin/core-test"
+            verify_cmd: "test -x ./cmake-build/bin/os-test && ./cmake-build/bin/os-test --gtest_list_tests | head -n 5"
           - id: zstd
             repo: https://github.com/facebook/zstd.git
             ref: "v1.5.7"
@@ -132,7 +132,7 @@ jobs:
           grep -q "restored=true" /tmp/abr-exact-restore.log
           ABR_EXACT_RESTORE_MS=$((R1 - R0))
           B0=$(now_ms)
-          ninja -C "${{ matrix.build_dir }}" > /tmp/abr-exact.log 2>&1
+          ninja -C "${{ matrix.build_dir }}" > /tmp/abr-exact.log 2>&1 || { cat /tmp/abr-exact.log; exit 1; }
           B1=$(now_ms)
           ABR_EXACT_BUILD_MS=$((B1 - B0))
           ABR_EXACT_ACTIONS=$(count_actions /tmp/abr-exact.log)
@@ -162,7 +162,7 @@ jobs:
           grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/abr-pr-restore.log
           ABR_PR_RESTORE_MS=$((R1 - R0))
           B0=$(now_ms)
-          ninja -C "${{ matrix.build_dir }}" > /tmp/abr-pr.log 2>&1
+          ninja -C "${{ matrix.build_dir }}" > /tmp/abr-pr.log 2>&1 || { cat /tmp/abr-pr.log; exit 1; }
           B1=$(now_ms)
           ABR_PR_BUILD_MS=$((B1 - B0))
           ABR_PR_ACTIONS=$(count_actions /tmp/abr-pr.log)
