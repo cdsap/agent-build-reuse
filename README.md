@@ -2,7 +2,7 @@
 
 **Live interactive site & recorded demos:** [`https://cdsap.github.io/agent-build-reuse/`](https://cdsap.github.io/agent-build-reuse/)
 
-Reuse coding-agent Gradle, Xcode, and SwiftPM build work in CI by capturing validated source state, promoting relevant native Build Cache entries, and (where safe and beneficial) transferring signed project outputs and compatible incremental execution state.
+Reuse coding-agent **Gradle, Xcode, SwiftPM, and Rust (`cargo`)** build work in CI by capturing validated source state, promoting relevant native Build Cache entries, and (where safe and beneficial) transferring signed project outputs and compatible incremental execution state.
 
 Reference implementation for test-class attestation reuse: [`cdsap/agent-test-reuse`](https://github.com/cdsap/agent-test-reuse).
 
@@ -61,7 +61,35 @@ Validated across **12 separate fresh GitHub Actions `macos-latest` (`macos-26-ar
 | **`airbnb/lottie-ios` (`4.6.1`, `Lottie.xcworkspace` iOS Simulator)** | `604` compiles (`112.0 s` prod / `44.8 s` fast VM) | **`604 / 604` compiles (`0%` saved!)** | **`3 / 604` compiles (`99.5%` skipped)** (`59.9 s`, `-46.5%` vs prod) | **`120 / 604` compiles (`80.1%` skipped)** (`42.3 s`) | `4,556` files (`649.3 MB → 327.7 MB`) |
 | **`nicklockwood/SwiftFormat` (`0.64.8`, `SwiftFormat.xcodeproj` macOS)** | `206` compiles (`105.5 s` `SwiftCompile` CPU) | **`206 / 206` compiles (`0%` saved!)** | **`2 / 206` compiles (`99.0%` skipped; `SwiftCompile` `0.0 s`!)** | **`7 / 206` compiles (`96.6%` skipped; `SwiftCompile` `4.2 s`)** | `1,082` files (`49.6 MB → 15.5 MB`, `2.5×` smaller than tar) |
 
-## Build the Native Go Binaries
+> **Controlled same-VM Xcode 26 comparison ([Run `49709689547`](https://github.com/cdsap/agent-build-reuse/actions/runs/49709689547)):** On the exact same `macos-26-arm64` VM, `airbnb/lottie-ios` iOS Simulator dropped from `66.84 s` Clean → `39.70 s` Xcode 26 Native Compilation Cache (`38.90 s` build) vs **`41.08 s` ABR Exact (`32.68 s` `xcodebuild` — fastest build phase, `3/604` compiles)**. Apple `test-evidence` (`export-apple-skip-args`) was also verified live on `macos-latest` (`0` executed tests after `--skip`).
+
+### Rust (`cargo` / `target/`) Real-World Benchmarks ([Full Report](docs/benchmarks/rust-cargo-benchmarks.md))
+
+Validated on GitHub Actions `ubuntu-latest` (`rustc 1.100.1`, `cargo 1.100.1`, [Run `49705709208`](https://github.com/cdsap/agent-build-reuse/actions/runs/49705709208), `4/4` jobs green):
+
+| Real-World Rust Project (`ubuntu-latest`) | Clean CI (`cargo build`) | Naive Cache (no `mtime` norm) | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 Rust Edit (`ANCESTOR_FALLBACK`) | Payload (`target/`) |
+|---|---:|---:|---|---|---|
+| **`BurntSushi/ripgrep` (`14.1.1`, `33` crates)** | `9.54 s` (`33` crates) | `4.01 s` (`9` workspace crates recompiled) | **`1.70 s`** (**`-82.2%` / `5.6×`**, **`61 ms` `cargo build`**, **`0 / 33` crates**) | **`3.71 s`** (**`-61.2%` / `2.6×`**, `3 / 33` crates) | `348` files (`261.3 MB → 69.5 MB`) |
+| **`sharkdp/fd` (`v10.2.0`, `64` crates)** | `52.57 s` (`64` crates) | `3.59 s` (`1` root crate recompiled) | **`4.01 s`** (**`-92.4%` / `13.1×`**, **`79 ms` `cargo build`**, **`0 / 64` crates**) | **`5.23 s`** (**`-90.1%` / `10.1×`**, `1 / 64` crate) | `1,577` files (`746.7 MB → 193.5 MB`) |
+
+## Install & Build
+
+### Homebrew (macOS & Linux)
+```bash
+brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
+brew install agent-build-reuse
+```
+
+### GitHub Actions Composite Action (Floating `@v0` Tag)
+```yaml
+- uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
+  with:
+    server-url: ${{ vars.ABR_SERVER_URL }} # or gs://bucket/prefix / s3://bucket/prefix
+    build-system: gradle # gradle | xcode | swiftpm | rust
+    cli-version: v0.4.0
+```
+
+### Build the Native Go Binaries from Source
 
 ```bash
 cd cli
@@ -108,9 +136,10 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 - [ABR-11 Selective Transfer & CAS Spike Report](docs/benchmarks/abr-11-selective-transfer-spike.md)
 - [ABR-13 ProjectGenerator Scale Benchmarks (JVM & Android)](docs/benchmarks/abr-13-projectgenerator-scale-benchmarks.md)
 - [Live GCP Cloud Run + GCS + GitHub Actions E2E Report (`android/nowinandroid` & 200-Module Scale)](docs/benchmarks/live-gcp-github-actions-e2e.md)
-- [Path-Relocation & Workspace-Path Analysis (Gradle 9.x)](docs/benchmarks/path-relocation-analysis.md)
+- [Path-Relocation & Workspace-Path Analysis (Gradle, SwiftPM/Xcode & Rust)](docs/benchmarks/path-relocation-analysis.md)
 - [Multi-Commit Coding-Agent Session Benchmark (10 Commits: Archive vs CAS)](docs/benchmarks/multi-commit-session-benchmark.md)
-- [Xcode & SwiftPM Build Reuse Report (Apple Silicon `llbuild` GA)](docs/benchmarks/xcode-swiftpm-spike.md)
+- [Xcode & SwiftPM Real-World Benchmark Report (Apple Silicon `llbuild` GA)](docs/benchmarks/xcode-swiftpm-spike.md)
+- [Rust (`cargo` / `target/`) Real-World Benchmark Report (`ripgrep` & `fd`)](docs/benchmarks/rust-cargo-benchmarks.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
 
 ## Development & Validation

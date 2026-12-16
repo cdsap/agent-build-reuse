@@ -38,6 +38,17 @@ Verified end-to-end across **12 separate fresh GitHub Actions `macos-latest` (`m
 > 3. **Monolithic target `SwiftEmitModule` behavior:** On single-target `.xcodeproj` apps like `SwiftFormat`, `xcodebuild` still runs `SwiftEmitModule` (`~12.6 s` on slow VM) even when `SwiftCompile` is `0.00 s`. Multi-module SwiftPM/Xcode apps (like `swift-syntax` and the 100-module app) avoid re-emitting untouched modules completely, yielding **`2.8×–8.7×` end-to-end wall-clock speedups**.
 > 4. **Real-world policy bug caught & fixed ([PR #139](https://github.com/cdsap/agent-build-reuse/pull/139)):** Running against `swift-syntax` and `lottie-ios` exposed that `isProtectedSourceRoot` previously only exempted subdirectories under Gradle's `build/`, falsely declining `.build/.../_InstructionCounter.build/src` (`swift-syntax`) and `.abr-derived-data/SourcePackages/checkouts/swift/site/src` (`lottie-ios`). Exempting `.build`, `Build`, and `SourcePackages` output roots (while keeping `.git`, `.pem`, `.key`, `.env`, and pre-output `src/` strictly blocked) resolved both cleanly.
 
+### 1.3 Controlled Same-VM 5-Scenario Xcode Benchmark vs Xcode 26 Compilation Cache ([Run `49709689547`](https://github.com/cdsap/agent-build-reuse/actions/runs/49709689547))
+
+To eliminate `macos-26-arm64` cross-VM host CPU variance completely, all 5 scenarios were executed sequentially on the **exact same `macos-26-arm64` VM** (fresh `git clone` and fresh `DerivedData` per scenario) in [`.github/workflows/xcode-samevm-ios-benchmark.yml`](../../.github/workflows/xcode-samevm-ios-benchmark.yml) (`3/3` jobs green):
+
+| Project (Controlled Same-VM `macos-26-arm64`) | Clean CI | Naive Cache (no `mtime` norm) | Xcode 26 Compilation Cache (`COMPILATION_CACHE_ENABLE_CACHING=YES`) | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 Swift Edit (`ANCESTOR_FALLBACK`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`airbnb/lottie-ios`** (`Lottie (iOS)`, `generic/platform=iOS Simulator`) | **`66.84 s`** (`604` compiles) | `46.51 s` (`4.10 s` + `42.42 s`, `604` compiles) | **`39.70 s`** (`0.81 s` + `38.90 s`, `-40.6%`, `295 MB` cache) | **`41.08 s`** (`8.39 s` + **`32.68 s` build** — fastest `xcodebuild` phase, **`3 / 604` compiles**, `-38.5%`) | `59.89 s` (`9.10 s` + `50.80 s`, `120 / 604` compiles) |
+| **`nicklockwood/SwiftFormat`** (`SwiftFormat.xcodeproj`, `macosx`) | **`38.61 s`** (`206` compiles) | `26.16 s` (`0.84 s` + `25.32 s`, `206` compiles) | **`18.74 s`** (`0.41 s` + `18.33 s`, `-51.5%`, `140 MB` cache) | **`28.98 s`** (`2.31 s` + `26.67 s`, **`2 / 206` compiles**, `15.5 MB` — `9×` smaller) | **`27.90 s`** (`1.99 s` + `25.91 s`, **`7 / 206` compiles**, `-27.7%`) |
+
+- **Live `macos-latest` Apple `test-evidence` E2E (`Run 49709689547`):** `swift test --parallel --xunit-output test-results.xml` → `agent-build-reuse test-evidence capture` (`3/3` signed suites) → `export-apple-skip-args` (`-skip-testing:CalcTests/AlphaTests ...` & `--skip CalcTests.AlphaTests ...`) → `swift test --parallel $SWIFT_FLAGS` verified **`0` tests executed** after skip.
+
 ---
 
 ## 2. Earlier Validation Runs (25-Module Fixture on `macos-latest` & Local Apple Silicon)
