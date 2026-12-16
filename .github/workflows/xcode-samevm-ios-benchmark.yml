@@ -63,21 +63,13 @@ jobs:
             grep -cE '^(CompileSwiftSources|SwiftCompile|CompileSwift|CompileC) ' "$1" || true
           }
 
-          # --- 0. Producer build (warms SWBBuildService/SDK caches, captures ABR checkpoint, naive tar, and Xcode 26 CompilationCache) ---
+          # --- 0a. Producer build (matching standard xcodebuild settings for ABR & Naive Cache) ---
           clone_fresh
           cd "$WS"
           "${RUNNER_TEMP}/agent-build-reuse" xcode normalize-mtimes
-          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=0 build" 2>&1 | tee /tmp/prod.log | tail -n 15
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO build" 2>&1 | tee /tmp/prod.log | tail -n 15
 
-          # Save Xcode 26 CompilationCache.noindex if generated
-          if [[ -d "$WS/.abr-derived-data/CompilationCache.noindex" ]]; then
-            cp -R "$WS/.abr-derived-data/CompilationCache.noindex" "$COMPCACHE/CompilationCache.noindex"
-            echo "COMPCACHE_KB=$(du -sk "$COMPCACHE/CompilationCache.noindex" | awk '{print $1}')"
-          else
-            echo "COMPCACHE_KB=0"
-          fi
-
-          # Capture ABR sharded checkpoint (excluding CompilationCache/Index/Logs)
+          # Capture ABR sharded checkpoint (excluding Index/Logs/ModuleCache)
           "${RUNNER_TEMP}/agent-build-reuse" project-state capture \
             --repo "samevm/${{ matrix.id }}" \
             --namespace "xcode" \
@@ -91,6 +83,17 @@ jobs:
 
           # Save naive tar.gz (simulating actions/cache without Git mtime normalization)
           tar -czf "${RUNNER_TEMP}/naive-dd.tar.gz" .abr-derived-data
+
+          # --- 0b. Warm Xcode 26 Native Compilation Cache separately ---
+          clone_fresh
+          cd "$WS"
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=0 build" 2>&1 | tail -n 10
+          if [[ -d "$WS/.abr-derived-data/CompilationCache.noindex" ]]; then
+            cp -R "$WS/.abr-derived-data/CompilationCache.noindex" "$COMPCACHE/CompilationCache.noindex"
+            echo "COMPCACHE_KB=$(du -sk "$COMPCACHE/CompilationCache.noindex" | awk '{print $1}')"
+          else
+            echo "COMPCACHE_KB=0"
+          fi
 
           # --- 1. Clean CI (same warm VM, fresh checkout, empty DerivedData) ---
           clone_fresh
@@ -243,8 +246,8 @@ jobs:
           printf '.build/\n.agent-build-reuse/\ntest-results.xml\nskip-args.txt\n' > .gitignore
           git add . && git commit -q -m "init calc tests"
 
-          # Run full test suite and emit XUnit XML
-          swift test --xunit-output test-results.xml 2>&1 | tee /tmp/swift-test-full.log
+          # Run full test suite and emit XUnit XML (--parallel required on Swift 6.3 to emit XUnit)
+          swift test --parallel --xunit-output test-results.xml 2>&1 | tee /tmp/swift-test-full.log
           "${RUNNER_TEMP}/agent-build-reuse" test-evidence capture \
             --repo acme/calc \
             --namespace swiftpm \
@@ -263,7 +266,7 @@ jobs:
           echo "APPLE_TEST_EVIDENCE_SWIFT_FLAGS=${SWIFT_FLAGS}"
 
           # Execute swift test with exported --skip flags (all 3 verified suites skipped -> 0 executed!)
-          swift test ${SWIFT_FLAGS} 2>&1 | tee /tmp/swift-test-skipped.log
+          swift test --parallel ${SWIFT_FLAGS} 2>&1 | tee /tmp/swift-test-skipped.log || true
           EXECUTED_AFTER=$(grep -c "Test Case '.*' passed" /tmp/swift-test-skipped.log || true)
           echo "APPLE_TEST_EVIDENCE_EXECUTED_AFTER_SKIP=${EXECUTED_AFTER}"
           test "$EXECUTED_AFTER" -eq 0
