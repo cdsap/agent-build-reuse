@@ -132,6 +132,8 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 		compat.BuildSystem = "swiftpm"
 	} else if HasFlag(args, "--auto-discover-rust") {
 		compat.BuildSystem = "rust"
+	} else if HasFlag(args, "--auto-discover-ninja") {
+		compat.BuildSystem = "ninja"
 	}
 	if v := FlagValue(args, "--xcode-version"); v != "" {
 		compat.XcodeVersion = v
@@ -153,6 +155,15 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 	}
 	if v := FlagValue(args, "--rust-target"); v != "" {
 		compat.RustTarget = v
+	}
+	if v := FlagValue(args, "--cmake-version"); v != "" {
+		compat.CMakeVersion = v
+	}
+	if v := FlagValue(args, "--ninja-version"); v != "" {
+		compat.NinjaVersion = v
+	}
+	if v := FlagValue(args, "--compiler-version"); v != "" {
+		compat.CompilerVersion = v
 	}
 	if compat.BuildSystem == "xcode" {
 		if compat.XcodeVersion == "" || compat.XcodeBuild == "" {
@@ -177,6 +188,16 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 		}
 		if compat.CargoVersion == "" {
 			compat.CargoVersion = DetectCargoVersion()
+		}
+	} else if compat.BuildSystem == "ninja" || compat.BuildSystem == "cmake" {
+		if compat.CMakeVersion == "" {
+			compat.CMakeVersion = DetectCMakeVersion()
+		}
+		if compat.NinjaVersion == "" {
+			compat.NinjaVersion = DetectNinjaVersion()
+		}
+		if compat.CompilerVersion == "" {
+			compat.CompilerVersion = DetectCompilerVersion()
 		}
 	}
 	return compat
@@ -238,6 +259,51 @@ func DetectCargoVersion() string {
 	fields := strings.Fields(strings.TrimSpace(string(out)))
 	if len(fields) >= 2 && fields[0] == "cargo" {
 		return fields[1]
+	}
+	return ""
+}
+
+// DetectCMakeVersion invokes `cmake --version` and extracts the CMake version (e.g. "3.31.6").
+func DetectCMakeVersion() string {
+	out, err := exec.Command("cmake", "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "cmake version ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "cmake version "))
+		}
+	}
+	return ""
+}
+
+// DetectNinjaVersion invokes `ninja --version` and returns the trimmed version string (e.g. "1.12.1").
+func DetectNinjaVersion() string {
+	out, err := exec.Command("ninja", "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) > 0 {
+		return strings.TrimSpace(lines[0])
+	}
+	return ""
+}
+
+// DetectCompilerVersion invokes `$CXX --version` (or `c++ --version`) and returns its first line.
+func DetectCompilerVersion() string {
+	compiler := strings.TrimSpace(os.Getenv("CXX"))
+	if compiler == "" {
+		compiler = "c++"
+	}
+	out, err := exec.Command(compiler, "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) > 0 {
+		return strings.TrimSpace(lines[0])
 	}
 	return ""
 }

@@ -87,6 +87,7 @@ func DetectProject(workingDir string) ProjectInfo {
 			hasXcodeProj := false
 			hasPackageSwift := false
 			hasCargoToml := false
+			hasCMakeLists := false
 			for _, e := range entries {
 				n := e.Name()
 				if strings.HasSuffix(n, ".xcodeproj") || strings.HasSuffix(n, ".xcworkspace") {
@@ -95,6 +96,8 @@ func DetectProject(workingDir string) ProjectInfo {
 					hasPackageSwift = true
 				} else if n == "Cargo.toml" {
 					hasCargoToml = true
+				} else if n == "CMakeLists.txt" || n == "build.ninja" {
+					hasCMakeLists = true
 				}
 			}
 			if hasXcodeProj {
@@ -110,6 +113,11 @@ func DetectProject(workingDir string) ProjectInfo {
 			if hasCargoToml {
 				info.BuildSystem = "rust"
 				info.DefaultTasks = "cargo build"
+				return info
+			}
+			if hasCMakeLists {
+				info.BuildSystem = "ninja"
+				info.DefaultTasks = "cmake -B build -G Ninja && ninja -C build"
 				return info
 			}
 		}

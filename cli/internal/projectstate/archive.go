@@ -35,7 +35,7 @@ func shouldPreserveMtimes(req CaptureRequest) bool {
 		return true
 	}
 	bs := strings.ToLower(strings.TrimSpace(req.Compatibility.BuildSystem))
-	return bs == "xcode" || bs == "swiftpm" || bs == "rust"
+	return bs == "xcode" || bs == "swiftpm" || bs == "rust" || bs == "ninja" || bs == "cmake"
 }
 
 type CaptureReport struct {

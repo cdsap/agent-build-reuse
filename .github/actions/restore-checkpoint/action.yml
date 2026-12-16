@@ -38,7 +38,7 @@ inputs:
     required: false
     default: "outputs-only"
   build-system:
-    description: "Build system: gradle, xcode, swiftpm, or rust."
+    description: "Build system: gradle, xcode, swiftpm, rust, or ninja."
     required: false
     default: "gradle"
   allow-experimental-history:
@@ -91,6 +91,18 @@ inputs:
     default: ""
   rust-target:
     description: "Optional Rust target triple pin (e.g. x86_64-unknown-linux-gnu)."
+    required: false
+    default: ""
+  cmake-version:
+    description: "Optional explicit CMake version override (auto-detected when empty)."
+    required: false
+    default: ""
+  ninja-version:
+    description: "Optional explicit Ninja version override (auto-detected when empty)."
+    required: false
+    default: ""
+  compiler-version:
+    description: "Optional explicit C/C++ compiler version override (auto-detected when empty)."
     required: false
     default: ""
   os-family:
@@ -243,6 +255,9 @@ runs:
         INPUT_RUST_VER: ${{ inputs.rust-version }}
         INPUT_CARGO_VER: ${{ inputs.cargo-version }}
         INPUT_RUST_TARGET: ${{ inputs.rust-target }}
+        INPUT_CMAKE_VER: ${{ inputs.cmake-version }}
+        INPUT_NINJA_VER: ${{ inputs.ninja-version }}
+        INPUT_COMPILER_VER: ${{ inputs.compiler-version }}
         INPUT_OS_FAMILY: ${{ inputs.os-family }}
         INPUT_OS_ARCH: ${{ inputs.os-arch }}
         INPUT_PATH_PREFIXES: ${{ inputs.path-prefixes }}
@@ -307,6 +322,15 @@ runs:
         fi
         if [[ -n "$INPUT_RUST_TARGET" ]]; then
           ARGS+=(--rust-target "$INPUT_RUST_TARGET")
+        fi
+        if [[ -n "$INPUT_CMAKE_VER" ]]; then
+          ARGS+=(--cmake-version "$INPUT_CMAKE_VER")
+        fi
+        if [[ -n "$INPUT_NINJA_VER" ]]; then
+          ARGS+=(--ninja-version "$INPUT_NINJA_VER")
+        fi
+        if [[ -n "$INPUT_COMPILER_VER" ]]; then
+          ARGS+=(--compiler-version "$INPUT_COMPILER_VER")
         fi
         if [[ -n "$INPUT_SWIFT_VER" ]]; then
           ARGS+=(--swift-version "$INPUT_SWIFT_VER")

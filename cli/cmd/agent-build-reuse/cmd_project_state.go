@@ -119,8 +119,17 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			}
 			paths = append(paths, discovered...)
 		}
+		if cli.HasFlag(rest, "--auto-discover-ninja") {
+			buildRel := cli.FlagValueOr(rest, "--build-dir", "build")
+			discovered, err := projectstate.DiscoverNinjaPaths(workingDir, buildRel)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed auto-discovering CMake/Ninja build paths:", err)
+				return 1
+			}
+			paths = append(paths, discovered...)
+		}
 		if len(paths) == 0 {
-			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, --auto-discover-xcode, or --auto-discover-rust is required")
+			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, --auto-discover-xcode, --auto-discover-rust, or --auto-discover-ninja is required")
 			return 1
 		}
 		if cli.HasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {

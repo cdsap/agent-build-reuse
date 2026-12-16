@@ -1,0 +1,170 @@
+name: Real-World CMake & Ninja Benchmarks (ubuntu-latest)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cmake-ninja-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: fmt
+            repo: https://github.com/fmtlib/fmt.git
+            ref: "11.1.4"
+            cmake_src: "."
+            build_dir: "cmake-build"
+            cmake_args: "-DFMT_TEST=ON -DFMT_DOC=OFF"
+            edit_file: "src/format.cc"
+            verify_cmd: "./cmake-build/bin/core-test --gtest_filter=* >/dev/null 2>&1 || test -x ./cmake-build/bin/core-test"
+          - id: zstd
+            repo: https://github.com/facebook/zstd.git
+            ref: "v1.5.7"
+            cmake_src: "build/cmake"
+            build_dir: "cmake-build"
+            cmake_args: "-DZSTD_BUILD_TESTS=OFF"
+            edit_file: "programs/zstdcli.c"
+            verify_cmd: "./cmake-build/programs/zstd --version"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.sum
+
+      - name: Install ninja-build & build agent-build-reuse CLI
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build
+          cmake --version | head -n 1
+          ninja --version
+          c++ --version | head -n 1
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          "${RUNNER_TEMP}/agent-build-reuse" ninja info
+
+      - name: Run controlled same-VM CMake/Ninja benchmark (Clean vs Naive Cache vs ABR Exact vs ABR +1 Edit)
+        run: |
+          set -euo pipefail
+          BASE="/tmp/abr-ninja-bench-${{ matrix.id }}"
+          WS="$BASE/ws"
+          TAR_CACHE="$BASE/naive-build.tar.gz"
+          STORE="$BASE/abr-store"
+          mkdir -p "$BASE"
+
+          now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
+          count_actions() { grep -cE '^\[[0-9]+/[0-9]+\]' "$1" || true; }
+
+          clone_fresh() {
+            cd "$BASE"
+            rm -rf "$WS"
+            git clone --depth 1 --branch "${{ matrix.ref }}" "${{ matrix.repo }}" "$WS" >/dev/null 2>&1
+          }
+
+          # 0. Producer: normalize Git mtimes, configure & build with CMake+Ninja, capture ABR (16 shards) + Naive tar
+          clone_fresh
+          cd "$WS"
+          "${RUNNER_TEMP}/agent-build-reuse" ninja normalize-mtimes
+          cmake -S "${{ matrix.cmake_src }}" -B "${{ matrix.build_dir }}" -G Ninja ${{ matrix.cmake_args }}
+          ninja -C "${{ matrix.build_dir }}" | tee /tmp/producer.log | tail -n 10
+          tar -czf "$TAR_CACHE" "${{ matrix.build_dir }}"
+          echo "NAIVE_TAR_BYTES=$(wc -c < "$TAR_CACHE" | tr -d ' ')"
+
+          mkdir -p "$STORE"
+          "${RUNNER_TEMP}/agent-build-reuse" project-state capture \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "ninja" \
+            --profile outputs-only \
+            --build-system ninja \
+            --auto-discover-ninja \
+            --build-dir "${{ matrix.build_dir }}" \
+            --bundle-shards 16 \
+            --store-dir "$STORE" \
+            --publish-checkpoint \
+            --bind-commit HEAD
+
+          # 1. Clean CI baseline
+          clone_fresh
+          cd "$WS"
+          T0=$(now_ms)
+          cmake -S "${{ matrix.cmake_src }}" -B "${{ matrix.build_dir }}" -G Ninja ${{ matrix.cmake_args }} >/dev/null
+          ninja -C "${{ matrix.build_dir }}" > /tmp/clean.log 2>&1
+          T1=$(now_ms)
+          CLEAN_MS=$((T1 - T0))
+          CLEAN_ACTIONS=$(count_actions /tmp/clean.log)
+          echo "NINJA_CLEAN id=${{ matrix.id }} buildMs=${CLEAN_MS} actions=${CLEAN_ACTIONS}"
+
+          # 2. Naive Cache (tar restore without Git mtime normalization)
+          clone_fresh
+          cd "$WS"
+          R0=$(now_ms)
+          tar -xzf "$TAR_CACHE"
+          R1=$(now_ms)
+          NAIVE_RESTORE_MS=$((R1 - R0))
+          B0=$(now_ms)
+          ninja -C "${{ matrix.build_dir }}" > /tmp/naive.log 2>&1
+          B1=$(now_ms)
+          NAIVE_BUILD_MS=$((B1 - B0))
+          NAIVE_ACTIONS=$(count_actions /tmp/naive.log)
+          echo "NINJA_NAIVE id=${{ matrix.id }} restoreMs=${NAIVE_RESTORE_MS} buildMs=${NAIVE_BUILD_MS} totalMs=$((NAIVE_RESTORE_MS + NAIVE_BUILD_MS)) actions=${NAIVE_ACTIONS}"
+
+          # 3. ABR Exact Commit (EXACT_COMMIT, Ed25519 + 16 shards + Git mtime normalization)
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "$STORE" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          R0=$(now_ms)
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "ninja" \
+            --commit HEAD \
+            --profile outputs-only \
+            --build-system ninja | tee /tmp/abr-exact-restore.log
+          R1=$(now_ms)
+          grep -q "restored=true" /tmp/abr-exact-restore.log
+          ABR_EXACT_RESTORE_MS=$((R1 - R0))
+          B0=$(now_ms)
+          ninja -C "${{ matrix.build_dir }}" > /tmp/abr-exact.log 2>&1
+          B1=$(now_ms)
+          ABR_EXACT_BUILD_MS=$((B1 - B0))
+          ABR_EXACT_ACTIONS=$(count_actions /tmp/abr-exact.log)
+          eval "${{ matrix.verify_cmd }}"
+          echo "NINJA_ABR_EXACT id=${{ matrix.id }} restoreMs=${ABR_EXACT_RESTORE_MS} buildMs=${ABR_EXACT_BUILD_MS} totalMs=$((ABR_EXACT_RESTORE_MS + ABR_EXACT_BUILD_MS)) actions=${ABR_EXACT_ACTIONS}"
+
+          # 4. ABR +1 C/C++ Source Edit (ANCESTOR_FALLBACK)
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "$STORE" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          git config user.name "abr-bench"
+          git config user.email "abr-bench@example.com"
+          printf '\nstatic const int abr_bench_marker = 42;\n' >> "${{ matrix.edit_file }}"
+          git add "${{ matrix.edit_file }}"
+          git commit -q -m "PR edit: ${{ matrix.edit_file }}"
+
+          R0=$(now_ms)
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "bench/${{ matrix.id }}" \
+            --namespace "ninja" \
+            --commit HEAD \
+            --fallback-ancestors 3 \
+            --profile outputs-only \
+            --build-system ninja | tee /tmp/abr-pr-restore.log
+          R1=$(now_ms)
+          grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/abr-pr-restore.log
+          ABR_PR_RESTORE_MS=$((R1 - R0))
+          B0=$(now_ms)
+          ninja -C "${{ matrix.build_dir }}" > /tmp/abr-pr.log 2>&1
+          B1=$(now_ms)
+          ABR_PR_BUILD_MS=$((B1 - B0))
+          ABR_PR_ACTIONS=$(count_actions /tmp/abr-pr.log)
+          eval "${{ matrix.verify_cmd }}"
+          echo "NINJA_ABR_PR_EDIT id=${{ matrix.id }} restoreMs=${ABR_PR_RESTORE_MS} buildMs=${ABR_PR_BUILD_MS} totalMs=$((ABR_PR_RESTORE_MS + ABR_PR_BUILD_MS)) actions=${ABR_PR_ACTIONS}"

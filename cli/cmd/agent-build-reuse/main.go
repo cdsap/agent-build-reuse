@@ -54,6 +54,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleXcode(args[1:], workingDir, stdout, stderr)
 	case "rust":
 		return handleRust(args[1:], workingDir, stdout, stderr)
+	case "ninja":
+		return handleNinja(args[1:], workingDir, stdout, stderr)
 	case "keygen":
 		return handleKeygen(args[1:], stdout, stderr)
 	case "mcp":
@@ -93,6 +95,7 @@ Usage:
   agent-build-reuse init [--backend cloudrun|gcs|s3] [--remote <url>] [--write-ci] [--write-agent-guide] [--install-hooks]
   agent-build-reuse xcode [info|normalize-mtimes] [options]
   agent-build-reuse rust [info|normalize-mtimes] [options]
+  agent-build-reuse ninja [info|normalize-mtimes] [options]
   agent-build-reuse keygen [--json]
   agent-build-reuse mcp
   agent-build-reuse version
