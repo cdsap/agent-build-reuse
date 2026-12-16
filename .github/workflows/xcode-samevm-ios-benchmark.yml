@@ -1,0 +1,319 @@
+name: Controlled Same-VM iOS Xcode Benchmark, Apple Test-Evidence & Path Relocation (macos-latest)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label"
+        required: false
+        default: "macos-latest"
+
+permissions:
+  contents: read
+
+jobs:
+  # 1. Controlled same-VM Xcode benchmark eliminating cross-VM Apple Silicon host CPU variance.
+  #    Runs Clean, Naive Cache (no mtime norm), Xcode 26 Native Compilation Cache,
+  #    ABR Exact Commit, and ABR +1 Swift Edit on the EXACT same macos-26-arm64 VM.
+  samevm-xcode-bench:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: lottie-ios
+            repo_url: "https://github.com/airbnb/lottie-ios.git"
+            ref: "4.6.1"
+            xc_args: "-workspace Lottie.xcworkspace -scheme 'Lottie (iOS)' -destination 'generic/platform=iOS Simulator'"
+            edit_file: "Sources/Public/Logging/LottieLogger.swift"
+          - id: swiftformat
+            repo_url: "https://github.com/nicklockwood/SwiftFormat.git"
+            ref: "0.64.8"
+            xc_args: "-project SwiftFormat.xcodeproj -scheme 'SwiftFormat (Command Line Tool)' -sdk macosx"
+            edit_file: "Sources/CodeClimateReporter.swift"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+
+      - name: Run controlled same-VM 5-scenario Xcode benchmark
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+          "${RUNNER_TEMP}/agent-build-reuse" xcode info
+
+          WS="/tmp/abr-samevm/${{ matrix.id }}"
+          STORE="${RUNNER_TEMP}/abr-store"
+          COMPCACHE="${RUNNER_TEMP}/compcache"
+          mkdir -p /tmp/abr-samevm "$STORE" "$COMPCACHE"
+
+          clone_fresh() {
+            cd /tmp/abr-samevm
+            rm -rf "$WS"
+            git clone -q --depth 1 --branch "${{ matrix.ref }}" "${{ matrix.repo_url }}" "$WS"
+            printf '\n.abr-derived-data/\n.agent-build-reuse/\n' >> "$WS/.git/info/exclude"
+          }
+
+          count_compiles() {
+            grep -cE '^(CompileSwiftSources|SwiftCompile|CompileSwift|CompileC) ' "$1" || true
+          }
+
+          # --- 0. Producer build (warms SWBBuildService/SDK caches, captures ABR checkpoint, naive tar, and Xcode 26 CompilationCache) ---
+          clone_fresh
+          cd "$WS"
+          "${RUNNER_TEMP}/agent-build-reuse" xcode normalize-mtimes
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=0 build" 2>&1 | tee /tmp/prod.log | tail -n 15
+
+          # Save Xcode 26 CompilationCache.noindex if generated
+          if [[ -d "$WS/.abr-derived-data/CompilationCache.noindex" ]]; then
+            cp -R "$WS/.abr-derived-data/CompilationCache.noindex" "$COMPCACHE/CompilationCache.noindex"
+            echo "COMPCACHE_KB=$(du -sk "$COMPCACHE/CompilationCache.noindex" | awk '{print $1}')"
+          else
+            echo "COMPCACHE_KB=0"
+          fi
+
+          # Capture ABR sharded checkpoint (excluding CompilationCache/Index/Logs)
+          "${RUNNER_TEMP}/agent-build-reuse" project-state capture \
+            --repo "samevm/${{ matrix.id }}" \
+            --namespace "xcode" \
+            --profile outputs-only \
+            --auto-discover-xcode \
+            --derived-data-path ".abr-derived-data" \
+            --bundle-shards 16 \
+            --store-dir "$STORE" \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture.log
+
+          # Save naive tar.gz (simulating actions/cache without Git mtime normalization)
+          tar -czf "${RUNNER_TEMP}/naive-dd.tar.gz" .abr-derived-data
+
+          # --- 1. Clean CI (same warm VM, fresh checkout, empty DerivedData) ---
+          clone_fresh
+          cd "$WS"
+          T0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build" 2>&1 | tee /tmp/clean.log | tail -n 20
+          T1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          CLEAN_MS=$((T1 - T0))
+          CLEAN_COMPILES=$(count_compiles /tmp/clean.log)
+          echo "SAMEVM_CLEAN id=${{ matrix.id }} buildMs=${CLEAN_MS} compiles=${CLEAN_COMPILES}"
+
+          # --- 2. Naive Cache (same VM, fresh checkout, raw DerivedData tar, NO Git mtime normalization) ---
+          clone_fresh
+          cd "$WS"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          tar -xzf "${RUNNER_TEMP}/naive-dd.tar.gz"
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          NAIVE_RESTORE_MS=$((R1 - R0))
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build" 2>&1 | tee /tmp/naive.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          NAIVE_BUILD_MS=$((B1 - B0))
+          NAIVE_COMPILES=$(count_compiles /tmp/naive.log)
+          echo "SAMEVM_NAIVE_CACHE id=${{ matrix.id }} restoreMs=${NAIVE_RESTORE_MS} buildMs=${NAIVE_BUILD_MS} totalMs=$((NAIVE_RESTORE_MS + NAIVE_BUILD_MS)) compiles=${NAIVE_COMPILES}"
+
+          # --- 3. Xcode 26 Native Compilation Cache (same VM, fresh checkout + CompilationCache.noindex only) ---
+          clone_fresh
+          cd "$WS"
+          mkdir -p "$WS/.abr-derived-data"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          if [[ -d "$COMPCACHE/CompilationCache.noindex" ]]; then
+            cp -R "$COMPCACHE/CompilationCache.noindex" "$WS/.abr-derived-data/CompilationCache.noindex"
+          fi
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          XC_CACHE_RESTORE_MS=$((R1 - R0))
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_LIMIT_SIZE=0 -showBuildTimingSummary build" 2>&1 | tee /tmp/xccache.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          XC_CACHE_BUILD_MS=$((B1 - B0))
+          XC_CACHE_COMPILES=$(count_compiles /tmp/xccache.log)
+          echo "SAMEVM_XCODE_COMPCACHE id=${{ matrix.id }} restoreMs=${XC_CACHE_RESTORE_MS} buildMs=${XC_CACHE_BUILD_MS} totalMs=$((XC_CACHE_RESTORE_MS + XC_CACHE_BUILD_MS)) compiles=${XC_CACHE_COMPILES}"
+
+          # --- 4. ABR Exact-Commit Restore (same VM, fresh checkout + Git mtime norm) ---
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "$STORE" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "samevm/${{ matrix.id }}" \
+            --namespace "xcode" \
+            --commit HEAD \
+            --profile outputs-only \
+            --build-system xcode \
+            --normalize-git-mtimes | tee /tmp/abr-exact-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "restored=true" /tmp/abr-exact-restore.log
+          ABR_EXACT_RESTORE_MS=$((R1 - R0))
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build" 2>&1 | tee /tmp/abr-exact.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          ABR_EXACT_BUILD_MS=$((B1 - B0))
+          ABR_EXACT_COMPILES=$(count_compiles /tmp/abr-exact.log)
+          echo "SAMEVM_ABR_EXACT id=${{ matrix.id }} restoreMs=${ABR_EXACT_RESTORE_MS} buildMs=${ABR_EXACT_BUILD_MS} totalMs=$((ABR_EXACT_RESTORE_MS + ABR_EXACT_BUILD_MS)) compiles=${ABR_EXACT_COMPILES}"
+
+          # --- 5. ABR +1 Swift Edit (same VM, ANCESTOR_FALLBACK) ---
+          clone_fresh
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -R "$STORE" "$WS/.agent-build-reuse/store"
+          cd "$WS"
+          git config user.name "abr-bench"
+          git config user.email "abr-bench@example.com"
+          printf '\npublic let abrSameVmMarker: Int = 42\n' >> "${{ matrix.edit_file }}"
+          git add "${{ matrix.edit_file }}"
+          git commit -q -m "PR edit: ${{ matrix.edit_file }}"
+
+          R0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          "${RUNNER_TEMP}/agent-build-reuse" restore \
+            --repo "samevm/${{ matrix.id }}" \
+            --namespace "xcode" \
+            --commit HEAD \
+            --fallback-ancestors 3 \
+            --profile outputs-only \
+            --build-system xcode \
+            --normalize-git-mtimes | tee /tmp/abr-pr-restore.log
+          R1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          grep -q "matchMode=ANCESTOR_FALLBACK" /tmp/abr-pr-restore.log
+          ABR_PR_RESTORE_MS=$((R1 - R0))
+          B0=$(python3 -c 'import time; print(int(time.time()*1000))')
+          eval "xcodebuild ${{ matrix.xc_args }} -derivedDataPath '$WS/.abr-derived-data' CODE_SIGNING_ALLOWED=NO -showBuildTimingSummary build" 2>&1 | tee /tmp/abr-pr.log | tail -n 20
+          B1=$(python3 -c 'import time; print(int(time.time()*1000))')
+          ABR_PR_BUILD_MS=$((B1 - B0))
+          ABR_PR_COMPILES=$(count_compiles /tmp/abr-pr.log)
+          echo "SAMEVM_ABR_PR_EDIT id=${{ matrix.id }} restoreMs=${ABR_PR_RESTORE_MS} buildMs=${ABR_PR_BUILD_MS} totalMs=$((ABR_PR_RESTORE_MS + ABR_PR_BUILD_MS)) compiles=${ABR_PR_COMPILES}"
+
+  # 2. Live macos-latest verification of Apple test-evidence (#142) & Swift path relocation (#144)
+  apple-test-evidence-and-relocation:
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: repo-src
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: repo-src/cli/go.mod
+
+      - name: Verify live SwiftPM test-evidence --skip & Swift path-relocation empirically
+        run: |
+          set -euo pipefail
+          (cd repo-src/cli && CGO_ENABLED=0 go build -o "${RUNNER_TEMP}/agent-build-reuse" ./cmd/agent-build-reuse)
+
+          # --- Part A: Live Apple test-evidence E2E (swift test --xunit-output -> export-apple-skip-args -> swift test --skip) ---
+          TWS="/tmp/abr-apple-tests"
+          rm -rf "$TWS"
+          mkdir -p "$TWS/Sources/CalcLib" "$TWS/Tests/CalcTests"
+          cat > "$TWS/Package.swift" <<'EOF'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(
+            name: "CalcPkg",
+            targets: [
+              .target(name: "CalcLib"),
+              .testTarget(name: "CalcTests", dependencies: ["CalcLib"]),
+            ]
+          )
+          EOF
+          cat > "$TWS/Sources/CalcLib/Calc.swift" <<'EOF'
+          public enum Calc {
+            public static func add(_ a: Int, _ b: Int) -> Int { a + b }
+          }
+          EOF
+          cat > "$TWS/Tests/CalcTests/CalcSuites.swift" <<'EOF'
+          import XCTest
+          import CalcLib
+          final class AlphaTests: XCTestCase {
+            func testAlpha1() { XCTAssertEqual(Calc.add(1, 2), 3) }
+            func testAlpha2() { XCTAssertEqual(Calc.add(2, 3), 5) }
+          }
+          final class BetaTests: XCTestCase {
+            func testBeta1() { XCTAssertEqual(Calc.add(10, 20), 30) }
+          }
+          final class GammaTests: XCTestCase {
+            func testGamma1() { XCTAssertEqual(Calc.add(100, 200), 300) }
+          }
+          EOF
+          cd "$TWS"
+          git init -q && git config user.name abr && git config user.email abr@example.com
+          printf '.build/\n.agent-build-reuse/\ntest-results.xml\nskip-args.txt\n' > .gitignore
+          git add . && git commit -q -m "init calc tests"
+
+          # Run full test suite and emit XUnit XML
+          swift test --xunit-output test-results.xml 2>&1 | tee /tmp/swift-test-full.log
+          "${RUNNER_TEMP}/agent-build-reuse" test-evidence capture \
+            --repo acme/calc \
+            --namespace swiftpm \
+            --task CalcTests \
+            --junit-dir test-results.xml \
+            --signing-secret demo-secret \
+            --out .agent-build-reuse/evidence.json
+
+          XCODE_FLAGS=$("${RUNNER_TEMP}/agent-build-reuse" test-evidence export-apple-skip-args \
+            --repo acme/calc --namespace swiftpm --task CalcTests \
+            --in .agent-build-reuse/evidence.json --signing-secret demo-secret --format xcodebuild)
+          SWIFT_FLAGS=$("${RUNNER_TEMP}/agent-build-reuse" test-evidence export-apple-skip-args \
+            --repo acme/calc --namespace swiftpm --task CalcTests \
+            --in .agent-build-reuse/evidence.json --signing-secret demo-secret --format swift-test)
+          echo "APPLE_TEST_EVIDENCE_XCODE_FLAGS=${XCODE_FLAGS}"
+          echo "APPLE_TEST_EVIDENCE_SWIFT_FLAGS=${SWIFT_FLAGS}"
+
+          # Execute swift test with exported --skip flags (all 3 verified suites skipped -> 0 executed!)
+          swift test ${SWIFT_FLAGS} 2>&1 | tee /tmp/swift-test-skipped.log
+          EXECUTED_AFTER=$(grep -c "Test Case '.*' passed" /tmp/swift-test-skipped.log || true)
+          echo "APPLE_TEST_EVIDENCE_EXECUTED_AFTER_SKIP=${EXECUTED_AFTER}"
+          test "$EXECUTED_AFTER" -eq 0
+
+          # --- Part B: Empirical SwiftPM path-relocation analysis (path A -> path B with & without -debug-prefix-map) ---
+          WS_A="/tmp/abr-reloc-a/pkg"
+          WS_B="/tmp/abr-reloc-b/pkg"
+          rm -rf /tmp/abr-reloc-a /tmp/abr-reloc-b
+          mkdir -p "$WS_A" "$WS_B"
+          python3 - "$WS_A" <<'PY'
+          import os, sys
+          root = sys.argv[1]
+          targets, deps = [], []
+          for m in range(1, 11):
+              name = f"M{m:02d}"
+              deps.append(f'"{name}"')
+              targets.append(f'        .target(name: "{name}"),')
+              d = os.path.join(root, "Sources", name)
+              os.makedirs(d, exist_ok=True)
+              for f in range(1, 6):
+                  with open(os.path.join(d, f"F{f:02d}.swift"), "w") as fp:
+                      fp.write(f"public struct {name}F{f:02d} {{ public static func v() -> Int {{ {m*10+f} }} }}\n")
+          os.makedirs(os.path.join(root, "Sources", "App"), exist_ok=True)
+          imps = "\n".join(f"import M{m:02d}" for m in range(1, 11))
+          calls = " &+ ".join(f"M{m:02d}F01.v()" for m in range(1, 11))
+          with open(os.path.join(root, "Sources", "App", "main.swift"), "w") as fp:
+              fp.write(f"{imps}\nprint({calls})\n")
+          with open(os.path.join(root, "Package.swift"), "w") as fp:
+              fp.write("// swift-tools-version: 5.9\nimport PackageDescription\nlet package = Package(name: \"App\", targets: [\n" + "\n".join(targets) + f"\n.executableTarget(name: \"App\", dependencies: [{', '.join(deps)}])])\n")
+          with open(os.path.join(root, ".gitignore"), "w") as fp:
+              fp.write(".build/\n.agent-build-reuse/\n")
+          PY
+          cd "$WS_A"
+          git init -q && git config user.name abr && git config user.email abr@example.com
+          git add . && GIT_AUTHOR_DATE="2026-01-15T12:00:00Z" GIT_COMMITTER_DATE="2026-01-15T12:00:00Z" git commit -q -m "reloc"
+          git bundle create "${RUNNER_TEMP}/reloc.bundle" --all
+          "${RUNNER_TEMP}/agent-build-reuse" xcode normalize-mtimes
+
+          # Build in WS_A with -debug-prefix-map & -file-prefix-map
+          swift build -Xswiftc -debug-prefix-map -Xswiftc "$WS_A=/abr-src" -Xswiftc -file-prefix-map -Xswiftc "$WS_A=/abr-src" 2>&1 | tee /tmp/reloc-a.log
+          RELOC_A_COMPILES=$(grep -c 'Compiling ' /tmp/reloc-a.log || true)
+          ABS_REFS_BUILD_DB=$(strings "$WS_A/.build/build.db" | grep -c "$WS_A" || true)
+          ABS_REFS_YAML=$(grep -rc "$WS_A" "$WS_A/.build/debug.yaml" || true)
+
+          # Restore into WS_B (different path!) with matching normalized mtimes
+          rm -rf "$WS_B"
+          git clone -q "${RUNNER_TEMP}/reloc.bundle" "$WS_B"
+          cp -R "$WS_A/.build" "$WS_B/.build"
+          cd "$WS_B"
+          "${RUNNER_TEMP}/agent-build-reuse" xcode normalize-mtimes
+          swift build -Xswiftc -debug-prefix-map -Xswiftc "$WS_B=/abr-src" -Xswiftc -file-prefix-map -Xswiftc "$WS_B=/abr-src" 2>&1 | tee /tmp/reloc-b.log
+          RELOC_B_COMPILES=$(grep -c 'Compiling ' /tmp/reloc-b.log || true)
+          echo "SWIFT_RELOC_ANALYSIS cleanCompiles=${RELOC_A_COMPILES} relocatedCompiles=${RELOC_B_COMPILES} buildDbAbsRefs=${ABS_REFS_BUILD_DB} debugYamlAbsRefs=${ABS_REFS_YAML}"
