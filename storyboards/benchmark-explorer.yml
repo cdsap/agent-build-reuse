@@ -37,3 +37,11 @@ scenes:
     do:
       - click: "button.bench-tab[data-bench='evolution']"
       - pause: 2.2
+  - name: Ed25519 Signed Test-Evidence
+    do:
+      - click: "button.bench-tab[data-bench='evidence']"
+      - pause: 2.5
+  - name: Archive Compression A/B
+    do:
+      - click: "button.bench-tab[data-bench='compression']"
+      - pause: 2.5
