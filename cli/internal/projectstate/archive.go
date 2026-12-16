@@ -164,7 +164,7 @@ func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport,
 		results := make([]captureItem, len(valid))
 		err := pool.ForEachIndex(context.Background(), a.workerCount(len(valid)), len(valid), func(_ context.Context, idx int) error {
 			vc := valid[idx]
-			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.targetPath, vc.isHist, vc.excludeKt, preserveMtimes)
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.logicalPath, vc.targetPath, vc.isHist, vc.excludeKt, preserveMtimes)
 			if err != nil {
 				return err
 			}
@@ -333,6 +333,11 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		return 0, 0, "ARCHIVE_CORRUPT: " + err.Error()
 	}
 
+	type pendingSymlink struct {
+		dest   string
+		target string
+	}
+	var symlinks []pendingSymlink
 	var fileCount int
 	var totalUncompressed int64
 
@@ -361,6 +366,24 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		stagedDest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(cleanName)))
 		if !isSubPath(stagingRoot, stagedDest) {
 			return 0, 0, "STAGING_ESCAPE: " + rawName
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return 0, 0, "ARCHIVE_CORRUPT: " + err.Error()
+			}
+			tb, readErr := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if readErr != nil {
+				return 0, 0, "ARCHIVE_CORRUPT: " + readErr.Error()
+			}
+			target := string(tb)
+			if reason := ValidateSafeRelativeSymlink(ownedLogicalRoot, cleanName, target); reason != "" {
+				return 0, 0, reason + ": " + cleanName + " -> " + target
+			}
+			symlinks = append(symlinks, pendingSymlink{dest: stagedDest, target: target})
+			fileCount++
+			continue
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(rawName, "/") {
 			if err := os.MkdirAll(stagedDest, 0o755); err != nil {
@@ -401,6 +424,16 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
 		}
 		fileCount++
+	}
+	// Pass 2: create validated relative symlinks AFTER all regular files so symlinks can never redirect writes.
+	for _, sl := range symlinks {
+		if err := os.MkdirAll(filepath.Dir(sl.dest), 0o755); err != nil {
+			return 0, 0, "MKDIR_FAILED: " + err.Error()
+		}
+		_ = os.Remove(sl.dest)
+		if err := os.Symlink(sl.target, sl.dest); err != nil {
+			return 0, 0, "SYMLINK_CREATE_FAILED: " + err.Error()
+		}
 	}
 
 	if reject := installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, ownedTarget); reject != "" {
@@ -480,7 +513,7 @@ func installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, owne
 	return ""
 }
 
-func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]byte, int, int64, error) {
+func packPathToZip(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]byte, int, int64, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	var files int
@@ -493,9 +526,6 @@ func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, pre
 		}
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
 		}
 		paths = append(paths, p)
 		return nil
@@ -515,7 +545,29 @@ func packPathToZip(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, pre
 			continue
 		}
 		info, err := os.Lstat(p)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, lerr := os.Readlink(p)
+			if lerr != nil || ValidateSafeRelativeSymlink(ownedLogicalRoot, rel, linkTarget) != "" {
+				continue
+			}
+			hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
+			hdr.SetMode(os.ModeSymlink | 0o777)
+			if preserveMtimes {
+				hdr.Modified = info.ModTime().UTC()
+			} else {
+				hdr.Modified = time.Unix(0, 0).UTC()
+			}
+			w, err := zw.CreateHeader(hdr)
+			if err != nil {
+				return nil, 0, 0, err
+			}
+			if _, err := w.Write([]byte(linkTarget)); err != nil {
+				return nil, 0, 0, err
+			}
+			files++
 			continue
 		}
 		if info.IsDir() {
