@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agent-build-reuse — Reuse Coding-Agent Gradle, Xcode, SwiftPM &amp; Rust Builds in CI</title>
-  <meta name="description" content="Stack verified project-state checkpoints on top of setup-gradle, Apple llbuild, and Rust Cargo so CI skips Android/JVM tasks, Swift compilations, and Cargo crate builds.">
+  <title>agent-build-reuse — Reuse Coding-Agent Gradle, Xcode, SwiftPM, Rust &amp; CMake/Ninja Builds in CI</title>
+  <meta name="description" content="Stack verified Ed25519-signed project-state checkpoints on top of setup-gradle, Apple llbuild, Rust Cargo, and CMake/Ninja so CI skips redundant builds.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -23,7 +23,7 @@
         <a href="#walkthroughs">Walkthroughs</a>
         <a href="#quickstart">Quickstart</a>
         <a href="#guarantees">Guarantees</a>
-        <a class="version-tag" href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.4.1" target="_blank" rel="noopener">v0.4.1</a>
+        <a class="version-tag" href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.5.0" target="_blank" rel="noopener">v0.5.0</a>
         <a href="https://github.com/cdsap/agent-build-reuse" target="_blank" rel="noopener">GitHub ↗</a>
       </nav>
     </div>
@@ -34,12 +34,12 @@
     <section class="hero">
       <div class="container hero-grid">
         <div>
-          <div class="hero-eyebrow">Gradle · Xcode &amp; SwiftPM · Rust Cargo · Cloud Run, GCS &amp; S3</div>
+          <div class="hero-eyebrow">Gradle · Xcode &amp; SwiftPM · Rust Cargo · CMake/Ninja · Ed25519 &amp; MCP</div>
           <h1>Stop re-running builds your coding agent <em>already verified</em>.</h1>
           <p class="hero-lead">
-            <code>agent-build-reuse</code> stacks on top of <code>setup-gradle</code>, Apple's <code>llbuild</code>, and
-            Rust <code>cargo</code>. Ship HMAC-signed outputs via Cloud Run or serverless <code>gs://</code> / <code>s3://</code>
-            so CI hits <code>99.6% UP-TO-DATE</code> on Android, skips Swift compiles, and cuts Cargo builds to <code>61 ms</code>.
+            <code>agent-build-reuse</code> stacks on top of <code>setup-gradle</code>, Apple <code>llbuild</code> + Xcode 26 Compilation Cache,
+            Rust <code>cargo</code>, and CMake/<code>ninja</code>. Ship Ed25519-signed outputs via Cloud Run or serverless <code>gs://</code> / <code>s3://</code>
+            for <code>99.6% UP-TO-DATE</code> Android builds, <code>61 ms</code> Cargo builds, and <code>14 ms</code> Ninja builds.
           </p>
 
           <div class="hero-actions">
@@ -173,7 +173,7 @@
                 <rect id="node-ci" class="arch-node" x="785" y="34" width="275" height="172" rx="8" fill="#ffffff" stroke="#cbc6b8" stroke-width="1.4"/>
                 <text x="803" y="60" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">03 · KEYLESS OIDC (CI_READ)</text>
                 <text x="803" y="84" fill="#14161a" font-family="Inter, sans-serif" font-size="16" font-weight="700">GitHub Actions Runner</text>
-                <text x="803" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Linux / macOS + v0.4.1 static CLI</text>
+                <text x="803" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Linux / macOS + v0.5.0 static CLI</text>
                 <text x="803" y="131" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">HMAC + SHA-256 + atomic + symlinks</text>
                 <text x="803" y="155" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">549/551 Android · 99.5% Lottie iOS</text>
                 <text x="803" y="176" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">25.8 s Android · 35.0 s swift-syntax</text>
@@ -201,7 +201,7 @@
             <button class="stage-col" data-stage="ci" type="button">
               <div class="stage-num">STEP 03</div>
               <h3>Keyless OIDC Restore</h3>
-              <p>Downloads static <code>v0.4.1</code> CLI (<code>linux</code>/<code>darwin</code>), verifies digests, normalizes Git mtimes, and installs atomically.</p>
+              <p>Downloads static <code>v0.5.0</code> CLI (<code>linux</code>/<code>darwin</code>), verifies Ed25519/SHA-256, normalizes Git mtimes, and installs atomically.</p>
             </button>
             <button class="stage-col" data-stage="pr" type="button">
               <div class="stage-num">STEP 04</div>
@@ -219,10 +219,10 @@
         <div class="section-header">
           <div class="section-index">02 / Benchmarks</div>
           <div>
-            <h2 class="section-title">Verified live runs across Android, JVM, Apple Silicon &amp; Rust</h2>
+            <h2 class="section-title">Verified live runs across Android, JVM, Apple Silicon, Rust &amp; C/C++</h2>
             <p class="section-desc">
-              Measured end-to-end on GitHub Actions <code>ubuntu-latest</code> (<code>setup-gradle@v6</code>, Rust <code>cargo</code>)
-              and <code>macos-latest</code> (<code>Xcode 26.6</code>, <code>Swift 6.3.3</code>, <code>llbuild</code>).
+              Measured end-to-end on GitHub Actions <code>ubuntu-latest</code> (<code>setup-gradle@v6</code>, Rust <code>cargo</code>, CMake/<code>ninja</code>)
+              and <code>macos-latest</code> (<code>Xcode 26.6</code>, <code>Swift 6.3.3</code>, <code>llbuild</code> + Compilation Cache).
             </p>
           </div>
         </div>
@@ -234,6 +234,7 @@
             <button class="pill-tab bench-tab" data-bench="jvm120" type="button">120-Module JVM (489 tasks)</button>
             <button class="pill-tab bench-tab" data-bench="xcode" type="button">Xcode &amp; SwiftPM (macos-latest)</button>
             <button class="pill-tab bench-tab" data-bench="rust" type="button">Rust Cargo (ripgrep &amp; fd)</button>
+            <button class="pill-tab bench-tab" data-bench="ninja" type="button">CMake/Ninja (fmt &amp; zstd)</button>
             <button class="pill-tab bench-tab" data-bench="evolution" type="button">CAS Scale Evolution</button>
           </div>
           <a id="bench-run-link" class="mono" style="font-size:0.82rem;" href="#" target="_blank" rel="noopener">Verified Run ↗</a>
@@ -335,10 +336,10 @@
         <div class="section-header">
           <div class="section-index">04 / Quickstart</div>
           <div>
-            <h2 class="section-title">Onboard in one command across Gradle, Xcode, SwiftPM &amp; Rust</h2>
+            <h2 class="section-title">Onboard in one command across Gradle, Xcode, SwiftPM, Rust &amp; CMake/Ninja</h2>
             <p class="section-desc">
-              Install via Homebrew or verified <code>v0.4.1</code> binaries, run <code>agent-build-reuse init</code>,
-              connect to Cloud Run + GCS or serverless <code>gs://</code> / <code>s3://</code>, and use the floating <code>@v0</code> Action tag.
+              Install via Homebrew or verified <code>v0.5.0</code> binaries, run <code>agent-build-reuse init</code> or <code>mcp</code>,
+              sign with zero-secret Ed25519 (<code>keygen</code>), and use the floating <code>@v0</code> Actions.
             </p>
           </div>
         </div>
@@ -365,7 +366,7 @@
           <div id="terminal-demo" class="code-frame">
             <div class="code-bar">
               <span id="term-header-file">verified-live-runs.log</span>
-              <span>v0.4.1</span>
+              <span>v0.5.0</span>
             </div>
             <div class="log-tabs">
               <button class="log-tab" data-term="deploy" type="button">01 deploy</button>
@@ -401,9 +402,9 @@
             <p>Verifies RS256 OIDC JWTs directly via GitHub JWKS, granting <code>CI_READ</code> strictly to your repository and rejecting write attempts with <code>HTTP 403</code>.</p>
           </div>
           <div class="spec-cell">
-            <span class="spec-code">HMAC-SHA256</span>
-            <h3>Signed Manifests &amp; Content Digests</h3>
-            <p>Every checkpoint is verified via <code>X-ABR-Signature</code> and every downloaded byte is SHA-256 checked before same-filesystem atomic installation.</p>
+            <span class="spec-code">ED25519 / HMAC</span>
+            <h3>Zero-Secret Asymmetric Signing</h3>
+            <p>Sign on producer agents with <code>ed25519-priv:</code> and verify in CI with only <code>ed25519-pub:</code> (fork-safe, zero CI secrets) plus SHA-256 blob checks.</p>
           </div>
           <div class="spec-cell">
             <span class="spec-code">DIRECT GCS / S3</span>
@@ -438,7 +439,7 @@
         <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/live-gcp-github-actions-e2e.md" target="_blank" rel="noopener">Android &amp; JVM Report</a>
         <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/xcode-swiftpm-spike.md" target="_blank" rel="noopener">Xcode &amp; SwiftPM Report</a>
         <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/rust-cargo-benchmarks.md" target="_blank" rel="noopener">Rust Cargo Report</a>
-        <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.4.1" target="_blank" rel="noopener">Release v0.4.1</a>
+        <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.5.0" target="_blank" rel="noopener">Release v0.5.0</a>
       </div>
     </div>
   </footer>
