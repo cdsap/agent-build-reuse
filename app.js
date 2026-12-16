@@ -457,8 +457,45 @@
       },
       facts: [
         "<strong>Why plain <code>actions/cache</code> fails <code>llbuild</code>:</strong> Fresh <code>git clone</code> timestamps make every <code>.swift</code> file look newer than <code>build.db</code>, forcing <code>100%</code> recompilation on <code>swift-syntax</code>, <code>lottie-ios</code>, and <code>SwiftFormat</code>. <code>agent-build-reuse</code> normalizes Git source mtimes and preserves output mtimes, <code>+x</code> bits, and relative symlinks.",
-        "<strong>Real iOS Simulator <code>.xcworkspace</code> (<code>airbnb/lottie-ios</code>):</strong> Captured <code>Build/Products</code>, <code>Build/Intermediates.noindex</code>, and <code>SourcePackages</code> (4,556 files, 649 MB → 328 MB; smaller than 378 MB raw tar) and skipped <strong>601 / 604 (99.5%)</strong> compiles.",
+        "<strong>Controlled same-VM Xcode 26 comparison (Run #49709689547):</strong> On <code>airbnb/lottie-ios</code> iOS Simulator, ABR achieved the fastest <code>xcodebuild</code> build phase (<strong>32.7 s</strong> vs <strong>38.9 s</strong> Xcode 26 Compilation Cache vs <strong>66.8 s</strong> Clean; <strong>3/604</strong> compiles). Apple <code>test-evidence</code> (<code>--skip</code> / <code>-skip-testing:</code>) also verified <strong>0</strong> tests run after skip.",
         "<strong>100-Module Swift Scale (1,200 files):</strong> Restored 8,373 files in <strong>3.86 s</strong> for <strong>0 / 569 compiles</strong> (<strong>14.5 s</strong> exact, <strong>11.4 s</strong> +1 edit vs <strong>39.9 s</strong> clean and <strong>34.4 s</strong> naive cache)."
+      ]
+    },
+    rust: {
+      name: "Real-World Rust Cargo Benchmarks (ubuntu-latest, rustc 1.100.1)",
+      subtitle:
+        "Controlled same-VM GitHub Actions ubuntu-latest benchmarks (Run #49705709208) on BurntSushi/ripgrep (14.1.1, 33 crates) and sharkdp/fd (v10.2.0, 64 crates) comparing Clean, Naive Cache, ABR Exact, and ABR +1 Rust Edit.",
+      runId: "49705709208",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49705709208",
+      maxSeconds: 55,
+      bars: [
+        { label: "sharkdp/fd (64 crates) · Clean cargo build", total: 52.6, restore: 0, cls: "c-clean", val: "52.6 s · baseline" },
+        { label: "sharkdp/fd · ABR Exact (0/64 crates · 79 ms build!)", total: 4.01, restore: 3.93, cls: "c-abr", val: "4.01 s · 13.1× faster (-92.4%)" },
+        { label: "sharkdp/fd · ABR +1 Rust Edit (1/64 crate)", total: 5.23, restore: 3.86, cls: "c-abr", val: "5.23 s · 10.1× faster (-90.1%)" },
+        { label: "BurntSushi/ripgrep (33 crates) · Clean cargo build", total: 9.54, restore: 0, cls: "c-clean", val: "9.54 s · baseline" },
+        { label: "BurntSushi/ripgrep · Naive Cache (no mtime norm · 9 crates)", total: 4.01, restore: 0.78, cls: "c-http", val: "4.01 s · 9 workspace crates recompiled" },
+        { label: "BurntSushi/ripgrep · ABR Exact (0/33 crates · 61 ms build!)", total: 1.7, restore: 1.63, cls: "c-abr", val: "1.70 s · 5.6× vs clean / 2.4× vs naive" }
+      ],
+      tasks: [
+        { label: "ripgrep · Naive Cache (9 / 33 recompiled)", ex: 9, fc: 0, utd: 24 },
+        { label: "ripgrep · ABR Exact (0 / 33 crates)", ex: 0, fc: 0, utd: 33 },
+        { label: "ripgrep · ABR +1 Edit (3 / 33 crates)", ex: 3, fc: 0, utd: 30 },
+        { label: "fd · ABR Exact (0 / 64 crates)", ex: 0, fc: 0, utd: 64 },
+        { label: "fd · ABR +1 Edit (1 / 64 crates)", ex: 1, fc: 0, utd: 63 }
+      ],
+      prNote: {
+        label: "Zero-Recompile Cargo Builds · 61 ms ripgrep / 79 ms fd (Run #49705709208)",
+        desc: "Normalizing Git source mtimes (<code>agent-build-reuse rust normalize-mtimes</code>) plus nanosecond output <code>mtime</code> &amp; <code>+x</code> preservation skips proc-macros, <code>build.rs</code>, and final linking — producing <strong>0 / 33</strong> crates on <code>ripgrep</code> (<strong>61 ms</strong> <code>cargo build</code>) and <strong>0 / 64</strong> crates on <code>fd</code> (<strong>79 ms</strong> <code>cargo build</code>).",
+        stats: [
+          { val: "13.1×", sub: "fd speedup (52.6s → 4.0s)" },
+          { val: "5.6×", sub: "ripgrep speedup (9.5s → 1.7s)" },
+          { val: "61–79 ms", sub: "exact cargo build phase" }
+        ]
+      },
+      facts: [
+        "<strong>Beats Naive Cache by 2.4× on multi-crate workspaces:</strong> On <code>BurntSushi/ripgrep</code>, plain tar restore recompiled all <strong>9 workspace crates</strong> (<code>3.23 s</code>) due to fresh <code>git clone</code> timestamps; ABR compiled <strong>0 crates in 61 ms</strong>.",
+        "<strong>Covers what <code>sccache</code> misses:</strong> Transfers <code>build.rs</code> outputs, proc-macros, incremental caches, and verified executable binaries (<code>rg --version</code> &amp; <code>fd --version</code> ran immediately post-restore).",
+        "<strong>Strict toolchain pinning &amp; policy:</strong> Pins <code>rustcVersion</code>, <code>cargoVersion</code>, and <code>rustTarget</code>; excludes <code>.cargo-lock</code> and supports <code>agent-build-reuse init</code> auto-detection of <code>Cargo.toml</code>."
       ]
     },
     evolution: {
@@ -547,11 +584,11 @@
           const summary =
             key === "evolution"
               ? `${t.utd}% saved`
-              : key === "xcode"
+              : key === "xcode" || key === "rust"
                 ? `${t.utd} skipped · ${t.ex} compiled`
                 : `${t.utd} UTD · ${t.fc} FC · ${t.ex} EX`;
-          const utdLabel = key === "xcode" ? "skipped" : "UTD";
-          const exLabel = key === "xcode" ? "compiled" : "EX";
+          const utdLabel = key === "xcode" || key === "rust" ? "skipped" : "UTD";
+          const exLabel = key === "xcode" || key === "rust" ? "compiled" : "EX";
           return `
             <div>
               <div class="chart-row-head">
@@ -649,8 +686,12 @@
   // ---------------------------------------------------------------------------
   const QUICKSTART_TABS = {
     init: {
-      filename: "quick-init-serverless.sh",
-      code: `# Auto-detect Gradle, Android, Xcode, or SwiftPM & scaffold CI + AGENTS.md
+      filename: "install-and-init.sh",
+      code: `# Install via Homebrew (macOS & Linux)
+brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
+brew install agent-build-reuse
+
+# Auto-detect Gradle, Android, Xcode, SwiftPM, or Rust (Cargo.toml) & scaffold CI + AGENTS.md
 # Works with serverless gs:// or s3:// buckets (zero Cloud Run server needed!)
 agent-build-reuse init \\
   --remote gs://your-abr-bucket/cache \\
@@ -658,13 +699,8 @@ agent-build-reuse init \\
   --write-agent-guide \\
   --install-hooks
 
-# Or target an AWS S3 / R2 / MinIO bucket (pure-Go SigV4, zero SDK deps):
-agent-build-reuse init \\
-  --remote s3://your-abr-bucket/cache \\
-  --write-ci --write-agent-guide
-
-# Preview planned files without writing anything:
-agent-build-reuse init --remote gs://your-abr-bucket/cache --dry-run`
+# Or target AWS S3 / R2 / MinIO (pure-Go SigV4, zero SDK deps):
+agent-build-reuse init --remote s3://your-abr-bucket/cache --write-ci --write-agent-guide`
     },
     gcp: {
       filename: "deploy-ephemeral-gcp.sh",
@@ -730,14 +766,14 @@ agent-build-reuse project-state capture \\
             "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | jq -r .value)
           echo "::add-mask::$JWT" && echo "jwt=$JWT" >> "$GITHUB_OUTPUT"
 
-      - name: Restore verified checkpoint (fail-open, prebuilt v0.3.1 CLI)
-        uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@main
+      - name: Restore verified checkpoint (fail-open, prebuilt v0.4.0 CLI)
+        uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
         with:
           server-url: \${{ vars.ABR_SERVER_URL }}
           ci-read-token: \${{ steps.oidc.outputs.jwt }}
           signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
           working-directory: /tmp/abr-workspace/app
-          cli-version: v0.3.1
+          cli-version: v0.4.0
           profile: incremental-experimental
           allow-experimental-history: "true"
           fallback-ancestors: "5"
@@ -758,12 +794,12 @@ agent-build-reuse project-state capture \\
   --publish-checkpoint --bind-commit HEAD
 
 # CI Consumer (GitHub Actions macos-latest): restore verified checkpoint (fail-open)
-# - uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@main
+# - uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
 #   with:
 #     server-url: gs://your-abr-bucket/cache
 #     signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
 #     working-directory: /tmp/abr-workspace/app
-#     cli-version: v0.3.1
+#     cli-version: v0.4.0
 #     build-system: xcode
 #     normalize-git-mtimes: "true"
 #     fallback-ancestors: "5"`

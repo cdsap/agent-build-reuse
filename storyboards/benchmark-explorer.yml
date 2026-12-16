@@ -24,7 +24,11 @@ scenes:
   - name: Live macos-latest Xcode & SwiftPM
     do:
       - click: "button.bench-tab[data-bench='xcode']"
-      - pause: 2.8
+      - pause: 2.5
+  - name: Live Rust Cargo (ripgrep & fd)
+    do:
+      - click: "button.bench-tab[data-bench='rust']"
+      - pause: 2.5
   - name: CAS Scale Evolution
     do:
       - click: "button.bench-tab[data-bench='evolution']"
