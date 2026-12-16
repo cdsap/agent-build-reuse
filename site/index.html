@@ -214,6 +214,17 @@
     </section>
 
     <!-- 02. Benchmarks -->
+    <section class="section" aria-label="Distribution and relocation follow-up">
+      <div class="container">
+        <h2 class="section-title">Homebrew &amp; path relocation</h2>
+        <p>Install the published v0.3.1 CLI with the explicit tap URL:</p>
+        <pre class="code-pre"><code>brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
+brew install cdsap/agent-build-reuse/agent-build-reuse</code></pre>
+        <p>A local Xcode 27.2 / Swift 6.4.2 fixture preserved its object file in all six same-path warm cases, but in none of the relocated cases. Debug prefix mapping and explicit modules did not establish portable incremental reuse. The real-world results below retain their original run and toolchain provenance.</p>
+        <p><a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/swift-path-relocation-analysis.md">Relocation measurements and limits</a> · <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/releases/v0.4.0.md">v0.4.0 release preparation (publication pending)</a></p>
+      </div>
+    </section>
+
     <section id="benchmarks" class="section">
       <div class="container">
         <div class="section-header">

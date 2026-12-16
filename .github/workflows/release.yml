@@ -3,7 +3,7 @@ name: Release Go Binaries & Server Image
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
@@ -15,11 +15,23 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release-binaries:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Validate release version
+        env:
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || 'v0.1.0-dev' }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* && ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag releases require a semantic version" >&2
+            exit 1
+          fi
       - uses: actions/setup-go@v7
         with:
           go-version: "1.24"
@@ -56,6 +68,10 @@ jobs:
           (cd dist && sha256sum agent-build-reuse-* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
+      - name: Prepare matching Homebrew formula
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        run: python3 -B scripts/update-homebrew.py "$GITHUB_REF_NAME" cli/dist/SHA256SUMS.txt cli/dist/agent-build-reuse.rb
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -63,7 +79,7 @@ jobs:
           path: cli/dist/
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -75,9 +91,23 @@ jobs:
             gh release create "$TAG" cli/dist/* --title "$TAG" --generate-notes
           fi
 
+  update-action-tag:
+    needs: [release-binaries, release-container]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v0.') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: floating-action-v0
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Advance floating v0 after successful publication
+        run: bash scripts/update-action-tag.sh "$GITHUB_REF_NAME"
+
   release-container:
     needs: release-binaries
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

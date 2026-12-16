@@ -61,6 +61,20 @@ Validated across **12 separate fresh GitHub Actions `macos-latest` (`macos-26-ar
 | **`airbnb/lottie-ios` (`4.6.1`, `Lottie.xcworkspace` iOS Simulator)** | `604` compiles (`112.0 s` prod / `44.8 s` fast VM) | **`604 / 604` compiles (`0%` saved!)** | **`3 / 604` compiles (`99.5%` skipped)** (`59.9 s`, `-46.5%` vs prod) | **`120 / 604` compiles (`80.1%` skipped)** (`42.3 s`) | `4,556` files (`649.3 MB → 327.7 MB`) |
 | **`nicklockwood/SwiftFormat` (`0.64.8`, `SwiftFormat.xcodeproj` macOS)** | `206` compiles (`105.5 s` `SwiftCompile` CPU) | **`206 / 206` compiles (`0%` saved!)** | **`2 / 206` compiles (`99.0%` skipped; `SwiftCompile` `0.0 s`!)** | **`7 / 206` compiles (`96.6%` skipped; `SwiftCompile` `4.2 s`)** | `1,082` files (`49.6 MB → 15.5 MB`, `2.5×` smaller than tar) |
 
+## Install with Homebrew
+
+```bash
+brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
+brew install cdsap/agent-build-reuse/agent-build-reuse
+agent-build-reuse version
+```
+
+The checked-in formula installs the published v0.3.1 CLI for macOS/Linux on ARM64/AMD64. [v0.4.0 release preparation and checksum update steps](docs/releases/v0.4.0.md) describe the pending publication and floating Composite Action `v0` tag. The explicit tap URL is required because this repository does not use Homebrew's `homebrew-` repository naming convention.
+
+### Swift path-relocation findings
+
+A local Xcode 27.2 / Swift 6.4.2 probe compared cold, same-path warm, and relocated builds of a one-file fixture. All six same-path warm cases preserved the object file; no relocated case preserved it. Neither `-debug-prefix-map` nor `SWIFT_ENABLE_EXPLICIT_MODULES=YES` established portable incremental reuse. [Method, results and limits](docs/benchmarks/swift-path-relocation-analysis.md). The real-world benchmark tables above retain their original toolchain and run provenance.
+
 ## Build the Native Go Binaries
 
 ```bash

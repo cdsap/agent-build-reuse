@@ -7,6 +7,10 @@ Tracking issues & PRs:
 
 ---
 
+## Path relocation follow-up
+
+The [local Xcode 27.2 / Swift 6.4.2 flag experiment](swift-path-relocation-analysis.md) tests a separate one-file fixture with `-debug-prefix-map` and explicit modules on/off. None of its relocated cases preserved object reuse. This does not change the same-path requirements or upgrade the historical results below to v0.4.0 measurements.
+
 ## 1. Real-World Open-Source & Scale Benchmarks on Live `macos-latest` (`12/12` Jobs Green)
 
 Verified end-to-end across **12 separate fresh GitHub Actions `macos-latest` (`macos-26-arm64`) VMs** in [`.github/workflows/xcode-realworld-benchmarks.yml`](../../.github/workflows/xcode-realworld-benchmarks.yml) — **[Run `49696391201`](https://github.com/cdsap/agent-build-reuse/actions/runs/49696391201) (`12/12` jobs green)**:
