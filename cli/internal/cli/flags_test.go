@@ -62,3 +62,15 @@ func TestFlagHelpersAndTokenResolution(t *testing.T) {
 		t.Fatalf("unexpected compatibility: %+v", compat)
 	}
 }
+
+func TestGoNodeCompatibilityFlags(t *testing.T) {
+	for _, bs := range []string{"go", "node"} {
+		for _, selection := range [][]string{{"--build-system", bs}, {"--auto-discover-" + bs}} {
+			args := append(selection, "--go-version", "go1.24.0", "--node-version", "v22.0.0")
+			compat := CurrentCompatibility(args)
+			if compat.BuildSystem != bs || (bs == "go" && compat.GoVersion != "go1.24.0") || (bs == "node" && compat.NodeVersion != "v22.0.0") {
+				t.Fatalf("%v: %+v", args, compat)
+			}
+		}
+	}
+}

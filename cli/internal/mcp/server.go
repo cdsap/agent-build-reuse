@@ -195,7 +195,7 @@ func toolCatalog() []toolDefinition {
 				"type": "object",
 				"properties": map[string]any{
 					"workingDir":              map[string]any{"type": "string"},
-					"buildSystem":             map[string]any{"type": "string", "enum": []string{"gradle", "xcode", "swiftpm", "rust", "ninja"}},
+					"buildSystem":             map[string]any{"type": "string", "enum": []string{"gradle", "xcode", "swiftpm", "rust", "ninja", "go", "node"}},
 					"profile":                 map[string]any{"type": "string", "enum": []string{"outputs-only", "incremental-experimental"}},
 					"remote":                  map[string]any{"type": "string", "description": "Optional Cloud Run URL or gs:///s3:// bucket URI"},
 					"bundleShards":            map[string]any{"type": "integer", "description": "Number of parallel archive shards (default 16)"},
@@ -310,6 +310,8 @@ func (s *Server) callTool(name string, args map[string]any) toolCallResult {
 			}
 		case "swiftpm":
 			cliArgs = append(cliArgs, "--auto-discover-swiftpm")
+		case "go", "node":
+			cliArgs = append(cliArgs, "--auto-discover-"+bs)
 		case "rust":
 			cliArgs = append(cliArgs, "--auto-discover-rust")
 		case "ninja":

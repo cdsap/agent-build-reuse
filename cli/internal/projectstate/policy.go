@@ -95,6 +95,17 @@ func CheckArtifactCompatibility(
 			return "INCOMPATIBLE_WORKSPACE_PATH"
 		}
 		return ""
+	case "go", "node":
+		if reqBS == "go" && req.GoVersion != current.GoVersion {
+			return "INCOMPATIBLE_GO_VERSION"
+		}
+		if reqBS == "node" && req.NodeVersion != current.NodeVersion {
+			return "INCOMPATIBLE_NODE_VERSION"
+		}
+		if req.RequiresSameWorkspacePath && (req.WorkspacePathDigest == nil || *req.WorkspacePathDigest != currentWorkspaceDigest) {
+			return "INCOMPATIBLE_WORKSPACE_PATH"
+		}
+		return ""
 	case "rust":
 		if req.RustVersion != "" && req.RustVersion != current.RustVersion {
 			return fmt.Sprintf("INCOMPATIBLE_RUST_VERSION: expected=%s actual=%s", req.RustVersion, current.RustVersion)
@@ -200,7 +211,7 @@ func isProtectedSourceRoot(logicalPath string) bool {
 	// for source/script roots, so generated/dependency outputs inside build directories are not falsely rejected.
 	buildIdx := -1
 	for i, seg := range segs {
-		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "CompilationCache.noindex" || seg == "target" || seg == "CMakeFiles" || strings.HasPrefix(seg, "cmake-build") {
+		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "CompilationCache.noindex" || seg == "target" || seg == "dist" || seg == ".next" || seg == ".turbo" || seg == ".gocache" || seg == "CMakeFiles" || strings.HasPrefix(seg, "cmake-build") {
 			buildIdx = i
 			break
 		}

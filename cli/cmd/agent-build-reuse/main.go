@@ -54,6 +54,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleInit(args[1:], workingDir, stdout, stderr)
 	case "xcode":
 		return handleXcode(args[1:], workingDir, stdout, stderr)
+	case "go", "node":
+		return handleGoNode(args[0], args[1:], workingDir, stdout, stderr)
 	case "rust":
 		return handleRust(args[1:], workingDir, stdout, stderr)
 	case "ninja":
@@ -93,9 +95,11 @@ Usage:
   agent-build-reuse hooks [install|uninstall|pre-commit|post-commit|pre-push] [options]
   agent-build-reuse agent-event --adapter [codex|claude-code] --event [STOP|...]
   agent-build-reuse restore --commit <sha> [--remote <url>] [--profile outputs-only]
-  agent-build-reuse test-evidence [capture|verify|export-init-script|export-apple-skip-args] [options]
+  agent-build-reuse test-evidence [capture|verify|export-init-script|export-apple-skip-args|export-go-skip-args] [options]
   agent-build-reuse init [--backend cloudrun|gcs|s3] [--remote <url>] [--write-ci] [--write-agent-guide] [--install-hooks]
   agent-build-reuse xcode [info|normalize-mtimes] [options]
+  agent-build-reuse go [info|normalize-mtimes] [options]
+  agent-build-reuse node [info|normalize-mtimes] [options]
   agent-build-reuse rust [info|normalize-mtimes] [options]
   agent-build-reuse ninja [info|normalize-mtimes] [options]
   agent-build-reuse keygen [--json]
