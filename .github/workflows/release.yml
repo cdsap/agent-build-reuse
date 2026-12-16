@@ -3,7 +3,7 @@ name: Release Go Binaries & Server Image
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       version:
