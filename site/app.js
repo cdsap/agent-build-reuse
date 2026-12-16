@@ -368,6 +368,41 @@
         "<strong>PR merge incremental rebuild in 31.0 s:</strong> Only <strong>10 of 489 tasks</strong> compiled incrementally after a single Kotlin file edit."
       ]
     },
+    xcode: {
+      name: "Xcode 26.6 & SwiftPM 6.3.3 (Apple Silicon macos-latest)",
+      subtitle:
+        "25 Swift library modules + dynamic DynKit + SwiftApp (301 .swift files) · Verified across 3 fresh macos-26-arm64 VMs (Run #49687306748) & local Apple Silicon with Git mtime normalization and safe relative symlinks.",
+      runId: "49687306748",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748",
+      maxSeconds: 25,
+      bars: [
+        { label: "Local Apple Silicon · Clean swift build (233 compiles)", total: 21.22, restore: 0, cls: "c-clean", val: "21.22 s · baseline" },
+        { label: "Local Apple Silicon · ABR Exact Restore (0 compiles)", total: 2.49, restore: 0.67, cls: "c-abr", val: "2.49 s · 8.5× faster (-88.3%)" },
+        { label: "Local Apple Silicon · ABR +1 Swift Edit (2 compiles)", total: 2.24, restore: 0.71, cls: "c-abr", val: "2.24 s · 9.5× faster (-89.4%)" },
+        { label: "Live macos-latest · Clean swift build (147 compiles)", total: 13.82, restore: 0, cls: "c-clean", val: "13.82 s · 6.16s build" },
+        { label: "Live macos-latest · ABR +1 Swift Edit (2/147 compiles)", total: 8.15, restore: 1.37, cls: "c-abr", val: "8.15 s · -41.0% (2.50s build)" }
+      ],
+      tasks: [
+        { label: "Live macos-latest xcodebuild Clean (428)", ex: 428, fc: 0, utd: 0 },
+        { label: "Live macos-latest xcodebuild ABR Exact (0/428)", ex: 0, fc: 0, utd: 428 },
+        { label: "Live macos-latest xcodebuild ABR +1 Edit (5/428)", ex: 5, fc: 0, utd: 423 },
+        { label: "Live macos-latest swift build ABR Exact (0/147)", ex: 0, fc: 0, utd: 147 }
+      ],
+      prNote: {
+        label: "Cross-VM llbuild Proof · Xcode 26.6 (17F113) & Swift 6.3.3",
+        desc: "Across 3 fresh <code>macos-26-arm64</code> VMs, <code>xcodebuild</code> skipped <strong>428 / 428 (100%)</strong> Swift compilations on exact commit and <strong>423 / 428 (98.8%)</strong> on a +1 file PR edit; <code>swift build</code> skipped <strong>147 / 147 (100%)</strong> while preserving <code>.build/debug</code> symlinks and <code>+x</code> binaries (<a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748\" target=\"_blank\" rel=\"noopener\">Run #49687306748 ↗</a>).",
+        stats: [
+          { val: "0 / 428", sub: "xcodebuild exact compiles" },
+          { val: "5 / 428", sub: "xcodebuild +1 edit (98.8%)" },
+          { val: "8.5×–9.5×", sub: "local Apple Silicon speedup" }
+        ]
+      },
+      facts: [
+        "<strong>100% cross-VM compilation elimination:</strong> Normalizing tracked Git source mtimes (<code>agent-build-reuse xcode normalize-mtimes</code>) plus preserving output <code>mtime</code>s and <code>+x</code> bits keeps <code>llbuild</code> (<code>build.db</code>) valid across separate macOS VMs.",
+        "<strong>Safe workspace-internal relative symlinks:</strong> Two-pass restore preserves <code>.build/debug -&gt; arm64-apple-macosx/debug</code> and dynamic <code>.framework</code> bundles while strictly rejecting escaping or absolute symlinks.",
+        "<strong>Compact DerivedData checkpoints:</strong> <code>--auto-discover-xcode</code> packed <code>Build/Products</code>, <code>Build/Intermediates.noindex</code>, and <code>SourcePackages</code> (2,515 files) from <strong>19.9 MB → 5.00 MB</strong> in <strong>546 ms</strong>."
+      ]
+    },
     evolution: {
       name: "CAS & Restore Scale Engineering (Round 2 → Round 5)",
       subtitle:
@@ -451,7 +486,14 @@
           const utdPct = (t.utd / total) * 100;
           const fcPct = (t.fc / total) * 100;
           const exPct = (t.ex / total) * 100;
-          const summary = key === "evolution" ? `${t.utd}% saved` : `${t.utd} UTD · ${t.fc} FC · ${t.ex} EX`;
+          const summary =
+            key === "evolution"
+              ? `${t.utd}% saved`
+              : key === "xcode"
+                ? `${t.utd} skipped · ${t.ex} compiled`
+                : `${t.utd} UTD · ${t.fc} FC · ${t.ex} EX`;
+          const utdLabel = key === "xcode" ? "skipped" : "UTD";
+          const exLabel = key === "xcode" ? "compiled" : "EX";
           return `
             <div>
               <div class="chart-row-head">
@@ -459,9 +501,9 @@
                 <span class="chart-val">${summary}</span>
               </div>
               <div class="chart-track">
-                ${utdPct > 0 ? `<div class="chart-seg c-abr" data-target="${utdPct.toFixed(1)}" style="width:0%">${utdPct > 18 ? `${fmtPct(utdPct)}% UTD` : ""}</div>` : ""}
+                ${utdPct > 0 ? `<div class="chart-seg c-abr" data-target="${utdPct.toFixed(1)}" style="width:0%">${utdPct > 18 ? `${fmtPct(utdPct)}% ${utdLabel}` : ""}</div>` : ""}
                 ${fcPct > 0 ? `<div class="chart-seg c-http" data-target="${fcPct.toFixed(1)}" style="width:0%">${fcPct > 18 ? `${fmtPct(fcPct)}% FC` : ""}</div>` : ""}
-                ${exPct > 0 ? `<div class="chart-seg c-clean" data-target="${exPct.toFixed(1)}" style="width:0%">${exPct > 18 ? `${fmtPct(exPct)}% EX` : ""}</div>` : ""}
+                ${exPct > 0 ? `<div class="chart-seg c-clean" data-target="${exPct.toFixed(1)}" style="width:0%">${exPct > 18 ? `${fmtPct(exPct)}% ${exLabel}` : ""}</div>` : ""}
               </div>
             </div>
           `;
@@ -612,14 +654,14 @@ agent-build-reuse project-state capture \\
             "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | jq -r .value)
           echo "::add-mask::$JWT" && echo "jwt=$JWT" >> "$GITHUB_OUTPUT"
 
-      - name: Restore verified checkpoint (fail-open, prebuilt v0.1.2 CLI)
+      - name: Restore verified checkpoint (fail-open, prebuilt v0.3.0 CLI)
         uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@main
         with:
           server-url: \${{ vars.ABR_SERVER_URL }}
           ci-read-token: \${{ steps.oidc.outputs.jwt }}
           signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
           working-directory: /tmp/abr-workspace/app
-          cli-version: v0.1.2
+          cli-version: v0.3.0
           profile: incremental-experimental
           allow-experimental-history: "true"
           fallback-ancestors: "5"
