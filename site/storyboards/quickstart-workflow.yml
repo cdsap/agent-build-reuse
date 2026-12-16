@@ -11,25 +11,21 @@ cursor:
 wait_for: "#quickstart"
 wait: 0.7
 scenes:
-  - name: Step 01 - Deploy GCP Stack
+  - name: Step 01 - Quick Init & Serverless Buckets
     do:
       - scroll: { to: "#quickstart", duration: 0.7 }
-      - click: "button.qs-tab[data-qs='gcp']"
+      - click: "button.qs-tab[data-qs='init']"
       - click: "button.log-tab[data-term='deploy']"
-      - pause: 2.6
-  - name: Step 02 - Remote Agent Sharded Capture
-    do:
-      - click: "button.qs-tab[data-qs='agent']"
-      - click: "button.log-tab[data-term='capture']"
-      - pause: 2.6
-  - name: Step 03 - GitHub Actions Keyless OIDC Restore
+      - pause: 2.5
+  - name: Step 02 - Gradle Keyless OIDC Restore
     do:
       - click: "button.qs-tab[data-qs='ci']"
       - click: "button.log-tab[data-term='restore']"
-      - pause: 2.6
+      - pause: 2.5
       - screenshot: site/videos/quickstart-workflow.png
-      - pause: 0.8
-  - name: Step 04 - PR Merge Ancestor Fallback
+      - pause: 0.7
+  - name: Step 03 - Xcode & SwiftPM on macos-latest
     do:
-      - click: "button.log-tab[data-term='prmerge']"
-      - pause: 2.8
+      - click: "button.qs-tab[data-qs='xcode']"
+      - click: "button.log-tab[data-term='xcode']"
+      - pause: 3.0
