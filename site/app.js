@@ -803,6 +803,69 @@ agent-build-reuse project-state capture \\
 #     build-system: xcode
 #     normalize-git-mtimes: "true"
 #     fallback-ancestors: "5"`
+    },
+    rust: {
+      filename: "rust-checkpoint.sh",
+      code: `# Configure producer signing and consumer verification separately (see Ed25519 tab).
+# Producer: normalize source mtimes before building and capturing target/
+agent-build-reuse rust normalize-mtimes
+cargo build
+agent-build-reuse project-state capture \\
+  --repo your-org/your-rust-repo --profile outputs-only \\
+  --build-system rust --auto-discover-rust --bundle-shards 16 \\
+  --remote gs://your-abr-bucket/cache --publish-checkpoint --bind-commit HEAD
+
+# Consumer: restore at the same workspace path with a compatible toolchain
+agent-build-reuse restore --repo your-org/your-rust-repo --commit HEAD \\
+  --profile outputs-only --build-system rust --remote gs://your-abr-bucket/cache
+cargo build`
+    },
+    ninja: {
+      filename: "cmake-ninja-checkpoint.sh",
+      code: `# Configure producer signing and consumer verification separately (see Ed25519 tab).
+# Producer: configure/build at the same absolute path used by the consumer
+agent-build-reuse ninja normalize-mtimes
+cmake -S . -B cmake-build -G Ninja
+ninja -C cmake-build
+agent-build-reuse project-state capture \\
+  --repo your-org/your-cpp-repo --profile outputs-only \\
+  --build-system ninja --auto-discover-ninja --build-dir cmake-build \\
+  --bundle-shards 16 --remote gs://your-abr-bucket/cache \\
+  --publish-checkpoint --bind-commit HEAD
+
+# Consumer: restore with matching CMake, Ninja, compiler, OS and architecture
+agent-build-reuse restore --repo your-org/your-cpp-repo --commit HEAD \\
+  --profile outputs-only --build-system ninja --remote gs://your-abr-bucket/cache
+ninja -C cmake-build`
+    },
+    ed25519: {
+      filename: "ed25519-trust.sh",
+      code: `# Provision an Ed25519 keypair with agent-build-reuse keygen.
+# Keep the private key only on the trusted producer; give CI the public key.
+# Storage IAM is separate: producer writes, CI reads.
+
+# Producer: sign a checkpoint (after building and selecting output paths)
+agent-build-reuse project-state capture \\
+  --repo your-org/your-repo --profile outputs-only --path build/classes \\
+  --remote gs://your-abr-bucket/cache \\
+  --signing-private-key "$ABR_SIGNING_PRIVATE_KEY" \\
+  --publish-checkpoint --bind-commit HEAD
+
+# Consumer: verify with a public key; never distribute the private key to CI
+agent-build-reuse restore --repo your-org/your-repo --commit HEAD \\
+  --profile outputs-only --remote gs://your-abr-bucket/cache \\
+  --signing-public-key "$ABR_SIGNING_PUBLIC_KEY"`
+    },
+    mcp: {
+      filename: "mcp-client-config.json",
+      code: `{
+  "mcpServers": {
+    "agent-build-reuse": {
+      "command": "agent-build-reuse",
+      "args": ["mcp"]
+    }
+  }
+}`
     }
   };
 

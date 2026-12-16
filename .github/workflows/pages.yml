@@ -24,6 +24,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify site quickstart examples
+        run: node --test scripts/tests/site-quickstart.test.cjs
+
       - name: Publish site/ contents to gh-pages branch
         run: |
           set -euo pipefail

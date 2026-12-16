@@ -6,6 +6,12 @@ When your team already has a Google Cloud Storage (GCS) bucket, Amazon S3 bucket
 - **100% storage-format compatible** with `agent-build-reuse-server` (identical `blobs/sha256/...`, `manifests/v1/...`, and `bindings/v1/...` keys + `.sig` HMAC-SHA256 verification)
 - **Pure Go stdlib** (zero external AWS/GCP SDK dependencies)
 
+## Ed25519 signing and public-key verification
+
+Direct buckets also support Ed25519 checkpoint signatures. Provision a keypair using `agent-build-reuse keygen` in a secure producer environment. Set `AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY` only on the producer and `AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY` on CI consumers, or pass `--signing-private-key` to capture and `--signing-public-key` to restore. CI needs only the public verification key, in addition to read-only storage access. Keep private keys out of logs and recordings. Existing `--signing-secret` HMAC configurations remain supported.
+
+Storage authentication and checkpoint verification are separate. A successful authenticated bucket request does not establish a trusted checkpoint. For the live direct-bucket validation and release evidence requirements, see the [v0.5.0 checklist](releasing-v0.5.0.md).
+
 ## Google Cloud Storage (`gs://`)
 
 Auth resolves automatically in order: `--token` / `AGENT_BUILD_REUSE_*_TOKEN`, `GCP_ACCESS_TOKEN`, `GOOGLE_OAUTH_ACCESS_TOKEN`, or the GCE/Cloud Run metadata server.

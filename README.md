@@ -2,7 +2,9 @@
 
 **Live interactive site & recorded demos:** [`https://cdsap.github.io/agent-build-reuse/`](https://cdsap.github.io/agent-build-reuse/)
 
-Reuse coding-agent **Gradle, Xcode, SwiftPM, and Rust (`cargo`)** build work in CI by capturing validated source state, promoting relevant native Build Cache entries, and (where safe and beneficial) transferring signed project outputs and compatible incremental execution state.
+Reuse coding-agent **Gradle, Xcode, SwiftPM, Rust (`cargo`), and CMake/Ninja** build work in CI by capturing validated source state, promoting relevant native Build Cache entries, and (where safe and beneficial) transferring signed project outputs and compatible incremental execution state.
+
+The v0.5.0 release preparation covers Xcode stacked CompilationCache capture, CMake/Ninja discovery, Ed25519 producer signing with public-key CI verification, and the stdio MCP server (`agent-build-reuse mcp`). See the [v0.5.0 release checklist](docs/releasing-v0.5.0.md) for validation and publication gates. Existing benchmark figures below retain their original run provenance; they are not new v0.5.0 measurements.
 
 Reference implementation for test-class attestation reuse: [`cdsap/agent-test-reuse`](https://github.com/cdsap/agent-test-reuse).
 
@@ -141,10 +143,14 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 - [Xcode & SwiftPM Real-World Benchmark Report (Apple Silicon `llbuild` GA)](docs/benchmarks/xcode-swiftpm-spike.md)
 - [Rust (`cargo` / `target/`) Real-World Benchmark Report (`ripgrep` & `fd`)](docs/benchmarks/rust-cargo-benchmarks.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
+- [v0.5.0 Validation, Recordings & Release Checklist](docs/releasing-v0.5.0.md)
 
 ## Development & Validation
 
 ```bash
+# Validate the site's quickstart tabs and copyable examples (Node.js 18+)
+node --test scripts/tests/site-quickstart.test.cjs
+
 # Test and build the native Go CLI & Cloud Run server
 (cd cli && go vet ./... && go test -race ./... && go build ./cmd/agent-build-reuse && go build ./cmd/agent-build-reuse-server)
 

@@ -25,6 +25,8 @@ scenes:
     do:
       - click: "button.bench-tab[data-bench='xcode']"
       - pause: 2.5
+      - scroll: { to: "#bench-facts", duration: 0.7 }
+      - pause: 3.0
   - name: Live Rust Cargo (ripgrep & fd)
     do:
       - click: "button.bench-tab[data-bench='rust']"
@@ -33,3 +35,8 @@ scenes:
     do:
       - click: "button.bench-tab[data-bench='evolution']"
       - pause: 2.2
+  - name: CMake Ninja Capture Workflow (No Live Measurements Yet)
+    do:
+      - scroll: { to: "#quickstart", duration: 0.7 }
+      - click: "button.qs-tab[data-qs='ninja']"
+      - pause: 3.0

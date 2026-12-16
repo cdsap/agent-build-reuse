@@ -31,3 +31,8 @@ scenes:
       - pause: 1.2
       - click: "button.stage-col[data-stage='pr']"
       - pause: 1.2
+  - name: Xcode Stacked CompilationCache Capture
+    do:
+      - scroll: { to: "#quickstart", duration: 0.7 }
+      - click: "button.qs-tab[data-qs='xcode']"
+      - pause: 3.0

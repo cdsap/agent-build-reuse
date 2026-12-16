@@ -29,3 +29,19 @@ scenes:
       - click: "button.qs-tab[data-qs='xcode']"
       - click: "button.log-tab[data-term='xcode']"
       - pause: 3.0
+  - name: Step 04 - Rust Cargo Checkpoints
+    do:
+      - click: "button.qs-tab[data-qs='rust']"
+      - pause: 3.0
+  - name: Step 05 - CMake Ninja Checkpoints
+    do:
+      - click: "button.qs-tab[data-qs='ninja']"
+      - pause: 3.0
+  - name: Step 06 - Ed25519 Producer and Public-Key Consumer
+    do:
+      - click: "button.qs-tab[data-qs='ed25519']"
+      - pause: 3.0
+  - name: Step 07 - MCP Stdio Configuration
+    do:
+      - click: "button.qs-tab[data-qs='mcp']"
+      - pause: 3.0
