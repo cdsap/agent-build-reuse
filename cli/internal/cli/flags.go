@@ -130,6 +130,8 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 		compat.BuildSystem = "xcode"
 	} else if HasFlag(args, "--auto-discover-swiftpm") {
 		compat.BuildSystem = "swiftpm"
+	} else if HasFlag(args, "--auto-discover-rust") {
+		compat.BuildSystem = "rust"
 	}
 	if v := FlagValue(args, "--xcode-version"); v != "" {
 		compat.XcodeVersion = v
@@ -142,6 +144,15 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 	}
 	if v := FlagValue(args, "--sdk-version"); v != "" {
 		compat.SDKVersion = v
+	}
+	if v := FlagValue(args, "--rust-version"); v != "" {
+		compat.RustVersion = v
+	}
+	if v := FlagValue(args, "--cargo-version"); v != "" {
+		compat.CargoVersion = v
+	}
+	if v := FlagValue(args, "--rust-target"); v != "" {
+		compat.RustTarget = v
 	}
 	if compat.BuildSystem == "xcode" {
 		if compat.XcodeVersion == "" || compat.XcodeBuild == "" {
@@ -159,6 +170,13 @@ func CurrentCompatibility(args []string) model.CompatibilityRequirements {
 	} else if compat.BuildSystem == "swiftpm" {
 		if compat.SwiftVersion == "" {
 			compat.SwiftVersion = DetectSwiftVersion()
+		}
+	} else if compat.BuildSystem == "rust" {
+		if compat.RustVersion == "" {
+			compat.RustVersion = DetectRustVersion()
+		}
+		if compat.CargoVersion == "" {
+			compat.CargoVersion = DetectCargoVersion()
 		}
 	}
 	return compat
@@ -194,6 +212,32 @@ func DetectSwiftVersion() string {
 			return strings.TrimSpace(rest[:end])
 		}
 		return strings.TrimSpace(rest)
+	}
+	return ""
+}
+
+// DetectRustVersion invokes `rustc --version` and extracts the rustc version (e.g. "1.86.0").
+func DetectRustVersion() string {
+	out, err := exec.Command("rustc", "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(strings.TrimSpace(string(out)))
+	if len(fields) >= 2 && fields[0] == "rustc" {
+		return fields[1]
+	}
+	return ""
+}
+
+// DetectCargoVersion invokes `cargo --version` and extracts the cargo version (e.g. "1.86.0").
+func DetectCargoVersion() string {
+	out, err := exec.Command("cargo", "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(strings.TrimSpace(string(out)))
+	if len(fields) >= 2 && fields[0] == "cargo" {
+		return fields[1]
 	}
 	return ""
 }

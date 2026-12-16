@@ -194,6 +194,9 @@ type CompatibilityRequirements struct {
 	XcodeBuild                string            `json:"xcodeBuild,omitempty"`
 	SwiftVersion              string            `json:"swiftVersion,omitempty"`
 	SDKVersion                string            `json:"sdkVersion,omitempty"`
+	RustVersion               string            `json:"rustVersion,omitempty"`
+	CargoVersion              string            `json:"cargoVersion,omitempty"`
+	RustTarget                string            `json:"rustTarget,omitempty"`
 	OSFamily                  string            `json:"osFamily"`
 	OSArch                    string            `json:"osArch"`
 	RequiresSameWorkspacePath bool              `json:"requiresSameWorkspacePath"`
