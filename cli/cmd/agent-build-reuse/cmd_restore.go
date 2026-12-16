@@ -84,7 +84,7 @@ func handleCiRestore(args []string, workingDir, stateDir string, stdout io.Write
 	onPathMismatch := strings.ToLower(cli.FlagValueOr(args, "--on-path-mismatch", "fail"))
 	downgradeOnPathMismatch := onPathMismatch == "downgrade-outputs-only" || onPathMismatch == "outputs-only"
 
-	if cli.HasFlag(args, "--normalize-git-mtimes") || compat.BuildSystem == "xcode" || compat.BuildSystem == "swiftpm" || compat.BuildSystem == "rust" {
+	if cli.HasFlag(args, "--normalize-git-mtimes") || compat.BuildSystem == "xcode" || compat.BuildSystem == "swiftpm" || compat.BuildSystem == "rust" || compat.BuildSystem == "ninja" || compat.BuildSystem == "cmake" {
 		if n, err := gitid.NormalizeGitMtimes(workingDir); err == nil {
 			fmt.Fprintf(stdout, "Normalized Git tracked file mtimes: %d file(s)\n", n)
 		}

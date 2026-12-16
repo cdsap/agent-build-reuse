@@ -109,6 +109,20 @@ func CheckArtifactCompatibility(
 			return "INCOMPATIBLE_WORKSPACE_PATH"
 		}
 		return ""
+	case "ninja", "cmake":
+		if req.CMakeVersion != "" && req.CMakeVersion != current.CMakeVersion {
+			return fmt.Sprintf("INCOMPATIBLE_CMAKE_VERSION: expected=%s actual=%s", req.CMakeVersion, current.CMakeVersion)
+		}
+		if req.NinjaVersion != "" && req.NinjaVersion != current.NinjaVersion {
+			return fmt.Sprintf("INCOMPATIBLE_NINJA_VERSION: expected=%s actual=%s", req.NinjaVersion, current.NinjaVersion)
+		}
+		if req.CompilerVersion != "" && req.CompilerVersion != current.CompilerVersion {
+			return fmt.Sprintf("INCOMPATIBLE_COMPILER_VERSION: expected=%s actual=%s", req.CompilerVersion, current.CompilerVersion)
+		}
+		if req.RequiresSameWorkspacePath && (req.WorkspacePathDigest == nil || *req.WorkspacePathDigest != currentWorkspaceDigest) {
+			return "INCOMPATIBLE_WORKSPACE_PATH"
+		}
+		return ""
 	}
 
 	if req.GradleVersion != current.GradleVersion {
@@ -186,7 +200,7 @@ func isProtectedSourceRoot(logicalPath string) bool {
 	// for source/script roots, so generated/dependency outputs inside build directories are not falsely rejected.
 	buildIdx := -1
 	for i, seg := range segs {
-		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "CompilationCache.noindex" || seg == "target" {
+		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "CompilationCache.noindex" || seg == "target" || seg == "CMakeFiles" || strings.HasPrefix(seg, "cmake-build") {
 			buildIdx = i
 			break
 		}

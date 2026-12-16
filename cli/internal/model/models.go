@@ -197,6 +197,9 @@ type CompatibilityRequirements struct {
 	RustVersion               string            `json:"rustVersion,omitempty"`
 	CargoVersion              string            `json:"cargoVersion,omitempty"`
 	RustTarget                string            `json:"rustTarget,omitempty"`
+	CMakeVersion              string            `json:"cmakeVersion,omitempty"`
+	NinjaVersion              string            `json:"ninjaVersion,omitempty"`
+	CompilerVersion           string            `json:"compilerVersion,omitempty"`
 	OSFamily                  string            `json:"osFamily"`
 	OSArch                    string            `json:"osArch"`
 	RequiresSameWorkspacePath bool              `json:"requiresSameWorkspacePath"`
