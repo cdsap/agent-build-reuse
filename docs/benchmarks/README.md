@@ -1,8 +1,10 @@
-# `agent-build-reuse` Benchmark Hub
+# `agent-build-reuse` v0.6.0 Benchmark Hub
 
 This page is the master index of all live, reproducible benchmarks for **`agent-build-reuse`** across **Gradle/Android**, **JVM multi-module scale**, **Xcode & SwiftPM (Apple Silicon)**, **Rust (`cargo`)**, **CMake & Ninja (C/C++)**, **Signed Test-Evidence**, **Archive Compression Modes**, and **Cloud / Serverless Transports**.
 
 Every number below comes from real GitHub Actions runs (`ubuntu-latest` / `macos-latest`) or live Google Cloud Storage (`us-central1`) WAN runs, with direct links to the exact workflow file and run ID.
+
+This is the evidence set collected for [v0.6.0](../releases/v0.6.0.md). Run IDs and the CLI versions recorded in each report remain historical facts; these measurements were not all rerun with the release tag. The [README](../../README.md) summarizes the results and the [interactive site](https://cdsap.github.io/agent-build-reuse/#benchmarks) presents the comparisons. Same-VM archive timings must not be read as WAN timings, and build-only timings exclude checkpoint restore unless explicitly stated.
 
 ---
 

@@ -5,6 +5,8 @@ Pure-Go (`go 1.24`, zero external dependencies) module providing two static bina
 1. **`agent-build-reuse`** (`./cmd/agent-build-reuse`) — fast native CLI for coding agents, Git hooks, and CI restoration.
 2. **`agent-build-reuse-server`** (`./cmd/agent-build-reuse-server`) — scale-to-zero HTTP server (designed for Cloud Run) serving scoped checkpoints, batched CAS blobs, and a scoped native Gradle HTTP Build Cache backed by GCS or local disk.
 
+This is the primary product and release module. It builds independently of the root Kotlin/Gradle build. The optional [`:gradle-integration`](../gradle-integration/) settings plugin supplies Gradle task journaling and staging-cache behavior; it is not required for CLI project-state capture/restore, the Go server, or non-Gradle build systems. The Kotlin `core` reference server is used by the supporting libraries and interoperability tests, not by the deployed Go server. See the [repository layout](../README.md#architecture--repository-layout).
+
 ## Build & Test
 
 ```bash
@@ -89,3 +91,88 @@ go build -o ../build/bin/agent-build-reuse-server ./cmd/agent-build-reuse-server
   bindings/v1/<repoKey>/<namespace>/trees/<treeSha>.json
   gradle-cache/<repoKey>/<namespace>/<nativeGradleCacheKey>
 ```
+
+## Garbage collection
+
+Stop all readers, writers, capture/publish jobs, and servers using the target store before running destructive GC. There is no distributed GC lock; running GC alongside publication can delete blobs that an in-flight checkpoint is about to reference. Keep access exclusive until the command completes.
+
+```bash
+agent-build-reuse gc --dry-run --json
+agent-build-reuse gc --store-dir /path/to/store --older-than 7d
+agent-build-reuse gc --remote gs://bucket/abr-v1 --older-than 7d --dry-run
+agent-build-reuse gc --remote s3://bucket/abr-v1 --older-than 168h --json
+```
+
+The default local store is `.agent-build-reuse/store` in the working directory. `--older-than` accepts positive Go durations or day counts (`7d`); its default is seven days. Remote GC supports direct GCS and S3 stores with the same environment authentication as direct capture/publish. HTTP server URLs are not supported.
+
+GC scans the entire configured root/prefix across repositories and namespaces because blobs are shared. It removes checkpoints whose creation time and storage modification time both predate the cutoff, their signatures and commit/tree bindings, and old blobs unreachable from retained checkpoints. It preserves cache payloads, state archives, and files referenced by CAS manifests. Recently modified blobs and unrelated object layouts are retained. Malformed/unsupported checkpoints, bindings, unreadable listings, and invalid CAS manifests abort planning before deletion. Signature sidecars are removed with their checkpoints; GC uses storage access authority and does not authenticate manifest signatures.
+
+`--dry-run` performs the same inspection and prints candidates without deleting. JSON reports include `dryRun`, `cutoff`, `inspected`, `candidates` (key, size, modification time), and `deleted`. Deletion stops at the first error and exits nonzero; the report records completed deletions. Rerun after fixing the error while keeping store access exclusive. GC does not remove empty local directories, staging/session data, native Gradle cache objects, or unrelated objects. Bucket lifecycle TTLs operate independently of GC and can expire referenced data.
+
+For ephemeral S3 infrastructure and GitHub Actions OIDC roles, see [the AWS Terraform module](../infra/terraform/aws/README.md).
+
+### Go and Node/TypeScript
+
+Go captures a workspace-local `GOCACHE`, not `GOMODCACHE`. Set it before building:
+
+```bash
+export GOCACHE="$PWD/.gocache"
+agent-build-reuse go info
+agent-build-reuse go normalize-mtimes
+go test -json -count=1 ./... > tests.json
+agent-build-reuse project-state capture --build-system go --auto-discover-go \
+  --publish-checkpoint --bind-commit HEAD
+agent-build-reuse restore --build-system go
+```
+
+`--go-cache-dir <path>` overrides `GOCACHE` for discovery; the fallback is
+`.gocache`. Absolute paths are accepted only inside the workspace. Symlinked
+cache roots and global caches are rejected. Restore into the same relative cache
+path and set `GOCACHE` accordingly. `--go-version` and `--node-version` override
+runtime version detection; restores reject mismatched runtime versions or OS/arch.
+Both ecosystems preserve output mtimes. Go CI restore normalizes tracked source
+mtimes; Go's cache keys still determine whether restored entries are usable.
+Node restore keeps checkout source mtimes so timestamp-based TypeScript checks
+notice edits; use explicit normalization only when source identity is known.
+
+Node discovery supports root projects and nested packages:
+
+```bash
+agent-build-reuse node info
+agent-build-reuse node normalize-mtimes
+npm run build
+agent-build-reuse project-state capture --build-system node --auto-discover-node \
+  --publish-checkpoint --bind-commit HEAD
+agent-build-reuse restore --build-system node
+```
+
+Discovery captures `dist`, `.next/cache`, `.turbo`, and `*.tsbuildinfo` (or
+`tsbuildinfo`) files. It skips `node_modules`, Git metadata, and generated output
+subtrees. Install dependencies separately and rerun the build tool after restore;
+framework caches and TypeScript determine what must be rebuilt. Tool versions,
+configuration and environment that affect builds should also be included in your
+existing context/environment fingerprints.
+
+Go test evidence uses full, uncached runs: `go test -json -count=1 ./...`.
+Do not capture selected runs using `-run` or `-skip`; the stream cannot prove that
+all subtests were selected. Interrupted packages, failed tests, and skipped
+subtests are ineligible. Evidence identifiers include the package import path.
+
+```bash
+agent-build-reuse test-evidence capture --go-test-json tests.json
+agent-build-reuse test-evidence export-go-skip-args \
+  --package example.com/project/pkg --out go-skip-args.txt
+mapfile -t skip_args < go-skip-args.txt
+go test "${skip_args[@]}" example.com/project/pkg
+```
+
+The exporter writes one argument per line and requires a single package import
+path. Run that package alone with these arguments. Signature, source, context,
+environment, freshness, force-run and dry-run checks use the existing evidence
+resolution rules. Use the existing signing options for shared evidence.
+
+The [Go/TypeScript benchmark workflow](../.github/workflows/go-node-benchmarks.yml)
+executes real builds on `ubuntu-latest`, reports clean/warm/restored/edited timings,
+capture cost and stored bytes, and checks emitted output changes after an edit.
+These small fixtures validate functionality on one VM at one path; results do not
+claim production speedups. JSON measurements are uploaded as workflow artifacts.

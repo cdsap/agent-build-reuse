@@ -1,0 +1,50 @@
+name: Go and TypeScript live benchmarks (ubuntu-latest)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/go-node-benchmarks.yml'
+      - 'cli/**'
+      - 'benchmarks/fixtures/go-node/**'
+      - 'benchmarks/scripts/run_go_node_benchmark.py'
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ecosystem: [go, node]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.24.0'
+          cache: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Build CLI
+        working-directory: cli
+        run: go build -o "$RUNNER_TEMP/agent-build-reuse" ./cmd/agent-build-reuse
+      - name: Install TypeScript
+        if: matrix.ecosystem == 'node'
+        run: npm install --prefix "$RUNNER_TEMP/abr-typescript" --ignore-scripts --no-package-lock --no-audit --no-fund typescript@5.7.3
+      - name: Measure clean, warm, restored and edited builds
+        run: |
+          python3 benchmarks/scripts/run_go_node_benchmark.py \
+            --ecosystem '${{ matrix.ecosystem }}' \
+            --cli "$RUNNER_TEMP/agent-build-reuse" \
+            --tsc "$RUNNER_TEMP/abr-typescript/node_modules/.bin/tsc" \
+            --work-dir "$RUNNER_TEMP/abr-benchmark" \
+            --out 'benchmark-results/${{ matrix.ecosystem }}.json'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: go-node-benchmark-${{ matrix.ecosystem }}
+          path: benchmark-results/*.json
+          if-no-files-found: error

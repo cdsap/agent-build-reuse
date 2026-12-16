@@ -806,6 +806,10 @@ code {
 .c-abr { background: var(--pine); }
 .c-pr { background: #3b82f6; }
 
+.legend-row[hidden] {
+  display: none;
+}
+
 .legend-row {
   display: flex;
   flex-wrap: wrap;

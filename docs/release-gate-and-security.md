@@ -1,5 +1,7 @@
 # MVP Release Gate & Security Checklist (ABR-12)
 
+This is the historical MVP decision record, including the M4 test-evidence deferral at that time. For current signed test-evidence measurements and v0.6.0 publication steps, see the [benchmark hub](benchmarks/README.md) and [v0.6.0 release guide](releases/v0.6.0.md).
+
 **Issue:** [ABR-12 (#12)](https://github.com/cdsap/agent-build-reuse/issues/12)  
 **Benchmark evidence:** [ABR-02 Spike Report](benchmarks/abr-02-incremental-transfer-spike.md)  
 **Automated E2E validation:** [`EndToEndAgentToCiValidationTest.kt`](../gradle-integration/src/test/kotlin/io/github/cdsap/agentbuildreuse/gradle/EndToEndAgentToCiValidationTest.kt)

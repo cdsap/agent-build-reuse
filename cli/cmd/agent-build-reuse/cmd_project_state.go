@@ -128,8 +128,25 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 			}
 			paths = append(paths, discovered...)
 		}
+		for _, ecosystem := range []string{"go", "node"} {
+			if !cli.HasFlag(rest, "--auto-discover-"+ecosystem) {
+				continue
+			}
+			var discovered []string
+			var err error
+			if ecosystem == "go" {
+				discovered, err = projectstate.DiscoverGoPaths(workingDir, cli.FlagValue(rest, "--go-cache-dir"))
+			} else {
+				discovered, err = projectstate.DiscoverNodePaths(workingDir)
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "Failed discovering %s paths: %v\n", ecosystem, err)
+				return 1
+			}
+			paths = append(paths, discovered...)
+		}
 		if len(paths) == 0 {
-			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, --auto-discover-xcode, --auto-discover-rust, or --auto-discover-ninja is required")
+			fmt.Fprintln(stderr, "At least one --path <relative-path>, --paths-file <file>, --auto-discover-gradle, --auto-discover-swiftpm, --auto-discover-xcode, --auto-discover-rust, --auto-discover-ninja, --auto-discover-go, or --auto-discover-node is required")
 			return 1
 		}
 		if cli.HasFlag(rest, "--quiesce") && profile == projectstate.ProfileIncrementalExperimental {

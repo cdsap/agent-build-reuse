@@ -101,3 +101,15 @@ func TestMCPServerInitializeListAndToolCalls(t *testing.T) {
 		t.Fatalf("expected -32700 for parse error, got: %s", lines[7])
 	}
 }
+
+func TestMCPCaptureGoNode(t *testing.T) {
+	for _, bs := range []string{"go", "node"} {
+		var captured []string
+		srv := &Server{WorkingDir: t.TempDir(), ExecCLI: func(args []string, _ string, _, _ io.Writer) int { captured = append([]string{}, args...); return 0 }}
+		srv.callTool("abr_capture", map[string]any{"buildSystem": bs})
+		args := strings.Join(captured, " ")
+		if !strings.Contains(args, "--build-system "+bs) || !strings.Contains(args, "--auto-discover-"+bs) {
+			t.Fatal(args)
+		}
+	}
+}
