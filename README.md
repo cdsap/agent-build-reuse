@@ -72,6 +72,15 @@ Validated on GitHub Actions `ubuntu-latest` (`rustc 1.100.1`, `cargo 1.100.1`, [
 | **`BurntSushi/ripgrep` (`14.1.1`, `33` crates)** | `9.54 s` (`33` crates) | `4.01 s` (`9` workspace crates recompiled) | **`1.70 s`** (**`-82.2%` / `5.6×`**, **`61 ms` `cargo build`**, **`0 / 33` crates**) | **`3.71 s`** (**`-61.2%` / `2.6×`**, `3 / 33` crates) | `348` files (`261.3 MB → 69.5 MB`) |
 | **`sharkdp/fd` (`v10.2.0`, `64` crates)** | `52.57 s` (`64` crates) | `3.59 s` (`1` root crate recompiled) | **`4.01 s`** (**`-92.4%` / `13.1×`**, **`79 ms` `cargo build`**, **`0 / 64` crates**) | **`5.23 s`** (**`-90.1%` / `10.1×`**, `1 / 64` crate) | `1,577` files (`746.7 MB → 193.5 MB`) |
 
+### CMake & Ninja (C/C++) Real-World Benchmarks ([Full Report](docs/benchmarks/cmake-ninja-benchmarks.md))
+
+Validated on GitHub Actions `ubuntu-latest` (`CMake 4.5.1`, `Ninja 1.13.2`, `GCC 15.2.0`, [Run `49763276971`](https://github.com/cdsap/agent-build-reuse/actions/runs/49763276971), `2/2` jobs green):
+
+| Real-World C/C++ Project (`ubuntu-latest`) | Clean CI (`cmake + ninja`) | Naive Cache (no `mtime` norm) | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 C/C++ Edit (`ANCESTOR_FALLBACK`) | Payload (`cmake-build/`) |
+|---|---:|---:|---|---|---|
+| **`fmtlib/fmt` (`11.1.4`, C++ lib + tests, `75` actions)** | `63.77 s` (`75` actions) | `63.02 s` (**`76` actions — `0%` saved!**) | **`0.18 s`** (**`-99.7%` / `348×`**, **`14 ms` `ninja`**, **`0 / 75` actions**) | **`3.29 s`** (**`-94.8%` / `19.4×`**, `21 / 75` actions) | `103` files (`45.6 MB → 15.3 MB`) |
+| **`facebook/zstd` (`v1.5.7`, `libzstd` + `zstd` CLI, `105` actions)** | `47.27 s` (`105` actions) | `46.86 s` (**`106` actions — `0%` saved!**) | **`0.28 s`** (**`-99.4%` / `166×`**, **`27 ms` `ninja`**, `zstd --version` ✅) | **`1.27 s`** (**`-97.3%` / `37.2×`**, `12 / 105` actions) | `135` files (`10.1 MB → 4.4 MB`) |
+
 ## Install & Build
 
 ### Homebrew (macOS & Linux)
@@ -80,14 +89,25 @@ brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
 brew install agent-build-reuse
 ```
 
-### GitHub Actions Composite Action (Floating `@v0` Tag)
+### GitHub Actions Composite Actions (Floating `@v0` Tag + Zero-Secret Ed25519)
 ```yaml
 - uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
   with:
     server-url: ${{ vars.ABR_SERVER_URL }} # or gs://bucket/prefix / s3://bucket/prefix
-    build-system: gradle # gradle | xcode | swiftpm | rust
-    cli-version: v0.4.1
+    signing-public-key: ${{ vars.ABR_SIGNING_PUBLIC_KEY }} # fork-safe Ed25519 public key (zero secrets!)
+    build-system: gradle # gradle | xcode | swiftpm | rust | ninja
+    cli-version: v0.5.0
 ```
+
+### Coding-Agent MCP Server & Skill
+```bash
+# Generate asymmetric Ed25519 keypair (private key on producer, public key in CI vars)
+agent-build-reuse keygen
+
+# Start pure-Go stdio MCP server for Claude Code, Codex, Cursor, or Antigravity
+agent-build-reuse mcp
+```
+See [`skills/agent-build-reuse/SKILL.md`](skills/agent-build-reuse/SKILL.md) and [`.github/actions/publish-checkpoint/action.yml`](.github/actions/publish-checkpoint/action.yml).
 
 ### Build the Native Go Binaries from Source
 
@@ -140,6 +160,8 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 - [Multi-Commit Coding-Agent Session Benchmark (10 Commits: Archive vs CAS)](docs/benchmarks/multi-commit-session-benchmark.md)
 - [Xcode & SwiftPM Real-World Benchmark Report (Apple Silicon `llbuild` GA)](docs/benchmarks/xcode-swiftpm-spike.md)
 - [Rust (`cargo` / `target/`) Real-World Benchmark Report (`ripgrep` & `fd`)](docs/benchmarks/rust-cargo-benchmarks.md)
+- [CMake & Ninja (C/C++) Real-World Benchmark Report (`fmt` & `zstd`)](docs/benchmarks/cmake-ninja-benchmarks.md)
+- [Coding-Agent Skill & MCP Setup (`skills/agent-build-reuse/SKILL.md`)](skills/agent-build-reuse/SKILL.md)
 - [Release Gate & Security Checklist](docs/release-gate-and-security.md)
 
 ## Development & Validation
