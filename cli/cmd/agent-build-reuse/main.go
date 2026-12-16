@@ -85,7 +85,7 @@ Usage:
   agent-build-reuse hooks [install|uninstall|pre-commit|post-commit|pre-push] [options]
   agent-build-reuse agent-event --adapter [codex|claude-code] --event [STOP|...]
   agent-build-reuse restore --commit <sha> [--remote <url>] [--profile outputs-only]
-  agent-build-reuse test-evidence [capture|verify|export-init-script] [options]
+  agent-build-reuse test-evidence [capture|verify|export-init-script|export-apple-skip-args] [options]
   agent-build-reuse init [--backend cloudrun|gcs|s3] [--remote <url>] [--write-ci] [--write-agent-guide] [--install-hooks]
   agent-build-reuse xcode [info|normalize-mtimes] [options]
   agent-build-reuse rust [info|normalize-mtimes] [options]
