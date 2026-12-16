@@ -183,7 +183,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 				return nil
 			}
 			hr := histRoots[idx-len(shards)]
-			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.targetPath, true, false, preserveMtimes)
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.logicalPath, hr.targetPath, true, false, preserveMtimes)
 			if err != nil {
 				return err
 			}
@@ -354,15 +354,20 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 	}
 	defer cleanupStaging()
 
-	isUnderOwned := func(cleanName string) bool {
+	findOwningRoot := func(cleanName string) string {
 		for _, r := range cleanRoots {
 			if cleanName == r || strings.HasPrefix(cleanName, r+"/") {
-				return true
+				return r
 			}
 		}
-		return false
+		return ""
 	}
 
+	type pendingShardSymlink struct {
+		dest   string
+		target string
+	}
+	var symlinks []pendingShardSymlink
 	var fileCount int
 	var totalUncompressed int64
 	for _, f := range zr.File {
@@ -383,12 +388,31 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		if isProtectedSourceRoot(cleanName) {
 			return 0, 0, "PROTECTED_SOURCE_COLLISION: " + cleanName
 		}
-		if !isUnderOwned(cleanName) {
+		owningRoot := findOwningRoot(cleanName)
+		if owningRoot == "" {
 			return 0, 0, "OUTSIDE_OWNED_ROOT: " + cleanName
 		}
 		stagedDest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(cleanName)))
 		if !isSubPath(stagingRoot, stagedDest) {
 			return 0, 0, "STAGING_ESCAPE: " + rawName
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return 0, 0, "ARCHIVE_CORRUPT: " + err.Error()
+			}
+			tb, readErr := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if readErr != nil {
+				return 0, 0, "ARCHIVE_CORRUPT: " + readErr.Error()
+			}
+			target := string(tb)
+			if reason := ValidateSafeRelativeSymlink(owningRoot, cleanName, target); reason != "" {
+				return 0, 0, reason + ": " + cleanName + " -> " + target
+			}
+			symlinks = append(symlinks, pendingShardSymlink{dest: stagedDest, target: target})
+			fileCount++
+			continue
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(rawName, "/") {
 			if err := os.MkdirAll(stagedDest, 0o755); err != nil {
@@ -430,6 +454,15 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 		}
 		fileCount++
 	}
+	for _, sl := range symlinks {
+		if err := os.MkdirAll(filepath.Dir(sl.dest), 0o755); err != nil {
+			return 0, 0, "MKDIR_FAILED: " + err.Error()
+		}
+		_ = os.Remove(sl.dest)
+		if err := os.Symlink(sl.target, sl.dest); err != nil {
+			return 0, 0, "SYMLINK_CREATE_FAILED: " + err.Error()
+		}
+	}
 
 	// 3. Transactionally install each declared root onto the workspace filesystem (O(1) rename).
 	for _, r := range cleanRoots {
@@ -464,7 +497,8 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 
 	var files int
 	var uncompressed int64
-	for _, targetPath := range targetPaths {
+	for rootIdx, targetPath := range targetPaths {
+		ownedRoot := ownedRoots[rootIdx]
 		var paths []string
 		err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -472,9 +506,6 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 			}
 			if d.IsDir() && d.Name() == ".git" {
 				return filepath.SkipDir
-			}
-			if d.Type()&os.ModeSymlink != 0 {
-				return nil
 			}
 			paths = append(paths, p)
 			return nil
@@ -494,7 +525,29 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 				continue
 			}
 			info, err := os.Lstat(p)
-			if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			if err != nil {
+				continue
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				linkTarget, lerr := os.Readlink(p)
+				if lerr != nil || ValidateSafeRelativeSymlink(ownedRoot, rel, linkTarget) != "" {
+					continue
+				}
+				hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
+				hdr.SetMode(os.ModeSymlink | 0o777)
+				if preserveMtimes {
+					hdr.Modified = info.ModTime().UTC()
+				} else {
+					hdr.Modified = time.Unix(0, 0).UTC()
+				}
+				w, err := zw.CreateHeader(hdr)
+				if err != nil {
+					return nil, 0, 0, err
+				}
+				if _, err := w.Write([]byte(linkTarget)); err != nil {
+					return nil, 0, 0, err
+				}
+				files++
 				continue
 			}
 			if info.IsDir() {

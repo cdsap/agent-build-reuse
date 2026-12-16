@@ -122,7 +122,7 @@ func (a *ContentAddressedAdapter) Capture(req CaptureRequest) (CASCaptureReport,
 						return
 					}
 					vr := validRoots[idx]
-					entries, srcPaths, err := scanCASRoot(wsAbs, vr.targetPath, vr.isHist, vr.excludeKt, preserveMtimes)
+					entries, srcPaths, err := scanCASRoot(wsAbs, vr.logicalPath, vr.targetPath, vr.isHist, vr.excludeKt, preserveMtimes)
 					if err != nil {
 						errMu.Lock()
 						if firstErr == nil {
@@ -516,7 +516,7 @@ func hashFileStreaming(path string) (string, int64, error) {
 	return model.SHA256Prefix + hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]CASFileEntry, map[string]scannedFileMeta, error) {
+func scanCASRoot(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]CASFileEntry, map[string]scannedFileMeta, error) {
 	var paths []string
 	err := filepath.WalkDir(targetPath, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -525,7 +525,7 @@ func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, prese
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
 		}
-		if d.Type()&os.ModeSymlink != 0 || d.IsDir() {
+		if d.IsDir() {
 			return nil
 		}
 		paths = append(paths, p)
@@ -548,7 +548,21 @@ func scanCASRoot(wsAbs, targetPath string, isHistoryRoot, excludeKotlinIc, prese
 			continue
 		}
 		info, err := os.Lstat(p)
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, lerr := os.Readlink(p)
+			if lerr != nil || ValidateSafeRelativeSymlink(ownedLogicalRoot, rel, linkTarget) != "" {
+				continue
+			}
+			entries = append(entries, CASFileEntry{
+				Path:          rel,
+				SymlinkTarget: linkTarget,
+			})
+			continue
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		digest, sz, err := hashFileStreaming(p)

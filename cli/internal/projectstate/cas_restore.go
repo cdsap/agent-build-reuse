@@ -112,6 +112,9 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 			manifest:    manifest,
 		})
 		for _, entry := range manifest.Files {
+			if entry.SymlinkTarget != "" {
+				continue
+			}
 			if !seenFileDigests[entry.BlobDigest] {
 				seenFileDigests[entry.BlobDigest] = true
 				uniqueFileDigests = append(uniqueFileDigests, entry.BlobDigest)
@@ -137,6 +140,9 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 	refCounts := make(map[string]int, len(uniqueFileDigests))
 	for _, da := range decoded {
 		for _, entry := range da.manifest.Files {
+			if entry.SymlinkTarget != "" {
+				continue
+			}
 			refCounts[entry.BlobDigest]++
 		}
 	}
@@ -283,6 +289,11 @@ func validateManifestPaths(ownedLogicalRoot string, manifest CASFileManifest, li
 		if entry.Path != ownedLogicalRoot && !strings.HasPrefix(entry.Path, ownedLogicalRoot+"/") {
 			return fmt.Sprintf("OUTSIDE_OWNED_ROOT: %s not under %s", entry.Path, ownedLogicalRoot)
 		}
+		if entry.SymlinkTarget != "" {
+			if reason := ValidateSafeRelativeSymlink(ownedLogicalRoot, entry.Path, entry.SymlinkTarget); reason != "" {
+				return reason + ": " + entry.Path + " -> " + entry.SymlinkTarget
+			}
+		}
 	}
 	return ""
 }
@@ -307,7 +318,12 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 	defer cleanupStaging()
 
 	var totalBytes int64
+	var symlinks []CASFileEntry
 	for _, entry := range manifest.Files {
+		if entry.SymlinkTarget != "" {
+			symlinks = append(symlinks, entry)
+			continue
+		}
 		dest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(entry.Path)))
 		if !isSubPath(stagingRoot, dest) {
 			return 0, 0, "STAGING_ESCAPE: " + entry.Path
@@ -327,6 +343,20 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 		totalBytes += n
 		if totalBytes > a.Limits.MaxUncompressedBytesPerArtifact {
 			return 0, 0, "SIZE_BOMB_LIMIT_EXCEEDED"
+		}
+	}
+	// Pass 2: create validated relative symlinks AFTER regular files.
+	for _, entry := range symlinks {
+		dest := filepath.Clean(filepath.Join(stagingRoot, filepath.FromSlash(entry.Path)))
+		if !isSubPath(stagingRoot, dest) {
+			return 0, 0, "STAGING_ESCAPE: " + entry.Path
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return 0, 0, "MKDIR_FAILED: " + err.Error()
+		}
+		_ = os.Remove(dest)
+		if err := os.Symlink(entry.SymlinkTarget, dest); err != nil {
+			return 0, 0, "SYMLINK_CREATE_FAILED: " + err.Error()
 		}
 	}
 

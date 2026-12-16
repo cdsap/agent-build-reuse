@@ -2,6 +2,8 @@ package projectstate
 
 import (
 	"fmt"
+	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
@@ -291,4 +293,32 @@ func FilterArtifactsByPrefixes(artifacts []model.StateArtifact, prefixes []strin
 		}
 	}
 	return matched, filteredOut
+}
+
+// ValidateSafeRelativeSymlink validates that linkTarget is a safe relative symlink whose
+// resolved path stays strictly inside ownedLogicalRoot (and never targets protected sources
+// like .git or src/). Returns ("") when safe, or a machine-readable rejection reason.
+func ValidateSafeRelativeSymlink(ownedLogicalRoot, linkRelPath, linkTarget string) string {
+	if linkTarget == "" || strings.ContainsRune(linkTarget, 0) || strings.Contains(linkTarget, "\\") {
+		return "UNSAFE_SYMLINK_TARGET"
+	}
+	if strings.HasPrefix(linkTarget, "/") || filepath.IsAbs(linkTarget) {
+		return "UNSAFE_ABSOLUTE_SYMLINK"
+	}
+	cleanLink := path.Clean(strings.TrimLeft(linkRelPath, "/"))
+	cleanRoot := path.Clean(strings.TrimLeft(ownedLogicalRoot, "/"))
+	resolved := path.Clean(path.Join(path.Dir(cleanLink), linkTarget))
+	if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
+		return "UNSAFE_SYMLINK_ESCAPE"
+	}
+	if _, err := model.RequireValidLogicalPath(resolved); err != nil {
+		return "UNSAFE_SYMLINK_ESCAPE"
+	}
+	if isProtectedSourceRoot(resolved) {
+		return "UNSAFE_SYMLINK_PROTECTED_TARGET"
+	}
+	if resolved != cleanRoot && !strings.HasPrefix(resolved, cleanRoot+"/") {
+		return "UNSAFE_SYMLINK_ESCAPE"
+	}
+	return ""
 }
