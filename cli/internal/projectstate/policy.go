@@ -186,7 +186,7 @@ func isProtectedSourceRoot(logicalPath string) bool {
 	// for source/script roots, so generated/dependency outputs inside build directories are not falsely rejected.
 	buildIdx := -1
 	for i, seg := range segs {
-		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "target" {
+		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "CompilationCache.noindex" || seg == "target" {
 			buildIdx = i
 			break
 		}
@@ -230,6 +230,8 @@ func isExcludedFile(rel string, isHistoryRoot, excludeKotlinIc bool) bool {
 		strings.Contains(rel, "ModuleCache.noindex/") ||
 		strings.Contains(rel, "SDKStatCaches.noindex/") ||
 		strings.Contains(rel, "TextIndex.noindex/") ||
+		strings.Contains(rel, "SourcePackages/repositories/") ||
+		strings.HasSuffix(rel, "SourcePackages/repositories") ||
 		strings.Contains(rel, "/Previews/") ||
 		strings.HasPrefix(rel, "Logs/") || strings.Contains(rel, "/Logs/") {
 		return true
