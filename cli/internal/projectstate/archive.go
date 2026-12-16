@@ -27,6 +27,7 @@ type CaptureRequest struct {
 	RequireQuiescedHistory                bool
 	IncludeKotlinIncrementalInOutputsOnly bool
 	PreserveMtimes                        bool
+	Compression                           string // auto (default) | fast | none
 }
 
 func shouldPreserveMtimes(req CaptureRequest) bool {
@@ -160,11 +161,12 @@ func (a *ArchiveProjectStateAdapter) Capture(req CaptureRequest) (CaptureReport,
 		compressed   int64
 	}
 	preserveMtimes := shouldPreserveMtimes(req)
+	compressionMode, _ := NormalizeCompressionMode(req.Compression)
 	if len(valid) > 0 {
 		results := make([]captureItem, len(valid))
 		err := pool.ForEachIndex(context.Background(), a.workerCount(len(valid)), len(valid), func(_ context.Context, idx int) error {
 			vc := valid[idx]
-			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.logicalPath, vc.targetPath, vc.isHist, vc.excludeKt, preserveMtimes)
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, vc.logicalPath, vc.targetPath, vc.isHist, vc.excludeKt, preserveMtimes, compressionMode)
 			if err != nil {
 				return err
 			}
@@ -340,6 +342,8 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 	var symlinks []pendingSymlink
 	var fileCount int
 	var totalUncompressed int64
+	createdDirs := make(map[string]bool, 64)
+	copyBuf := make([]byte, 128*1024)
 
 	if len(zr.File) > a.Limits.MaxEntriesPerArtifact {
 		return 0, 0, "ARCHIVE_ENTRY_LIMIT_EXCEEDED"
@@ -386,25 +390,36 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 			continue
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(rawName, "/") {
-			if err := os.MkdirAll(stagedDest, 0o755); err != nil {
-				return 0, 0, "MKDIR_FAILED: " + err.Error()
+			if !createdDirs[stagedDest] {
+				if err := os.MkdirAll(stagedDest, 0o755); err != nil {
+					return 0, 0, "MKDIR_FAILED: " + err.Error()
+				}
+				createdDirs[stagedDest] = true
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(stagedDest), 0o755); err != nil {
-			return 0, 0, "MKDIR_FAILED: " + err.Error()
+		parentDir := filepath.Dir(stagedDest)
+		if !createdDirs[parentDir] {
+			if err := os.MkdirAll(parentDir, 0o755); err != nil {
+				return 0, 0, "MKDIR_FAILED: " + err.Error()
+			}
+			createdDirs[parentDir] = true
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return 0, 0, "ARCHIVE_CORRUPT: " + err.Error()
 		}
-		outFile, err := os.Create(stagedDest)
+		perm := os.FileMode(0o644)
+		if f.Mode()&0o111 != 0 {
+			perm = 0o755
+		}
+		outFile, err := os.OpenFile(stagedDest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
 		if err != nil {
 			_ = rc.Close()
 			return 0, 0, "WRITE_FAILED: " + err.Error()
 		}
 		limited := io.LimitReader(rc, a.Limits.MaxUncompressedBytesPerArtifact-totalUncompressed+1)
-		n, copyErr := io.Copy(outFile, limited)
+		n, copyErr := io.CopyBuffer(outFile, limited, copyBuf)
 		closeErr := outFile.Close()
 		_ = rc.Close()
 		if copyErr != nil {
@@ -412,9 +427,6 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		}
 		if closeErr != nil {
 			return 0, 0, "WRITE_FAILED: " + closeErr.Error()
-		}
-		if f.Mode()&0o111 != 0 {
-			_ = os.Chmod(stagedDest, 0o755)
 		}
 		if !f.Modified.IsZero() && f.Modified.Year() > 1980 {
 			_ = os.Chtimes(stagedDest, f.Modified, f.Modified)
@@ -513,10 +525,11 @@ func installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, owne
 	return ""
 }
 
-func packPathToZip(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool) ([]byte, int, int64, error) {
+func packPathToZip(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, excludeKotlinIc, preserveMtimes bool, compressionMode string) ([]byte, int, int64, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	registerFastDeflate(zw)
+	copyBuf := make([]byte, 128*1024)
 	var files int
 	var uncompressed int64
 
@@ -582,7 +595,7 @@ func packPathToZip(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, ex
 				return nil, 0, 0, err
 			}
 		} else if info.Mode().IsRegular() {
-			hdr := &zip.FileHeader{Name: rel, Method: zip.Deflate}
+			hdr := &zip.FileHeader{Name: rel, Method: zipMethodForFile(rel, compressionMode)}
 			if preserveMtimes {
 				hdr.Modified = info.ModTime().UTC()
 			} else {
@@ -599,7 +612,7 @@ func packPathToZip(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, ex
 			if err != nil {
 				return nil, 0, 0, err
 			}
-			n, copyErr := io.Copy(w, f)
+			n, copyErr := io.CopyBuffer(w, f, copyBuf)
 			_ = f.Close()
 			if copyErr != nil {
 				return nil, 0, 0, copyErr

@@ -224,6 +224,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 	}
 
 	preserveMtimes := shouldPreserveMtimes(req)
+	compressionMode, _ := NormalizeCompressionMode(req.Compression)
 	numOutputShards := len(rootShards)
 	if useFileLevelSharding {
 		numOutputShards = len(fileShards)
@@ -238,7 +239,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 				var uncompressed int64
 				var packErr error
 				if useFileLevelSharding {
-					zipBytes, files, uncompressed, packErr = packFileShardZip(fileShards[idx], preserveMtimes)
+					zipBytes, files, uncompressed, packErr = packFileShardZip(fileShards[idx], preserveMtimes, compressionMode)
 				} else {
 					shardRoots := rootShards[idx]
 					owned := make([]string, len(shardRoots))
@@ -249,7 +250,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 						targets[i] = sr.targetPath
 						excludeKt = excludeKt || sr.excludeKt
 					}
-					zipBytes, files, uncompressed, packErr = packShardedZip(wsAbs, owned, targets, excludeKt, preserveMtimes)
+					zipBytes, files, uncompressed, packErr = packShardedZip(wsAbs, owned, targets, excludeKt, preserveMtimes, compressionMode)
 				}
 				if packErr != nil {
 					return packErr
@@ -275,7 +276,7 @@ func (a *ArchiveProjectStateAdapter) CaptureSharded(req CaptureRequest, shardCou
 				return nil
 			}
 			hr := histRoots[idx-numOutputShards]
-			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.logicalPath, hr.targetPath, true, false, preserveMtimes)
+			zipBytes, files, uncompressed, err := packPathToZip(wsAbs, hr.logicalPath, hr.targetPath, true, false, preserveMtimes, compressionMode)
 			if err != nil {
 				return err
 			}
@@ -617,6 +618,8 @@ func (a *ArchiveProjectStateAdapter) extractShardIntoStaging(stagingRoot string,
 	var symlinks []pendingShardSymlink
 	var fileCount int
 	var totalUncompressed int64
+	createdDirs := make(map[string]bool, 64)
+	copyBuf := make([]byte, 128*1024)
 	for _, f := range zr.File {
 		if f.Name == shardManifestEntryName {
 			continue
@@ -662,25 +665,36 @@ func (a *ArchiveProjectStateAdapter) extractShardIntoStaging(stagingRoot string,
 			continue
 		}
 		if f.FileInfo().IsDir() || strings.HasSuffix(rawName, "/") {
-			if err := os.MkdirAll(stagedDest, 0o755); err != nil {
-				return 0, 0, nil, "MKDIR_FAILED: " + err.Error()
+			if !createdDirs[stagedDest] {
+				if err := os.MkdirAll(stagedDest, 0o755); err != nil {
+					return 0, 0, nil, "MKDIR_FAILED: " + err.Error()
+				}
+				createdDirs[stagedDest] = true
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(stagedDest), 0o755); err != nil {
-			return 0, 0, nil, "MKDIR_FAILED: " + err.Error()
+		parentDir := filepath.Dir(stagedDest)
+		if !createdDirs[parentDir] {
+			if err := os.MkdirAll(parentDir, 0o755); err != nil {
+				return 0, 0, nil, "MKDIR_FAILED: " + err.Error()
+			}
+			createdDirs[parentDir] = true
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return 0, 0, nil, "ARCHIVE_CORRUPT: " + err.Error()
 		}
-		outFile, err := os.Create(stagedDest)
+		perm := os.FileMode(0o644)
+		if f.Mode()&0o111 != 0 {
+			perm = 0o755
+		}
+		outFile, err := os.OpenFile(stagedDest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
 		if err != nil {
 			_ = rc.Close()
 			return 0, 0, nil, "WRITE_FAILED: " + err.Error()
 		}
 		limited := io.LimitReader(rc, maxBytes-totalUncompressed+1)
-		n, copyErr := io.Copy(outFile, limited)
+		n, copyErr := io.CopyBuffer(outFile, limited, copyBuf)
 		closeErr := outFile.Close()
 		_ = rc.Close()
 		if copyErr != nil {
@@ -688,9 +702,6 @@ func (a *ArchiveProjectStateAdapter) extractShardIntoStaging(stagingRoot string,
 		}
 		if closeErr != nil {
 			return 0, 0, nil, "WRITE_FAILED: " + closeErr.Error()
-		}
-		if f.Mode()&0o111 != 0 {
-			_ = os.Chmod(stagedDest, 0o755)
 		}
 		if !f.Modified.IsZero() && f.Modified.Year() > 1980 {
 			_ = os.Chtimes(stagedDest, f.Modified, f.Modified)
@@ -809,10 +820,11 @@ func collectRootEntries(wsAbs, ownedRoot, targetPath string, excludeKotlinIc boo
 	return entries, nil
 }
 
-func packFileShardZip(entries []shardFileEntry, preserveMtimes bool) ([]byte, int, int64, error) {
+func packFileShardZip(entries []shardFileEntry, preserveMtimes bool, compressionMode string) ([]byte, int, int64, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	registerFastDeflate(zw)
+	copyBuf := make([]byte, 128*1024)
 
 	rootSet := map[string]bool{}
 	for _, e := range entries {
@@ -868,7 +880,7 @@ func packFileShardZip(entries []shardFileEntry, preserveMtimes bool) ([]byte, in
 				return nil, 0, 0, err
 			}
 		} else {
-			hdr := &zip.FileHeader{Name: e.relPath, Method: zip.Deflate}
+			hdr := &zip.FileHeader{Name: e.relPath, Method: zipMethodForFile(e.relPath, compressionMode)}
 			hdr.Modified = modTime
 			if e.mode.Perm()&0o111 != 0 {
 				hdr.SetMode(0o755)
@@ -881,7 +893,7 @@ func packFileShardZip(entries []shardFileEntry, preserveMtimes bool) ([]byte, in
 			if err != nil {
 				return nil, 0, 0, err
 			}
-			n, copyErr := io.Copy(w, f)
+			n, copyErr := io.CopyBuffer(w, f, copyBuf)
 			_ = f.Close()
 			if copyErr != nil {
 				return nil, 0, 0, copyErr
@@ -896,10 +908,11 @@ func packFileShardZip(entries []shardFileEntry, preserveMtimes bool) ([]byte, in
 	return buf.Bytes(), files, uncompressed, nil
 }
 
-func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotlinIc, preserveMtimes bool) ([]byte, int, int64, error) {
+func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotlinIc, preserveMtimes bool, compressionMode string) ([]byte, int, int64, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	registerFastDeflate(zw)
+	copyBuf := make([]byte, 128*1024)
 
 	manifestBytes, err := model.CanonicalMarshal(ShardManifest{
 		SchemaVersion: model.SchemaVersionV1,
@@ -949,7 +962,7 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 					return nil, 0, 0, err
 				}
 			} else {
-				hdr := &zip.FileHeader{Name: e.relPath, Method: zip.Deflate}
+				hdr := &zip.FileHeader{Name: e.relPath, Method: zipMethodForFile(e.relPath, compressionMode)}
 				hdr.Modified = modTime
 				if e.mode.Perm()&0o111 != 0 {
 					hdr.SetMode(0o755)
@@ -962,7 +975,7 @@ func packShardedZip(wsAbs string, ownedRoots, targetPaths []string, excludeKotli
 				if err != nil {
 					return nil, 0, 0, err
 				}
-				n, copyErr := io.Copy(w, f)
+				n, copyErr := io.CopyBuffer(w, f, copyBuf)
 				_ = f.Close()
 				if copyErr != nil {
 					return nil, 0, 0, copyErr
