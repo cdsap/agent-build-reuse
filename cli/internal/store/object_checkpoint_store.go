@@ -296,6 +296,9 @@ func (s *ObjectStoreCheckpointStore) PublishCheckpoint(cp model.Checkpoint) (str
 	}
 	if s.SigningSecret != "" {
 		sig := model.SignManifest(s.SigningSecret, cp.RepositoryID, cp.Namespace, canonical)
+		if sig == "" {
+			return "", fmt.Errorf("cannot sign checkpoint with provided key (use ed25519-priv: private key or HMAC secret)")
+		}
 		sigKey := directCheckpointSigKey(s.repoKey, s.Namespace, cp.CheckpointID)
 		if err := s.Objects.PutObject(sigKey, []byte(sig), "text/plain"); err != nil {
 			return "", err
@@ -326,7 +329,7 @@ func (s *ObjectStoreCheckpointStore) ReadCheckpoint(repositoryID, namespace, che
 		}
 		sig := strings.TrimSpace(string(sigBytes))
 		if sig == "" || !model.VerifyManifest(s.SigningSecret, repositoryID, namespace, raw, sig) {
-			return nil, fmt.Errorf("%w: checkpoint %s failed HMAC signature verification", model.ErrCorruptedBlob, checkpointID)
+			return nil, fmt.Errorf("%w: checkpoint %s failed manifest signature verification", model.ErrCorruptedBlob, checkpointID)
 		}
 	}
 	cp, err := model.DecodeVersioned[model.Checkpoint](raw, model.SchemaVersionV1)

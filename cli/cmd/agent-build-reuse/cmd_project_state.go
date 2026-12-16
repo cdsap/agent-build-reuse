@@ -22,7 +22,13 @@ func handleProjectState(args []string, workingDir, stateDir string, stdout, stde
 	namespace := cli.FlagValueOr(rest, "--namespace", "default")
 	remoteURL := cli.FlagValue(rest, "--remote")
 	token := cli.ResolveToken(rest, "--token", "AGENT_BUILD_REUSE_PRODUCER_TOKEN")
-	signingSecret := cli.ResolveToken(rest, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	signingSecret := cli.ResolveToken(rest, "--signing-private-key", "AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY")
+	if signingSecret == "" {
+		signingSecret = cli.ResolveToken(rest, "--signing-public-key", "AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY")
+	}
+	if signingSecret == "" {
+		signingSecret = cli.ResolveToken(rest, "--signing-secret", "AGENT_BUILD_REUSE_SIGNING_SECRET")
+	}
 	storeDir := cli.FlagValueOr(rest, "--store-dir", filepath.Join(stateDir, "store"))
 
 	var blobStore store.BlobStore

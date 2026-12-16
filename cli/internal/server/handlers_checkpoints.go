@@ -133,6 +133,9 @@ func (s *ScopedServer) handleCheckpoint(w http.ResponseWriter, r *http.Request, 
 					return
 				}
 				verifiedSig = providedSig
+			} else if model.IsEd25519PublicKey(s.SigningSecret) {
+				s.respondText(w, r, tok.Subject, http.StatusForbidden, "Missing Ed25519 manifest signature")
+				return
 			} else {
 				verifiedSig = model.SignManifest(s.SigningSecret, cp.RepositoryID, cp.Namespace, canonical)
 			}
