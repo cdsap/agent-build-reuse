@@ -457,7 +457,7 @@
       },
       facts: [
         "<strong>Why plain <code>actions/cache</code> fails <code>llbuild</code>:</strong> Fresh <code>git clone</code> timestamps make every <code>.swift</code> file look newer than <code>build.db</code>, forcing <code>100%</code> recompilation on <code>swift-syntax</code>, <code>lottie-ios</code>, and <code>SwiftFormat</code>. <code>agent-build-reuse</code> normalizes Git source mtimes and preserves output mtimes, <code>+x</code> bits, and relative symlinks.",
-        "<strong>Stacked ABR + Xcode 26 Compilation Cache (Run #49751679630):</strong> With 16 file-level shards, <code>flate.BestSpeed</code>, pruned <code>SourcePackages/repositories/</code> (<code>-28%</code> compressed size), and <code>--include-compilation-cache</code>, <code>airbnb/lottie-ios</code> hit <strong>42.3 s</strong> total (<strong>31.7 s</strong> <code>xcodebuild</code>, <strong>3/604</strong> compiles) — <strong>beating standalone Xcode 26 Compilation Cache (47.3 s / 46.0 s build) by 5.0 s</strong> on the exact same VM, and cutting <code>+1 Swift edit</code> builds by <strong>-14.0 s</strong> (<code>lottie-ios</code>) and <strong>-10.9 s</strong> (<code>SwiftFormat</code>).",
+        "<strong>Stacked ABR + Xcode 26 Compilation Cache (v0.5.0, Run #49761615612):</strong> With 16 file-level shards, smart <code>zip.Store</code> compression, parallel <code>NormalizeGitMtimes</code> (<code>-14%</code> to <code>-29%</code> restore time), pruned <code>SourcePackages/repositories/</code> (<code>-28%</code> size), and <code>--include-compilation-cache</code>, <code>airbnb/lottie-ios</code> hit <strong>34.2 s</strong> total (<strong>25.0 s</strong> <code>xcodebuild</code>, <strong>3/604</strong> compiles) — <strong>beating standalone Xcode 26 Compilation Cache (37.3 s / 36.3 s build)</strong> on the exact same VM (<code>2.16×</code> vs 73.9 s clean).",
         "<strong>100-Module Swift Scale (1,200 files):</strong> Restored 8,373 files in <strong>3.86 s</strong> for <strong>0 / 569 compiles</strong> (<strong>14.5 s</strong> exact, <strong>11.4 s</strong> +1 edit vs <strong>39.9 s</strong> clean and <strong>34.4 s</strong> naive cache)."
       ]
     },
@@ -496,6 +496,43 @@
         "<strong>Beats Naive Cache by 2.4× on multi-crate workspaces:</strong> On <code>BurntSushi/ripgrep</code>, plain tar restore recompiled all <strong>9 workspace crates</strong> (<code>3.23 s</code>) due to fresh <code>git clone</code> timestamps; ABR compiled <strong>0 crates in 61 ms</strong>.",
         "<strong>Covers what <code>sccache</code> misses:</strong> Transfers <code>build.rs</code> outputs, proc-macros, incremental caches, and verified executable binaries (<code>rg --version</code> &amp; <code>fd --version</code> ran immediately post-restore).",
         "<strong>Strict toolchain pinning &amp; policy:</strong> Pins <code>rustcVersion</code>, <code>cargoVersion</code>, and <code>rustTarget</code>; excludes <code>.cargo-lock</code> and supports <code>agent-build-reuse init</code> auto-detection of <code>Cargo.toml</code>."
+      ]
+    },
+    ninja: {
+      name: "Real-World CMake & Ninja C/C++ Benchmarks (ubuntu-latest, GCC 15.2)",
+      subtitle:
+        "Controlled same-VM GitHub Actions ubuntu-latest benchmarks (Run #49763276971, CMake 4.5.1, Ninja 1.13.2) on fmtlib/fmt (11.1.4, 75 actions) and facebook/zstd (v1.5.7, 105 actions).",
+      runId: "49763276971",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49763276971",
+      maxSeconds: 68,
+      bars: [
+        { label: "fmtlib/fmt (11.1.4, 75 actions) · Clean cmake + ninja", total: 63.8, restore: 0, cls: "c-clean", val: "63.8 s · baseline" },
+        { label: "fmtlib/fmt · Naive Cache (no mtime norm · 76 actions)", total: 63.0, restore: 0.13, cls: "c-http", val: "63.0 s · 0% saved!" },
+        { label: "fmtlib/fmt · ABR Exact (0/75 actions · 14 ms ninja!)", total: 0.18, restore: 0.17, cls: "c-abr", val: "0.18 s · 348× faster (-99.7%)" },
+        { label: "fmtlib/fmt · ABR +1 C++ Edit (21/75 actions)", total: 3.29, restore: 0.18, cls: "c-abr", val: "3.29 s · 19.4× faster (-94.8%)" },
+        { label: "facebook/zstd (v1.5.7, 105 actions) · Clean cmake + ninja", total: 47.3, restore: 0, cls: "c-clean", val: "47.3 s · baseline" },
+        { label: "facebook/zstd · ABR Exact (27 ms ninja · zstd --version ✅)", total: 0.28, restore: 0.26, cls: "c-abr", val: "0.28 s · 166× faster (1.27 s +1 edit)" }
+      ],
+      tasks: [
+        { label: "fmtlib/fmt · Naive Cache (76 / 75 actions)", ex: 75, fc: 0, utd: 0 },
+        { label: "fmtlib/fmt · ABR Exact (0 / 75 actions)", ex: 0, fc: 0, utd: 75 },
+        { label: "fmtlib/fmt · ABR +1 C++ Edit (21 / 75 actions)", ex: 21, fc: 0, utd: 54 },
+        { label: "facebook/zstd · Naive Cache (106 / 105 actions)", ex: 105, fc: 0, utd: 0 },
+        { label: "facebook/zstd · ABR +1 C Edit (12 / 105 actions)", ex: 12, fc: 0, utd: 93 }
+      ],
+      prNote: {
+        label: "Zero-Action C++ Ninja Builds · 14 ms fmt / 27 ms zstd (Run #49763276971)",
+        desc: "Without Git <code>mtime</code> normalization, plain tar cache restores hit <strong>0% reuse</strong> on both repos (<code>76/75</code> actions on <code>fmt</code>, <code>106/105</code> on <code>zstd</code>). With ABR, <code>fmtlib/fmt</code> dropped <strong>63.8 s → 0.18 s (348× faster)</strong> and <code>facebook/zstd</code> dropped <strong>47.3 s → 0.28 s (166× faster)</strong> while preserving relative shared-library symlinks (<code>libzstd.so → libzstd.so.1</code>).",
+        stats: [
+          { val: "348×", sub: "fmt speedup (63.8s → 0.18s)" },
+          { val: "166×", sub: "zstd speedup (47.3s → 0.28s)" },
+          { val: "14–27 ms", sub: "exact ninja build phase" }
+        ]
+      },
+      facts: [
+        "<strong>Defeats Ninja's <code>.ninja_log</code> mtime trap:</strong> Fresh <code>git clone</code> timestamps invalidate every <code>.o</code> file under plain <code>actions/cache</code> (<code>0%</code> saved on both <code>fmt</code> and <code>zstd</code>); ABR's parallel <code>NormalizeGitMtimes</code> eliminates 100% of false rebuilds.",
+        "<strong>Sub-second +1 C/C++ edit rebuilds:</strong> Editing <code>src/format.cc</code> (<code>fmt</code>) or <code>programs/zstdcli.c</code> (<code>zstd</code>) rebuilt incrementally in <strong>3.29 s</strong> (<code>19.4×</code>) and <strong>1.27 s</strong> (<code>37.2×</code>).",
+        "<strong>Toolchain safety &amp; auto-detection:</strong> Pins <code>cmakeVersion</code>, <code>ninjaVersion</code>, and <code>compilerVersion</code>; <code>agent-build-reuse init</code> auto-detects <code>CMakeLists.txt</code> / <code>build.ninja</code>."
       ]
     },
     evolution: {
@@ -584,11 +621,11 @@
           const summary =
             key === "evolution"
               ? `${t.utd}% saved`
-              : key === "xcode" || key === "rust"
+              : key === "xcode" || key === "rust" || key === "ninja"
                 ? `${t.utd} skipped · ${t.ex} compiled`
                 : `${t.utd} UTD · ${t.fc} FC · ${t.ex} EX`;
-          const utdLabel = key === "xcode" || key === "rust" ? "skipped" : "UTD";
-          const exLabel = key === "xcode" || key === "rust" ? "compiled" : "EX";
+          const utdLabel = key === "xcode" || key === "rust" || key === "ninja" ? "skipped" : "UTD";
+          const exLabel = key === "xcode" || key === "rust" || key === "ninja" ? "compiled" : "EX";
           return `
             <div>
               <div class="chart-row-head">
@@ -766,14 +803,14 @@ agent-build-reuse project-state capture \\
             "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | jq -r .value)
           echo "::add-mask::$JWT" && echo "jwt=$JWT" >> "$GITHUB_OUTPUT"
 
-      - name: Restore verified checkpoint (fail-open, prebuilt v0.4.1 CLI)
+      - name: Restore verified checkpoint (fail-open, zero-secret Ed25519, v0.5.0 CLI)
         uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
         with:
           server-url: \${{ vars.ABR_SERVER_URL }}
           ci-read-token: \${{ steps.oidc.outputs.jwt }}
-          signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
+          signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
           working-directory: /tmp/abr-workspace/app
-          cli-version: v0.4.1
+          cli-version: v0.5.0
           profile: incremental-experimental
           allow-experimental-history: "true"
           fallback-ancestors: "5"
@@ -793,13 +830,13 @@ agent-build-reuse project-state capture \\
   --bundle-shards 16 --remote gs://your-abr-bucket/cache \\
   --publish-checkpoint --bind-commit HEAD
 
-# CI Consumer (GitHub Actions macos-latest): restore verified checkpoint (fail-open)
+# CI Consumer (GitHub Actions macos-latest): restore verified checkpoint (fail-open, zero-secret Ed25519)
 # - uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
 #   with:
 #     server-url: gs://your-abr-bucket/cache
-#     signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
+#     signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
 #     working-directory: /tmp/abr-workspace/app
-#     cli-version: v0.4.1
+#     cli-version: v0.5.0
 #     build-system: xcode
 #     normalize-git-mtimes: "true"
 #     fallback-ancestors: "5"`

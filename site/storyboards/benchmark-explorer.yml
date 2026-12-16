@@ -28,6 +28,10 @@ scenes:
   - name: Live Rust Cargo (ripgrep & fd)
     do:
       - click: "button.bench-tab[data-bench='rust']"
+      - pause: 2.3
+  - name: Live CMake & Ninja (fmt & zstd)
+    do:
+      - click: "button.bench-tab[data-bench='ninja']"
       - pause: 2.5
   - name: CAS Scale Evolution
     do:

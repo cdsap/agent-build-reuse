@@ -57,3 +57,13 @@ agent-build-reuse project-state capture \
   --signing-secret "$ABR_SIGNING_SECRET" \
   --publish-checkpoint --bind-commit HEAD
 ```
+
+
+## Verified Live Serverless Direct `gs://` + Ed25519 Zero-Secret WAN E2E (`v0.5.0`)
+
+Validated directly against an ephemeral Google Cloud Storage bucket (`us-central1`, **zero Cloud Run server**, pure-Go JSON API client) using asymmetric **Ed25519** signing (`agent-build-reuse keygen`):
+
+- **Workload:** 25-module SwiftPM project (`301` `.swift` files, `2,144` captured output files, `26.1 MB → 9.66 MB` across 16 parallel shards).
+- **Producer (coding agent):** Signed directly to `gs://<ephemeral-bucket>/v050` with `--signing-private-key ed25519-priv:...` (`9.86 s` WAN capture & upload).
+- **CI Consumer (fresh `git clone`, zero secrets):** Restored directly from `gs://` using **only `--signing-public-key ed25519-pub:...`** → **`11.15 s` total** (`7.94 s` cross-WAN restore + **`3.21 s`** `swift build`, verified executable output `30025`) vs **`23.11 s`** clean (`2.1×` faster).
+- **Fail-closed security check:** Restoring with a mismatched Ed25519 public key cleanly rejected the checkpoint (`restored=false`, `failed manifest signature verification`, `fallback=true`).
