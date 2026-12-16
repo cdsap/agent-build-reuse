@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/cli"
@@ -17,7 +18,7 @@ import (
 
 func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: agent-build-reuse test-evidence [capture|verify|export-init-script] [options]")
+		fmt.Fprintln(stderr, "Usage: agent-build-reuse test-evidence [capture|verify|export-init-script|export-apple-skip-args] [options]")
 		return 1
 	}
 	sub, rest := args[0], args[1:]
@@ -31,8 +32,10 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 	switch sub {
 	case "capture":
 		junitDirs := cli.FlagValues(rest, "--junit-dir")
-		if len(junitDirs) == 0 {
-			fmt.Fprintln(stderr, "At least one --junit-dir <dir> is required")
+		xcresultJSONs := cli.FlagValues(rest, "--xcresult-json")
+		xcresultBundles := cli.FlagValues(rest, "--xcresult-bundle")
+		if len(junitDirs) == 0 && len(xcresultJSONs) == 0 && len(xcresultBundles) == 0 {
+			fmt.Fprintln(stderr, "At least one --junit-dir <dir|file>, --xcresult-json <file>, or --xcresult-bundle <path.xcresult> is required")
 			return 1
 		}
 		var minModTime time.Time
@@ -50,10 +53,30 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 		outPath := cli.FlagValueOr(rest, "--out", filepath.Join(stateDir, "test-evidence.json"))
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 
-		classes, err := testevidence.ParseFreshJUnitXML(junitDirs, minModTime, seq, nowStr)
-		if err != nil {
-			fmt.Fprintln(stderr, "Failed parsing JUnit XML:", err)
-			return 1
+		var classes []testevidence.ClassEvidence
+		if len(junitDirs) > 0 {
+			parsed, err := testevidence.ParseFreshJUnitXML(junitDirs, minModTime, seq, nowStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed parsing JUnit XML:", err)
+				return 1
+			}
+			classes = append(classes, parsed...)
+		}
+		if len(xcresultJSONs) > 0 {
+			parsed, err := testevidence.ParseXCResultJSON(xcresultJSONs, minModTime, seq, nowStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed parsing xcresult JSON:", err)
+				return 1
+			}
+			classes = append(classes, parsed...)
+		}
+		for _, bundle := range xcresultBundles {
+			parsed, err := testevidence.ParseXCResultBundle(bundle, minModTime, seq, nowStr)
+			if err != nil {
+				fmt.Fprintln(stderr, "Failed parsing xcresult bundle:", err)
+				return 1
+			}
+			classes = append(classes, parsed...)
 		}
 		srcState, _ := gitid.NewWorkingTreeIdentity(workingDir).ComputeSourceState(nil)
 		manifest := testevidence.Manifest{
@@ -101,7 +124,7 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 			taskPath, len(manifest.Tests), passed, manifest.Signature != "", outPath)
 		return 0
 
-	case "verify", "export-init-script":
+	case "verify", "export-init-script", "export-apple-skip-args":
 		inPath := cli.FlagValueOr(rest, "--in", filepath.Join(stateDir, "test-evidence.json"))
 		raw, err := os.ReadFile(inPath)
 		if err != nil {
@@ -154,6 +177,40 @@ func handleTestEvidence(args []string, workingDir, stateDir string, stdout, stde
 			}
 			fmt.Fprintf(stdout, "Exported Gradle init script: mode=%s skippedClasses=%d disableTaskCachePush=%v out=%s\n",
 				res.Mode, len(res.ReusedClasses), res.DisableTaskCachePush, outPath)
+			return 0
+		}
+		if sub == "export-apple-skip-args" {
+			format := strings.ToLower(cli.FlagValueOr(rest, "--format", "xcodebuild"))
+			var skipArgs []string
+			switch format {
+			case "xcodebuild", "xcode":
+				skipArgs = testevidence.RenderXcodeSkipArgs(res.ReusedClasses)
+			case "swift-test", "swiftpm", "swift":
+				skipArgs = testevidence.RenderSwiftTestSkipArgs(res.ReusedClasses)
+			default:
+				fmt.Fprintf(stderr, "Unsupported --format %q (expected xcodebuild or swift-test)\n", format)
+				return 1
+			}
+			if outPath := cli.FlagValue(rest, "--out"); outPath != "" {
+				if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+					fmt.Fprintln(stderr, "Failed creating skip-args output dir:", err)
+					return 1
+				}
+				content := strings.Join(skipArgs, "\n")
+				if content != "" {
+					content += "\n"
+				}
+				if err := os.WriteFile(outPath, []byte(content), 0o644); err != nil {
+					fmt.Fprintln(stderr, "Failed writing skip-args file:", err)
+					return 1
+				}
+				fmt.Fprintf(stdout, "Exported Apple skip args: format=%s mode=%s skippedSuites=%d out=%s\n",
+					format, res.Mode, len(res.ReusedClasses), outPath)
+				return 0
+			}
+			if len(skipArgs) > 0 {
+				fmt.Fprintln(stdout, strings.Join(skipArgs, " "))
+			}
 			return 0
 		}
 		if cli.HasFlag(rest, "--json") {
