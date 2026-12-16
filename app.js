@@ -730,14 +730,14 @@ agent-build-reuse project-state capture \\
             "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | jq -r .value)
           echo "::add-mask::$JWT" && echo "jwt=$JWT" >> "$GITHUB_OUTPUT"
 
-      - name: Restore verified checkpoint (fail-open, prebuilt v0.3.0 CLI)
+      - name: Restore verified checkpoint (fail-open, prebuilt v0.3.1 CLI)
         uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@main
         with:
           server-url: \${{ vars.ABR_SERVER_URL }}
           ci-read-token: \${{ steps.oidc.outputs.jwt }}
           signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
           working-directory: /tmp/abr-workspace/app
-          cli-version: v0.3.0
+          cli-version: v0.3.1
           profile: incremental-experimental
           allow-experimental-history: "true"
           fallback-ancestors: "5"
@@ -763,7 +763,7 @@ agent-build-reuse project-state capture \\
 #     server-url: gs://your-abr-bucket/cache
 #     signing-secret: \${{ secrets.ABR_SIGNING_SECRET }}
 #     working-directory: /tmp/abr-workspace/app
-#     cli-version: v0.3.0
+#     cli-version: v0.3.1
 #     build-system: xcode
 #     normalize-git-mtimes: "true"
 #     fallback-ancestors: "5"`
