@@ -30,9 +30,9 @@ jobs:
           PRIV_KEY="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["privateKey"])' <<< "$KEYS_JSON")"
           PUB_KEY="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["publicKey"])' <<< "$KEYS_JSON")"
 
-          WS="/tmp/abr-te-swiftformat"
+          WS="/tmp/abr-te-swift-argparser"
           rm -rf "$WS"
-          git clone --depth 1 --branch "0.64.8" https://github.com/nicklockwood/SwiftFormat.git "$WS" >/dev/null 2>&1
+          git clone --depth 1 --branch "1.5.0" https://github.com/apple/swift-argument-parser.git "$WS" >/dev/null 2>&1
           cd "$WS"
           "$BIN" xcode normalize-mtimes
 
