@@ -170,46 +170,58 @@
       ]
     },
     swiftpm: {
-      meta: "Apple Silicon · 25 Swift Modules + SwiftApp · 301 .swift files · Swift 6.3.3",
-      axisMax: 24,
-      ticks: ["0s", "4s", "8s", "12s", "16s", "20s", "24s"],
-      speedupFactor: 4.5,
+      meta: "Live macos-latest · swiftlang/swift-syntax (603.0.0) · Swift 6.3.3 · 237 compiles",
+      axisMax: 155,
+      ticks: ["0s", "30s", "60s", "90s", "120s", "150s"],
+      speedupFactor: 26,
       buildVerb: "running swift build…",
       lanes: [
         {
           id: "abr-pr",
           title: "ABR +1 Swift Edit (ANCESTOR_FALLBACK)",
-          tag: "9.5× faster · 2 / 233 compiles",
+          tag: "8.7× faster · 7 / 237 compiles",
           tagCls: "tag-pine",
           cls: "abr",
-          restoreSec: 0.71,
-          totalSec: 2.24,
-          finalStatus: "2 compiled · 231 skipped",
-          sub: "0.71s restore + mtime norm + 1.52s incremental build",
+          restoreSec: 8.08,
+          totalSec: 17.46,
+          finalStatus: "7 compiled · 230 skipped",
+          sub: "8.08s restore + 9.38s incremental build (4.86s compile)",
           winner: true
         },
         {
           id: "abr",
           title: "ABR Exact-Commit Restore (llbuild)",
-          tag: "8.5× faster · 0 / 233 compiles",
+          tag: "4.3× faster · 3 / 237 compiles",
           tagCls: "tag-pine",
           cls: "abr",
-          restoreSec: 0.67,
-          totalSec: 2.49,
-          finalStatus: "0 compiled · 233 skipped",
-          sub: "0.67s restore (.build/debug symlink + +x preserved)",
+          restoreSec: 11.28,
+          totalSec: 35.01,
+          finalStatus: "3 compiled · 234 skipped",
+          sub: "11.28s restore (110.6 MB) + 23.73s build (6.52s compile)",
           winner: true
         },
         {
+          id: "naive",
+          title: "Naive Cache (tar / actions/cache, no mtime norm)",
+          tag: "0% saved · 240 compiles",
+          tagCls: "tag-ochre",
+          cls: "http",
+          restoreSec: 2.21,
+          totalSec: 108.26,
+          finalStatus: "240 compiled · 0 skipped",
+          sub: "git clone mtimes invalidated llbuild → full recompile",
+          winner: false
+        },
+        {
           id: "clean",
-          title: "Clean swift build (fresh git clone)",
+          title: "Clean CI (fresh macos-latest VM)",
           tag: "Baseline",
           tagCls: "tag-rust",
           cls: "clean",
           restoreSec: 0,
-          totalSec: 21.22,
-          finalStatus: "233 compiled · 0 skipped",
-          sub: "Full 25-module + SwiftApp compilation from scratch",
+          totalSec: 151.8,
+          finalStatus: "237 compiled · 0 skipped",
+          sub: "Full swiftlang/swift-syntax compile from scratch",
           winner: false
         }
       ]
@@ -414,38 +426,39 @@
       ]
     },
     xcode: {
-      name: "Xcode 26.6 & SwiftPM 6.3.3 (Apple Silicon macos-latest)",
+      name: "Real-World Xcode 26.6 & SwiftPM 6.3.3 (Live macos-latest)",
       subtitle:
-        "25 Swift library modules + dynamic DynKit + SwiftApp (301 .swift files) · Verified across 3 fresh macos-26-arm64 VMs (Run #49687306748) & local Apple Silicon with Git mtime normalization and safe relative symlinks.",
-      runId: "49687306748",
-      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748",
-      maxSeconds: 25,
+        "12 fresh macos-26-arm64 VMs (Run #49696391201) across swiftlang/swift-syntax (603.0.0), airbnb/lottie-ios (4.6.1 iOS Simulator), nicklockwood/SwiftFormat (0.64.8), and a 100-module Swift scale app.",
+      runId: "49696391201",
+      runUrl: "https://github.com/cdsap/agent-build-reuse/actions/runs/49696391201",
+      maxSeconds: 155,
       bars: [
-        { label: "Local Apple Silicon · Clean swift build (233 compiles)", total: 21.22, restore: 0, cls: "c-clean", val: "21.22 s · baseline" },
-        { label: "Local Apple Silicon · ABR Exact Restore (0 compiles)", total: 2.49, restore: 0.67, cls: "c-abr", val: "2.49 s · 8.5× faster (-88.3%)" },
-        { label: "Local Apple Silicon · ABR +1 Swift Edit (2 compiles)", total: 2.24, restore: 0.71, cls: "c-abr", val: "2.24 s · 9.5× faster (-89.4%)" },
-        { label: "Live macos-latest · Clean swift build (147 compiles)", total: 13.82, restore: 0, cls: "c-clean", val: "13.82 s · 6.16s build" },
-        { label: "Live macos-latest · ABR +1 Swift Edit (2/147 compiles)", total: 8.15, restore: 1.37, cls: "c-abr", val: "8.15 s · -41.0% (2.50s build)" }
+        { label: "swift-syntax (603.0.0) · Clean CI (237 compiles)", total: 151.8, restore: 0, cls: "c-clean", val: "151.8 s · baseline" },
+        { label: "swift-syntax · Naive Cache (no mtime norm · 240 compiles)", total: 108.3, restore: 2.21, cls: "c-http", val: "108.3 s · 0% compile reuse" },
+        { label: "swift-syntax · ABR Exact Restore (3 / 237 compiles)", total: 35.0, restore: 11.28, cls: "c-abr", val: "35.0 s · 4.3× faster (-76.9%)" },
+        { label: "swift-syntax · ABR +1 Swift Edit (7 / 237 compiles)", total: 17.5, restore: 8.08, cls: "c-abr", val: "17.5 s · 8.7× faster (-88.5%)" },
+        { label: "100-Module Swift (1,200 files) · Clean vs ABR Exact (0/569)", total: 14.5, restore: 3.86, cls: "c-abr", val: "14.5 s vs 39.9 s clean (2.8× · 11.4 s +1 edit)" }
       ],
       tasks: [
-        { label: "Live macos-latest xcodebuild Clean (428)", ex: 428, fc: 0, utd: 0 },
-        { label: "Live macos-latest xcodebuild ABR Exact (0/428)", ex: 0, fc: 0, utd: 428 },
-        { label: "Live macos-latest xcodebuild ABR +1 Edit (5/428)", ex: 5, fc: 0, utd: 423 },
-        { label: "Live macos-latest swift build ABR Exact (0/147)", ex: 0, fc: 0, utd: 147 }
+        { label: "swift-syntax · Naive Cache (0% saved)", ex: 240, fc: 0, utd: 0 },
+        { label: "swift-syntax · ABR Exact (3 / 237)", ex: 3, fc: 0, utd: 234 },
+        { label: "airbnb/lottie-ios (iOS Sim) · ABR Exact (3 / 604)", ex: 3, fc: 0, utd: 601 },
+        { label: "SwiftFormat.xcodeproj · ABR Exact (2 / 206)", ex: 2, fc: 0, utd: 204 },
+        { label: "100-Module Swift · ABR Exact (0 / 569)", ex: 0, fc: 0, utd: 569 }
       ],
       prNote: {
-        label: "Cross-VM llbuild Proof · Xcode 26.6 (17F113) & Swift 6.3.3",
-        desc: "Across 3 fresh <code>macos-26-arm64</code> VMs, <code>xcodebuild</code> skipped <strong>428 / 428 (100%)</strong> Swift compilations on exact commit and <strong>423 / 428 (98.8%)</strong> on a +1 file PR edit; <code>swift build</code> skipped <strong>147 / 147 (100%)</strong> while preserving <code>.build/debug</code> symlinks and <code>+x</code> binaries (<a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748\" target=\"_blank\" rel=\"noopener\">Run #49687306748 ↗</a>).",
+        label: "Real-World iOS & macOS Xcode Projects · Naive Cache vs ABR (Run #49696391201)",
+        desc: "Without Git <code>mtime</code> normalization, naive <code>actions/cache</code> tar restores suffered <strong>0% compile reuse</strong> across all 3 real-world repos (<code>240</code> compiles on <code>swift-syntax</code>, <code>604/604</code> on <code>lottie-ios</code>, <code>206/206</code> on <code>SwiftFormat</code>). With ABR, <code>SwiftFormat</code> <code>SwiftCompile</code> CPU dropped <strong>105.5 s → 0.0 s</strong> exact (<strong>4.2 s</strong> on +1 edit) and <code>lottie-ios</code> iOS Simulator skipped <strong>99.5%</strong> of compiles (<a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49696391201\" target=\"_blank\" rel=\"noopener\">Run #49696391201 ↗</a>).",
         stats: [
-          { val: "0 / 428", sub: "xcodebuild exact compiles" },
-          { val: "5 / 428", sub: "xcodebuild +1 edit (98.8%)" },
-          { val: "8.5×–9.5×", sub: "local Apple Silicon speedup" }
+          { val: "4.3× / 8.7×", sub: "swift-syntax exact / +1 edit" },
+          { val: "99.5%", sub: "lottie-ios iOS Sim skipped" },
+          { val: "105s → 0s", sub: "SwiftFormat SwiftCompile CPU" }
         ]
       },
       facts: [
-        "<strong>100% cross-VM compilation elimination:</strong> Normalizing tracked Git source mtimes (<code>agent-build-reuse xcode normalize-mtimes</code>) plus preserving output <code>mtime</code>s and <code>+x</code> bits keeps <code>llbuild</code> (<code>build.db</code>) valid across separate macOS VMs.",
-        "<strong>Safe workspace-internal relative symlinks:</strong> Two-pass restore preserves <code>.build/debug -&gt; arm64-apple-macosx/debug</code> and dynamic <code>.framework</code> bundles while strictly rejecting escaping or absolute symlinks.",
-        "<strong>Compact DerivedData checkpoints:</strong> <code>--auto-discover-xcode</code> packed <code>Build/Products</code>, <code>Build/Intermediates.noindex</code>, and <code>SourcePackages</code> (2,515 files) from <strong>19.9 MB → 5.00 MB</strong> in <strong>546 ms</strong>."
+        "<strong>Why plain <code>actions/cache</code> fails <code>llbuild</code>:</strong> Fresh <code>git clone</code> timestamps make every <code>.swift</code> file look newer than <code>build.db</code>, forcing <code>100%</code> recompilation on <code>swift-syntax</code>, <code>lottie-ios</code>, and <code>SwiftFormat</code>. <code>agent-build-reuse</code> normalizes Git source mtimes and preserves output mtimes, <code>+x</code> bits, and relative symlinks.",
+        "<strong>Real iOS Simulator <code>.xcworkspace</code> (<code>airbnb/lottie-ios</code>):</strong> Captured <code>Build/Products</code>, <code>Build/Intermediates.noindex</code>, and <code>SourcePackages</code> (4,556 files, 649 MB → 328 MB; smaller than 378 MB raw tar) and skipped <strong>601 / 604 (99.5%)</strong> compiles.",
+        "<strong>100-Module Swift Scale (1,200 files):</strong> Restored 8,373 files in <strong>3.86 s</strong> for <strong>0 / 569 compiles</strong> (<strong>14.5 s</strong> exact, <strong>11.4 s</strong> +1 edit vs <strong>39.9 s</strong> clean and <strong>34.4 s</strong> naive cache)."
       ]
     },
     evolution: {
@@ -814,15 +827,14 @@ agent-build-reuse project-state capture \\
       { cls: "ok", text: "551 actionable tasks: 19 executed, 532 up-to-date  (96.6% UP-TO-DATE, -66.4% vs clean)" }
     ],
     xcode: [
-      { cls: "cmd", text: "$ agent-build-reuse xcode info   # Live macos-26-arm64 (Run #49687306748)" },
-      { cls: "dim", text: "Host: os=darwin arch=arm64 · Xcode: version=26.6 build=17F113 · Swift: version=6.3.3" },
-      { cls: "cmd", text: "$ agent-build-reuse restore --build-system xcode --normalize-git-mtimes ..." },
-      { cls: "dim", text: "Normalized Git tracked file mtimes: 303 file(s) (llbuild build.db valid across VMs)" },
-      { cls: "ok", text: "CI restore: restored=true matchMode=EXACT_COMMIT artifacts=3 reason=RESTORED_OK" },
-      { cls: "cmd", text: "$ xcodebuild -scheme SwiftApp -destination 'platform=macOS' -derivedDataPath .abr-derived-data build" },
-      { cls: "ok", text: "** BUILD SUCCEEDED **   XCODE_COMPILES=0 / 428  (100.0% skipped)" },
-      { cls: "note", text: "PR +1 Swift edit (ANCESTOR_FALLBACK): XCODE_COMPILES=5 / 428 (98.8% skipped)" },
-      { cls: "ok", text: "SwiftPM exact: SPM_COMPILES=0 / 147 · test -L .build/debug OK · +x exec OK" }
+      { cls: "cmd", text: "$ # Live macos-26-arm64 Real-World Benchmarks (Run #49696391201 · Xcode 26.6 / Swift 6.3.3)" },
+      { cls: "dim", text: "swiftlang/swift-syntax (603.0.0) · Clean CI: 151.8 s (237 compiles) | Naive Cache: 108.3 s (240 compiles, 0% saved)" },
+      { cls: "ok", text: "swift-syntax ABR Exact: 35.0 s (-76.9% / 4.3×) · 3 / 237 compiles (98.7% skipped)" },
+      { cls: "ok", text: "swift-syntax ABR +1 Edit: 17.5 s (-88.5% / 8.7×) · 7 / 237 compiles (97.0% skipped)" },
+      { cls: "dim", text: "100-Module Swift (1,200 files) · Clean: 39.9 s (569) | Naive Cache: 34.4 s (553)" },
+      { cls: "ok", text: "100-Module Swift ABR Exact: 14.5 s (2.8×, 0 / 569 compiles) | +1 Edit: 11.4 s (3.5×, 2 / 569)" },
+      { cls: "ok", text: "airbnb/lottie-ios (iOS Simulator): 3 / 604 compiles (99.5% skipped) vs 604/604 Naive Cache" },
+      { cls: "ok", text: "nicklockwood/SwiftFormat.xcodeproj: 2 / 206 compiles (SwiftCompile 105.5s -> 0.0s; 4.2s +1 edit)" }
     ]
   };
 

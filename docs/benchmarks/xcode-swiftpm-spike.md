@@ -1,37 +1,63 @@
-# Xcode & SwiftPM Build Reuse Report (Apple Silicon `llbuild` GA)
+# Xcode & SwiftPM Real-World Benchmark Report (Apple Silicon `llbuild` GA)
 
-Tracking issues:
+Tracking issues & PRs:
 - **Spike:** [#117](https://github.com/cdsap/agent-build-reuse/issues/117) (compat & discovery), [#118](https://github.com/cdsap/agent-build-reuse/issues/118) (`mtime` + exec-bit preservation & Git timestamp normalization), [#119](https://github.com/cdsap/agent-build-reuse/issues/119) (`macos` E2E workflow), [#120](https://github.com/cdsap/agent-build-reuse/issues/120) (`init` & spike report).
-- **GA (`v0.3.0`):** [#126](https://github.com/cdsap/agent-build-reuse/issues/126) (safe workspace-internal relative symlinks across Archive, Sharded Archive & CAS), [#127](https://github.com/cdsap/agent-build-reuse/issues/127) (macOS Composite Action + `agent-build-reuse xcode [info|normalize-mtimes]`), [#128](https://github.com/cdsap/agent-build-reuse/issues/128) (live `macos-latest` E2E validation), [#129](https://github.com/cdsap/agent-build-reuse/issues/129) (published results & `v0.3.0` release).
+- **GA (`v0.3.0`):** [#126](https://github.com/cdsap/agent-build-reuse/issues/126) (safe workspace-internal relative symlinks across Archive, Sharded Archive & CAS), [#127](https://github.com/cdsap/agent-build-reuse/issues/127) (macOS Composite Action + `agent-build-reuse xcode [info|normalize-mtimes]`), [#128](https://github.com/cdsap/agent-build-reuse/issues/128) (live `macos-latest` E2E validation), [#129](https://github.com/cdsap/agent-build-reuse/issues/129) (`v0.3.0` release).
+- **Real-World Benchmarks:** [PR #138](https://github.com/cdsap/agent-build-reuse/pull/138) & [PR #139](https://github.com/cdsap/agent-build-reuse/pull/139) (`.github/workflows/xcode-realworld-benchmarks.yml` + `policy.go` output-root fix caught by `swift-syntax` & `lottie-ios`).
 
 ---
 
-## 1. Live GitHub Actions `macos-latest` Cross-VM E2E (`Xcode 26.6` & `Swift 6.3.3`)
+## 1. Real-World Open-Source & Scale Benchmarks on Live `macos-latest` (`12/12` Jobs Green)
 
-Verified end-to-end across **3 separate fresh GitHub Actions `macos-latest` (`macos-26-arm64`) VMs** in [`.github/workflows/xcode-swiftpm-spike.yml`](../../.github/workflows/xcode-swiftpm-spike.yml) — **[Run `49687306748`](https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748) (`3/3` jobs green)**:
+Verified end-to-end across **12 separate fresh GitHub Actions `macos-latest` (`macos-26-arm64`) VMs** in [`.github/workflows/xcode-realworld-benchmarks.yml`](../../.github/workflows/xcode-realworld-benchmarks.yml) — **[Run `49696391201`](https://github.com/cdsap/agent-build-reuse/actions/runs/49696391201) (`12/12` jobs green)**:
 
-- **Runner Environment:** `macos-26-arm64` (macOS `26.7.3`, Apple Silicon `arm64`), **`Xcode 26.6` (`17F113`)**, **`Swift 6.3.3`**, SDKs `macosx26.5` / `iphonesimulator26.5` / `iphoneos26.5`.
-- **Project:** Deterministic **25 Swift library modules + dynamic library `DynKit` + `SwiftApp` executable** (`301` `.swift` source files), freshly cloned from a Git bundle at `/tmp/abr-workspace/swift-app` on every consumer VM.
-- **Captured Checkpoints on Producer VM:**
-  - **SwiftPM (`.build/`):** `1` artifact, `2,148` files, **`13.0 MB → 4.29 MB`** (`630 ms` archive pack).
-  - **Xcode (`DerivedData`: `Build/Products`, `Build/Intermediates.noindex`, `SourcePackages`):** `3` artifacts, `2,515` files, **`19.9 MB → 5.00 MB`** (`546 ms` archive pack).
+- **Runner Environment:** `macos-26-arm64` (Apple Silicon `arm64`), **`Xcode 26.6` (`17F113`)**, **`Swift 6.3.3`**.
+- **Apples-to-Apples Scenarios per Project:**
+  1. **Clean CI:** Fresh `git clone` on a fresh `macos-latest` VM.
+  2. **Naive Cache (`actions/cache` trap):** Fresh `git clone` + raw `tar.gz` extraction of `.build/` or `DerivedData/` **without** Git source `mtime` normalization.
+  3. **ABR Exact-Commit Restore (`EXACT_COMMIT`):** Fresh `git clone` + `agent-build-reuse restore --normalize-git-mtimes` (sharded archive `--bundle-shards 16`).
+  4. **ABR +1 Real Swift File Edit (`ANCESTOR_FALLBACK`):** Fresh `git clone` + 1 real `.swift` file edit committed on top of `HEAD` + parent checkpoint restore + incremental rebuild.
 
-| Build System & Scenario (Fresh `macos-26-arm64` VMs) | ABR Restore | Build Phase (`swift` / `xcodebuild`) | Total Wall Time | Swift Compilations | Compiles Skipped | Verified Integrity |
+### 1.1 Real-World SwiftPM Benchmarks (`swift build` on `macos-latest`)
+
+| Project | Clean CI | Naive Cache (no `mtime` norm) | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 Swift Edit (`ANCESTOR_FALLBACK`) | Captured Payload |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **`swiftlang/swift-syntax`** (`603.0.0`, Apple's ~250K LOC compiler/parser library) | **`151.80 s`** (`130.65 s` build, **`237`** compiles) | **`108.26 s`** (`2.21 s` tar + `106.05 s`, **`240` compiles — `0%` saved!**) | **`35.01 s`** (`11.28 s` restore + `23.73 s` [`6.52 s` build], **`3 / 237` compiles — `98.7%` skipped**, **`-76.9%` / `4.3×` vs Clean**, **`3.1×` vs Naive Cache**) | **`17.46 s`** (`8.08 s` restore + `9.38 s` [`4.86 s` build], **`7 / 237` compiles — `97.0%` skipped**, **`-88.5%` / `8.7×` vs Clean**, **`6.2×` vs Naive Cache**) | `4,369` files (`292.2 MB → 110.6 MB`, `108.0 MB` store vs `115.2 MB` tar) |
+| **100-Module Swift Scale App** (`1,200` `.swift` files + dynamic `DynKit` + `SwiftApp`) | **`39.94 s`** (**`569`** compiles) | **`34.41 s`** (`1.96 s` tar + `32.45 s`, **`553 / 569` compiles — `97.2%` recompiled!**) | **`14.49 s`** (`3.86 s` restore + `10.63 s` [`4.60 s` build], **`0 / 569` compiles — `100.0%` skipped**, **`-63.7%` / `2.8×` vs Clean**, **`2.4×` vs Naive Cache**) | **`11.45 s`** (`3.33 s` restore + `8.12 s` [`5.26 s` build], **`2 / 569` compiles — `99.6%` skipped**, **`-71.3%` / `3.5×` vs Clean**, **`3.0×` vs Naive Cache**) | `8,373` files (`48.0 MB → 15.8 MB`) |
+
+### 1.2 Real-World Xcode `.xcworkspace` / `.xcodeproj` Benchmarks (`xcodebuild` on `macos-latest`)
+
+| Project & Xcode Target | Clean Compiles (Producer / Baseline VM) | Naive Cache (no `mtime` norm) | ABR Exact Commit (`EXACT_COMMIT`) | ABR +1 Swift Edit (`ANCESTOR_FALLBACK`) | Captured Payload (`ABR` vs Raw Tar) |
+| --- | --- | --- | --- | --- | --- |
+| **`airbnb/lottie-ios`** (`4.6.1`, `Lottie.xcworkspace`, `Lottie (iOS)`, **`generic/platform=iOS Simulator`**) | **`604`** compiles (`112.0 s` producer / `44.8 s` fast VM\*) | **`604 / 604` compiles (`0%` saved — full recompile!)** | **`3 / 604` compiles (`99.5%` skipped!)** (`9.23 s` restore + `50.70 s` build = `59.94 s`, **`-46.5%`** vs `112.0 s` producer) | **`120 / 604` compiles (`80.1%` skipped)** (`LottieLogger.swift`, `10.52 s` restore + `31.81 s` build = `42.33 s`) | `4,556` files (`649.3 MB → 327.7 MB`, **`320 MB` ABR vs `378 MB` tar**) |
+| **`nicklockwood/SwiftFormat`** (`0.64.8`, `SwiftFormat.xcodeproj`, `SwiftFormat (Command Line Tool)`, `macosx`) | **`206`** compiles (`73.6 s` producer / `31.7 s` fast VM\*; **`SwiftCompile` = `105.52 s` CPU**) | **`206 / 206` compiles (`0%` saved — full recompile!)** | **`2 / 206` compiles (`99.0%` skipped!)** (**`SwiftCompile` `105.52 s → 0.00 s`!**; `5.43 s` restore + `44.25 s` build = `49.67 s`, **`-32.5%`** vs `73.6 s` producer) | **`7 / 206` compiles (`96.6%` skipped!)** (`CodeClimateReporter.swift`; **`SwiftCompile` `105.52 s → 4.22 s` (`25×` less compile CPU)**; `6.37 s` restore + `29.65 s` build = `36.01 s`) | `1,082` files (`49.6 MB → 15.5 MB`, **`15.2 MB` ABR vs `38.6 MB` tar — `2.5×` smaller!**) |
+
+> **\*Key Empirical Findings from `xcodebuild -showBuildTimingSummary` (Run `49696391201`):**
+> 1. **Why plain `actions/cache` fails on SwiftPM & Xcode (`0%` reuse):** Across all 4 projects, restoring raw `.build/` or `DerivedData/` onto a fresh `git clone` without Git `mtime` normalization resulted in **`240/237` compiles on `swift-syntax`**, **`604/604` on `lottie-ios`**, **`206/206` on `SwiftFormat`**, and **`553/569` on the 100-module app** — because `git clone` stamps the current VM clock onto every `.swift` file, making every source appear newer than `build.db`. ABR's `gitid.NormalizeGitMtimes` + output `mtime` preservation solved this across all 4 projects (`98.7%–100.0%` exact compile elimination).
+> 2. **GitHub Actions `macos-26-arm64` host CPU variance (~2.5×–5× across VMs):** `Build Timing Summary` revealed that the same single-threaded `Ld` link step on `SwiftFormat` took `0.131 s–0.176 s` on the `consumer-baselines` VM vs `0.779 s–0.867 s` (`5×` slower!) on the `producer` and `consumer-abr` VMs (`SwiftEmitModule` took `6.47 s` vs `12.56 s–16.35 s`). Comparing against same-class VM speed (`producer`), ABR reduced `SwiftFormat` `SwiftCompile` CPU time from **`105.52 s → 0.00 s`** (exact) and **`4.22 s`** (+1 edit, **`25×` reduction**) and cut total wall time by **`32.5%`–`46.5%`**.
+> 3. **Monolithic target `SwiftEmitModule` behavior:** On single-target `.xcodeproj` apps like `SwiftFormat`, `xcodebuild` still runs `SwiftEmitModule` (`~12.6 s` on slow VM) even when `SwiftCompile` is `0.00 s`. Multi-module SwiftPM/Xcode apps (like `swift-syntax` and the 100-module app) avoid re-emitting untouched modules completely, yielding **`2.8×–8.7×` end-to-end wall-clock speedups**.
+> 4. **Real-world policy bug caught & fixed ([PR #139](https://github.com/cdsap/agent-build-reuse/pull/139)):** Running against `swift-syntax` and `lottie-ios` exposed that `isProtectedSourceRoot` previously only exempted subdirectories under Gradle's `build/`, falsely declining `.build/.../_InstructionCounter.build/src` (`swift-syntax`) and `.abr-derived-data/SourcePackages/checkouts/swift/site/src` (`lottie-ios`). Exempting `.build`, `Build`, and `SourcePackages` output roots (while keeping `.git`, `.pem`, `.key`, `.env`, and pre-output `src/` strictly blocked) resolved both cleanly.
+
+---
+
+## 2. Earlier Validation Runs (25-Module Fixture on `macos-latest` & Local Apple Silicon)
+
+### 2.1 Live `macos-latest` 25-Module Fixture ([Run `49687306748`](https://github.com/cdsap/agent-build-reuse/actions/runs/49687306748), `3/3` Jobs Green)
+
+Tested across 3 fresh `macos-26-arm64` VMs (`Xcode 26.6 / 17F113`, `Swift 6.3.3`, `25` Swift library modules + dynamic library `DynKit` + `SwiftApp`, `301` `.swift` files):
+
+| Build System & Scenario | ABR Restore | Build Phase | Total Wall Time | Swift Compilations | Compiles Skipped | Verified Integrity |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **SwiftPM — Clean Baseline** (`consumer-clean-macos`) | — | `6.16 s` (`13.82 s` wall) | `13.82 s` | `147` | baseline | Clean build |
-| **SwiftPM — ABR Exact-Commit Restore** (`EXACT_COMMIT`) | `3.76 s` | **`2.14 s`** (`12.04 s` cold VM wall) | `15.83 s`\* | **`0 / 147`** | **`100.0%`** | `test -L .build/debug` ✅ · `+x` exec ✅ (`ABR_SWIFT_RESULT=-8224635116911141395`) |
-| **SwiftPM — ABR +1 Swift Edit** (`Mod25File01.swift`, `ANCESTOR_FALLBACK`) | **`1.37 s`** | **`2.50 s`** (`6.75 s` wall) | **`8.15 s`** (`-41.0%`) | **`2 / 147`** | **`98.6%`** | Incremental rebuild of `Mod25` + `SwiftApp` |
-| **Xcode (`xcodebuild`) — Clean Baseline** (`consumer-clean-macos`) | — | `18.06 s` (`32.24 s` on cold producer) | `18.06 s` | `428` | baseline | Clean `xcodebuild` |
-| **Xcode (`xcodebuild`) — ABR Exact-Commit Restore** (`EXACT_COMMIT`) | `4.62 s` | `23.39 s`\* (`SWBBuildService` cold boot) | `28.06 s`\* | **`0 / 428`** | **`100.0%`** | `** BUILD SUCCEEDED **` with zero `SwiftCompile` invocations |
-| **Xcode (`xcodebuild`) — ABR +1 Swift Edit** (`Mod25File01.swift`, `ANCESTOR_FALLBACK`) | **`1.17 s`** | `17.07 s` | `18.29 s` | **`5 / 428`** | **`98.8%`** | Only edited module + app recompiled |
+| **SwiftPM — Clean Baseline** | — | `6.16 s` (`13.82 s` wall) | `13.82 s` | `147` | baseline | Clean build |
+| **SwiftPM — ABR Exact-Commit Restore** | `3.76 s` | **`2.14 s`** (`12.04 s` cold VM wall) | `15.83 s` | **`0 / 147`** | **`100.0%`** | `test -L .build/debug` ✅ · `+x` exec ✅ |
+| **SwiftPM — ABR +1 Swift Edit** | **`1.37 s`** | **`2.50 s`** (`6.75 s` wall) | **`8.15 s`** (`-41.0%`) | **`2 / 147`** | **`98.6%`** | Incremental rebuild of `Mod25` + `SwiftApp` |
+| **Xcode (`xcodebuild`) — Clean Baseline** | — | `18.06 s` (`32.24 s` cold producer) | `18.06 s` | `428` | baseline | Clean `xcodebuild` |
+| **Xcode (`xcodebuild`) — ABR Exact-Commit Restore** | `4.62 s` | `23.39 s` (cold `SWBBuildService`) | `28.06 s` | **`0 / 428`** | **`100.0%`** | `** BUILD SUCCEEDED **` |
+| **Xcode (`xcodebuild`) — ABR +1 Swift Edit** | **`1.17 s`** | `17.07 s` | `18.29 s` | **`5 / 428`** | **`98.8%`** | Only edited module + app recompiled |
 
-> **\*Note on cold-VM startup overhead on small synthetic fixtures:** On a fresh `macos-26-arm64` VM, first-invocation `swift-build` manifest compilation took `~10.2 s` before `[0/1] Planning build` (after which the actual build completed in **`2.14 s`** with **`0` compilations**), and cold `xcodebuild`/`SWBBuildService` initialization + SDK stat cache generation took `~17–23 s` even when **`0/428` Swift files were compiled**. On real-world multi-minute iOS/macOS codebases (where Swift compilation takes minutes rather than ~6–10 seconds), eliminating **`100%` of exact-commit compilations** and **`98.6%–98.8%` of +1-file PR compilations** directly removes the compilation bottleneck.
+### 2.2 Local Apple Silicon Warm-Host Benchmark (`25` Swift Modules + `SwiftApp`, `300` Files)
 
----
-
-## 2. Local Apple Silicon Warm-Host Benchmark (`25` Swift Modules + `SwiftApp`, `300` Files)
-
-Measured on Apple Silicon (`arm64`, macOS `26.2`, `Apple Swift 6.3.3`, `llbuild`-backed `swift build`), capturing `.build/` (`2,143` files, `29.4 MB → 9.8 MB` compressed, `9.4 MB` store footprint) and restoring into a **brand-new `git clone`** at the matching workspace path (without cold-VM startup noise):
+Measured on Apple Silicon (`arm64`, macOS `26.2`, `Apple Swift 6.3.3`), capturing `.build/` (`2,143` files, `29.4 MB → 9.8 MB`) and restoring into a fresh `git clone` (no cold-VM startup noise):
 
 | Scenario (`25` Swift modules + `SwiftApp`, `300` `.swift` files) | Capture / Restore | `swift build` | **Total Time** | Swift Compilations | Speedup vs Clean |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -41,27 +67,15 @@ Measured on Apple Silicon (`arm64`, macOS `26.2`, `Apple Swift 6.3.3`, `llbuild`
 
 ---
 
-## 3. Technical Architecture & GA Capabilities (`v0.3.0`)
+## 3. Technical Architecture & GA Capabilities
 
 1. **`llbuild` (`build.db`) survives cross-VM `git clone` + APFS inode changes via Git `mtime` normalization:**
-   - Unlike Gradle (which content-hashes source files via `fileHashes.bin`), SwiftPM and Xcode's `llbuild` (`build.db`) compare `(path, size, mtime)`.
-   - Running `agent-build-reuse xcode normalize-mtimes` (or `--normalize-git-mtimes`) normalizes all Git-tracked source `mtime`s to commit timestamps (`gitid.NormalizeGitMtimes`, with `HEAD`-timestamp fallback for `depth=1` shallow clones) before producer build and before CI restore. Combined with exact output `mtime` (`os.Chtimes`) and `+x` executable-bit preservation across Archive, Sharded Archive, and CAS, both `swift build` and `xcodebuild` achieve **`0` exact-commit compilations** across separate macOS VMs.
+   - Running `agent-build-reuse xcode normalize-mtimes` (or `--normalize-git-mtimes`) normalizes all Git-tracked source `mtime`s to commit timestamps (`gitid.NormalizeGitMtimes`, with `HEAD`-timestamp fallback for `depth=1` shallow clones) before producer build and before CI restore. Combined with exact output `mtime` (`os.Chtimes`) and `+x` executable-bit preservation across Archive, Sharded Archive, and CAS, both `swift build` and `xcodebuild` avoid full recompilation across separate macOS VMs.
 2. **Safe workspace-internal relative symlinks ([#126](https://github.com/cdsap/agent-build-reuse/issues/126)):**
-   - Dynamic `.framework` bundles (`MyLib.framework/Versions/Current -> A`) and SwiftPM convenience links (`.build/debug -> arm64-apple-macosx/debug`) are captured and restored in two passes (files first, symlinks second) across Archive, Sharded Archive, and CAS.
-   - `ValidateSafeRelativeSymlink` strictly rejects absolute symlink targets (`UNSAFE_ABSOLUTE_SYMLINK`), targets escaping the workspace (`UNSAFE_SYMLINK_ESCAPE`), and symlinks targeting protected paths like `.git` or `src/` (`UNSAFE_SYMLINK_PROTECTED_TARGET`).
+   - Dynamic `.framework` bundles (`Lottie.framework`, `MyLib.framework/Versions/Current -> A`) and SwiftPM convenience links (`.build/debug -> arm64-apple-macosx/debug`) are captured and restored in two passes (files first, symlinks second) across Archive, Sharded Archive, and CAS, strictly rejecting absolute, escaping, or protected-target links.
 3. **Strict Apple toolchain compatibility pinning & `xcode` CLI ([#117](https://github.com/cdsap/agent-build-reuse/issues/117), [#127](https://github.com/cdsap/agent-build-reuse/issues/127)):**
-   - `model.CompatibilityRequirements` pins `buildSystem`, `xcodeVersion`, `xcodeBuild`, `swiftVersion`, and `sdkVersion`, auto-detected on macOS via `xcodebuild -version` and `swift --version` (inspectable with `agent-build-reuse xcode info`).
-   - Mismatched Xcode build numbers (e.g., `17F113` vs `17E100`) or Swift versions fail open before download (`INCOMPATIBLE_XCODE_BUILD` / `INCOMPATIBLE_SWIFT_VERSION`).
+   - `model.CompatibilityRequirements` pins `buildSystem`, `xcodeVersion`, `xcodeBuild`, `swiftVersion`, and `sdkVersion`, auto-detected on macOS via `xcodebuild -version` and `swift --version` (`agent-build-reuse xcode info`).
 4. **Safe Xcode `DerivedData` scoping & quiescence:**
-   - `--auto-discover-xcode --derived-data-path .abr-derived-data` captures only `Build/Products`, `Build/Intermediates.noindex`, and `SourcePackages` inside the workspace while excluding `Index.noindex/`, `Logs/`, `ModuleCache.noindex/`, `SDKStatCaches.noindex/`, `Previews/`, nested `.git` dirs, and `build.db-wal`/`-shm`.
-   - `CheckXcodeQuiescence` refuses capture if a non-empty `build.db-wal` SQLite WAL file indicates an active `xcodebuild`/`SWBBuildService`/`swift-build` writer.
+   - `--auto-discover-xcode --derived-data-path .abr-derived-data` captures only `Build/Products`, `Build/Intermediates.noindex`, and `SourcePackages` inside the workspace while excluding `Index.noindex/`, `Logs/`, `ModuleCache.noindex/`, `SDKStatCaches.noindex/`, `Previews/`, nested `.git` dirs, and `build.db-wal`/`-shm` (refusing capture if a non-empty WAL indicates an active writer).
 5. **Cross-platform macOS Composite Action & `init` onboarding ([#127](https://github.com/cdsap/agent-build-reuse/issues/127)):**
-   - [`.github/actions/restore-checkpoint/action.yml`](../../.github/actions/restore-checkpoint/action.yml) supports `macos-latest` out of the box (portable timing without GNU `date`, auto-detected `os-family`/`os-arch`, `build-system: xcode|swiftpm`, `normalize-git-mtimes: true`, and Apple toolchain override inputs).
-   - `agent-build-reuse init` auto-detects `*.xcodeproj`, `*.xcworkspace`, and `Package.swift` and generates a `macos-latest` workflow using the verified `darwin-arm64` static binary.
-
----
-
-## 4. Operational Notes for iOS / macOS Teams
-
-- **Workspace path matching:** Just like Gradle's `executionHistory.bin`, `llbuild` records absolute paths in `build.db`. Mount or checkout at a consistent path (e.g., `/tmp/abr-workspace/<repo>`) in both agent and CI environments.
-- **iOS Simulator & Code Signing:** Simulator builds (`-destination 'generic/platform=iOS Simulator'` or `CODE_SIGNING_ALLOWED=NO`) work identically to macOS builds. Signed device/IPA builds reuse all Swift/ObjC compilation and naturally re-run only the final `CodeSign` phase on CI with runner signing credentials.
+   - [`.github/actions/restore-checkpoint/action.yml`](../../.github/actions/restore-checkpoint/action.yml) supports `macos-latest` out of the box, and `agent-build-reuse init` auto-detects `*.xcodeproj`, `*.xcworkspace`, and `Package.swift`.
