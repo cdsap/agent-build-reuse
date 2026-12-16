@@ -15,6 +15,26 @@ All consumer scenarios ran sequentially on the **exact same `ubuntu-latest` cons
 
 - **Restored binary integrity verified:** Both `./target/debug/rg --version` (`ripgrep 14.1.1 (rev 4649aa9700)`) and `./target/debug/fd --version` (`fd 10.2.0`) preserved `+x` executable permissions and executed cleanly immediately after restore.
 
+## 1.2 Controlled Same-VM Comparison vs Warm `sccache 0.10.0` ([Run `49785351869`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869), `4/4` Jobs Green)
+
+To measure `agent-build-reuse` directly against Rust's most widely used compiler cache, we added **Warm `sccache 0.10.0`** (`CARGO_INCREMENTAL=0`, local disk `SCCACHE_DIR`, **`100.00%` cache hit rate**) on the exact same `ubuntu-latest` consumer VM:
+
+| Real-World Rust Project (Same `ubuntu-latest` VM) | Clean CI | Naive Cache | **Warm `sccache 0.10.0` (`100.0%` hits)** | **ABR Exact Commit (`EXACT_COMMIT`)** | **ABR +1 Rust Edit (`ANCESTOR_FALLBACK`)** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`BurntSushi/ripgrep`** (`14.1.1`, `33` crates) | `7.78 s` | `3.37 s` (`9` crates) | **`2.88 s`** (`32/32` hits, `10` non-cacheable, `32.4 MB` cache) | **`0.97 s`** (`824 ms` + `145 ms`, **`0/33` crates** — **`3.0×` vs `sccache`**, **`8.0×` vs Clean**) | **`2.32 s`** (`3/33` crates — **beats Warm `sccache` even with an edit!**) |
+| **`sharkdp/fd`** (`v10.2.0`, `64` crates) | `52.61 s` | `3.00 s` (`1` crate) | **`36.53 s`** (`62/62` hits, `17` non-cacheable, `49.8 MB` cache) | **`3.04 s`** (`1.92 s` + `1.12 s` — **`12.0×` vs `sccache`**, **`17.3×` vs Clean**) | **`2.70 s`** (`1/64` crate — **`13.5×` vs `sccache`!**) |
+
+> **Why ABR beats `100%`-hit-rate `sccache` by `3.0×–12.0×`:** Even with `0` cache misses, `sccache` cannot cache `build.rs` scripts, proc-macro expansions, Cargo dependency-graph/linking passes (`10` non-cacheable calls on `ripgrep`, `17` on `fd`), or the final linked binary — and forces `CARGO_INCREMENTAL=0`. ABR restores the entire already-linked `target/` workspace directly.
+
+## 1.3 Compression Mode A/B (`--compression auto|fast|none`, [Run `49785351869`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869))
+
+| Project (`target/` Uncompressed) | Mode | Archive Size | Capture Time | Restore Time |
+| --- | --- | ---: | ---: | ---: |
+| **`BurntSushi/ripgrep`** (`261.3 MB`) | `auto` / `fast` | **`79.3 MB`** (`3.3×`) | `0.91 s` / `0.98 s` | `0.65 s` / `0.63 s` |
+| `BurntSushi/ripgrep` (`261.3 MB`) | `none` (`zip.Store`) | `261.4 MB` (`1.0×`) | **`0.41 s`** (`2.2×` faster) | **`0.25 s`** (`2.6×` faster) |
+| **`sharkdp/fd`** (`746.7 MB`) | `auto` / `fast` | **`223.2 MB`** (`3.3×`) | `2.22 s` / `2.26 s` | `1.55 s` / `1.54 s` |
+| `sharkdp/fd` (`746.7 MB`) | `none` (`zip.Store`) | `747.2 MB` (`1.0×`) | **`1.30 s`** (`1.7×` faster) | **`0.97 s`** (`1.6×` faster) |
+
 ---
 
 ## 2. Why `agent-build-reuse` Fits Rust / Cargo Coding Agents

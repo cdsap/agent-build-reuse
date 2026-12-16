@@ -27,7 +27,7 @@ agent-build-reuse/
 - **Remote GCP deployment (Cloud Run + GCS):** [`agent-build-reuse-server`](cli/README.md) runs as a scale-to-zero Cloud Run service backed by an ephemeral GCS bucket (7-day auto-expiry, `force_destroy = true`), serving both scoped checkpoints/CAS (`/v1/repos/...`) and a scoped native Gradle HTTP Build Cache (`/cache/...`) with separate producer-write vs. CI-read-only bearer tokens and HMAC-SHA256 `X-ABR-Signature` verification.
 - **Dynamic bring-up & teardown:** Provision and destroy the entire GCP stack with [`scripts/deploy-gcp.sh`](scripts/deploy-gcp.sh) and [`scripts/teardown-gcp.sh`](scripts/teardown-gcp.sh) (details in [`docs/gcp-ephemeral-deployment.md`](docs/gcp-ephemeral-deployment.md)).
 
-## Measured Benchmark Highlights ([ABR-13](docs/benchmarks/abr-13-projectgenerator-scale-benchmarks.md))
+## Measured Benchmark Highlights ([Complete Benchmark Hub → `docs/benchmarks/README.md`](docs/benchmarks/README.md))
 
 Measured with [`cdsap/ProjectGenerator`](https://github.com/cdsap/ProjectGenerator) `v0.7.3` on GitHub Actions Linux (`ubuntu-latest`) runners (`--no-daemon --no-configuration-cache`):
 
@@ -80,6 +80,10 @@ Validated on GitHub Actions `ubuntu-latest` (`CMake 4.5.1`, `Ninja 1.13.2`, `GCC
 |---|---:|---:|---|---|---|
 | **`fmtlib/fmt` (`11.1.4`, C++ lib + tests, `75` actions)** | `63.77 s` (`75` actions) | `63.02 s` (**`76` actions — `0%` saved!**) | **`0.18 s`** (**`-99.7%` / `348×`**, **`14 ms` `ninja`**, **`0 / 75` actions**) | **`3.29 s`** (**`-94.8%` / `19.4×`**, `21 / 75` actions) | `103` files (`45.6 MB → 15.3 MB`) |
 | **`facebook/zstd` (`v1.5.7`, `libzstd` + `zstd` CLI, `105` actions)** | `47.27 s` (`105` actions) | `46.86 s` (**`106` actions — `0%` saved!**) | **`0.28 s`** (**`-99.4%` / `166×`**, **`27 ms` `ninja`**, `zstd --version` ✅) | **`1.27 s`** (**`-97.3%` / `37.2×`**, `12 / 105` actions) | `135` files (`10.1 MB → 4.4 MB`) |
+
+- **Rust vs Warm `sccache 0.10.0` (`100%` hit rate, [Run `49785351869`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869)):** ABR Exact beat Warm `sccache` by **`3.0×`** on `ripgrep` (`0.97 s` vs `2.88 s`) and **`12.0×`** on `fd` (`3.04 s` vs `36.53 s`).
+- **CMake/Ninja vs Warm `ccache 4.12.3` (`100%` hit rate, [Run `49785359402`](https://github.com/cdsap/agent-build-reuse/actions/runs/49785359402)):** ABR Exact beat Warm `ccache` by **`5.4×`** on `fmt` (`0.22 s` vs `1.16 s`) and **`5.6×`** on `zstd` (`0.28 s` vs `1.57 s`).
+- **Real-World Ed25519 `test-evidence` & Composite Actions ([Run `49789521165`](https://github.com/cdsap/agent-build-reuse/actions/runs/49789521165)):** Cut `:gradle-integration:test` from **`49.42 s → 13.53 s`** (`3.7×`, `8/8` TestKit suites verified with Ed25519 public key) and verified live `publish-checkpoint` → `restore-checkpoint` with zero CI secrets (`216 ms` restore, `25 ms` `ninja`).
 
 ## Install & Build
 
@@ -144,6 +148,7 @@ agent-build-reuse restore --repo org/repo --commit "$GITHUB_SHA" --fallback-ance
 
 ## Documentation
 
+- **[Benchmark Hub & Cross-Ecosystem Comparison (`docs/benchmarks/README.md`)](docs/benchmarks/README.md)**
 - [CLI & Cloud Run Server Reference (`cli/`)](cli/README.md)
 - [Serverless Direct-Bucket Backends (`gs://` & `s3://`, Zero Cloud Run)](docs/serverless-direct-buckets.md)
 - [Ephemeral GCP Deployment Guide (Cloud Run + GCS + Terraform)](docs/gcp-ephemeral-deployment.md)
