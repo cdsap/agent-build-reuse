@@ -146,6 +146,7 @@ func CheckArtifactCompatibility(
 }
 
 func isGradleHistoryPath(logicalPath string) bool {
+	logicalPath = filesystemPathKey(logicalPath)
 	for _, seg := range strings.Split(logicalPath, "/") {
 		if seg == ".gradle" {
 			return true
@@ -155,6 +156,7 @@ func isGradleHistoryPath(logicalPath string) bool {
 }
 
 func isKotlinIncrementalPath(rel string) bool {
+	rel = filesystemPathKey(rel)
 	return rel == "build/kotlin" ||
 		strings.HasPrefix(rel, "build/kotlin/") ||
 		strings.HasSuffix(rel, "/build/kotlin") ||
@@ -162,6 +164,7 @@ func isKotlinIncrementalPath(rel string) bool {
 }
 
 func isForbiddenRoot(logicalPath, profile string) bool {
+	logicalPath = filesystemPathKey(logicalPath)
 	if isProtectedSourceRoot(logicalPath) {
 		return true
 	}
@@ -178,6 +181,7 @@ func isForbiddenRoot(logicalPath, profile string) bool {
 }
 
 func isProtectedSourceRoot(logicalPath string) bool {
+	logicalPath = filesystemPathKey(logicalPath)
 	segs := strings.Split(logicalPath, "/")
 	if len(segs) == 0 {
 		return true
@@ -200,7 +204,7 @@ func isProtectedSourceRoot(logicalPath string) bool {
 	// for source/script roots, so generated/dependency outputs inside build directories are not falsely rejected.
 	buildIdx := -1
 	for i, seg := range segs {
-		if seg == "build" || seg == ".build" || seg == "Build" || seg == "SourcePackages" || seg == "CompilationCache.noindex" || seg == "target" || seg == "CMakeFiles" || strings.HasPrefix(seg, "cmake-build") {
+		if seg == "build" || seg == ".build" || seg == "Build" || seg == filesystemPathKey("SourcePackages") || seg == filesystemPathKey("CompilationCache.noindex") || seg == "target" || seg == filesystemPathKey("CMakeFiles") || strings.HasPrefix(seg, "cmake-build") {
 			buildIdx = i
 			break
 		}
@@ -223,6 +227,7 @@ func isProtectedSourceRoot(logicalPath string) bool {
 }
 
 func isExcludedFile(rel string, isHistoryRoot, excludeKotlinIc bool) bool {
+	rel = filesystemPathKey(rel)
 	name := rel
 	if idx := strings.LastIndexByte(rel, '/'); idx >= 0 {
 		name = rel[idx+1:]
@@ -240,14 +245,14 @@ func isExcludedFile(rel string, isHistoryRoot, excludeKotlinIc bool) bool {
 	if strings.Contains(rel, "/.git/") || strings.HasSuffix(rel, "/.git") || rel == ".git" {
 		return true
 	}
-	if strings.Contains(rel, "Index.noindex/") ||
-		strings.Contains(rel, "ModuleCache.noindex/") ||
-		strings.Contains(rel, "SDKStatCaches.noindex/") ||
-		strings.Contains(rel, "TextIndex.noindex/") ||
-		strings.Contains(rel, "SourcePackages/repositories/") ||
-		strings.HasSuffix(rel, "SourcePackages/repositories") ||
-		strings.Contains(rel, "/Previews/") ||
-		strings.HasPrefix(rel, "Logs/") || strings.Contains(rel, "/Logs/") {
+	if strings.Contains(rel, filesystemPathKey("Index.noindex/")) ||
+		strings.Contains(rel, filesystemPathKey("ModuleCache.noindex/")) ||
+		strings.Contains(rel, filesystemPathKey("SDKStatCaches.noindex/")) ||
+		strings.Contains(rel, filesystemPathKey("TextIndex.noindex/")) ||
+		strings.Contains(rel, filesystemPathKey("SourcePackages/repositories/")) ||
+		strings.HasSuffix(rel, filesystemPathKey("SourcePackages/repositories")) ||
+		strings.Contains(rel, filesystemPathKey("/Previews/")) ||
+		strings.HasPrefix(rel, filesystemPathKey("Logs/")) || strings.Contains(rel, filesystemPathKey("/Logs/")) {
 		return true
 	}
 	if name == "build.db-wal" || name == "build.db-shm" || name == ".cargo-lock" {
@@ -329,7 +334,7 @@ func FilterArtifactsByPrefixes(artifacts []model.StateArtifact, prefixes []strin
 // resolved path stays strictly inside ownedLogicalRoot (and never targets protected sources
 // like .git or src/). Returns ("") when safe, or a machine-readable rejection reason.
 func ValidateSafeRelativeSymlink(ownedLogicalRoot, linkRelPath, linkTarget string) string {
-	if linkTarget == "" || strings.ContainsRune(linkTarget, 0) || strings.Contains(linkTarget, "\\") {
+	if linkTarget == "" || strings.ContainsRune(linkTarget, 0) || strings.ContainsAny(linkTarget, `\:`) {
 		return "UNSAFE_SYMLINK_TARGET"
 	}
 	if strings.HasPrefix(linkTarget, "/") || filepath.IsAbs(linkTarget) {
@@ -341,7 +346,7 @@ func ValidateSafeRelativeSymlink(ownedLogicalRoot, linkRelPath, linkTarget strin
 	if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") || strings.HasPrefix(resolved, "/") {
 		return "UNSAFE_SYMLINK_ESCAPE"
 	}
-	if _, err := model.RequireValidLogicalPath(resolved); err != nil {
+	if _, err := requireValidLogicalPath(resolved); err != nil {
 		return "UNSAFE_SYMLINK_ESCAPE"
 	}
 	if isProtectedSourceRoot(resolved) {

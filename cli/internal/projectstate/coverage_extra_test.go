@@ -3,6 +3,8 @@ package projectstate
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/cdsap/agent-build-reuse/cli/internal/model"
@@ -47,7 +49,10 @@ func TestCopyRecursiveAndDetectDotGradleVersionDir(t *testing.T) {
 }
 
 func TestQuiesceGradleDaemonsWithFakeWrapper(t *testing.T) {
-	ws := t.TempDir()
+	ws := filepath.Join(t.TempDir(), "workspace with spaces")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	// No gradlew -> graceful no-op
 	if QuiesceGradleDaemons(ws) {
 		t.Fatal("expected false when no gradlew exists")
@@ -56,14 +61,19 @@ func TestQuiesceGradleDaemonsWithFakeWrapper(t *testing.T) {
 	// Executable fake gradlew recording args
 	marker := filepath.Join(ws, "stopped.txt")
 	script := "#!/bin/sh\necho \"$@\" > \"" + marker + "\"\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(ws, "gradlew"), []byte(script), 0o755); err != nil {
+	wrapper := "gradlew"
+	if runtime.GOOS == "windows" {
+		wrapper = "gradlew.bat"
+		script = "@echo off\r\necho %* > \"" + marker + "\"\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(ws, wrapper), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if !QuiesceGradleDaemons(ws) {
 		t.Fatal("expected true with fake gradlew")
 	}
 	args, err := os.ReadFile(marker)
-	if err != nil || string(args) != "--stop\n" {
+	if err != nil || strings.TrimSpace(string(args)) != "--stop" {
 		t.Fatalf("expected --stop invocation, got %q err=%v", string(args), err)
 	}
 }

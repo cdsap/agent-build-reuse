@@ -31,7 +31,7 @@ func (a *ContentAddressedAdapter) Restore(req RestoreRequest) RestoreReport {
 	}
 	var valid []validArt
 	for _, art := range req.Artifacts {
-		logicalPath, err := model.RequireValidLogicalPath(art.LogicalPath)
+		logicalPath, err := requireValidLogicalPath(art.LogicalPath)
 		if err != nil {
 			rep.DeclinedReasons[art.LogicalPath] = "INVALID_LOGICAL_PATH: " + err.Error()
 			continue
@@ -280,7 +280,7 @@ func validateManifestPaths(ownedLogicalRoot string, manifest CASFileManifest, li
 		return "ARCHIVE_ENTRY_LIMIT_EXCEEDED"
 	}
 	for _, entry := range manifest.Files {
-		if _, err := model.RequireValidLogicalPath(entry.Path); err != nil {
+		if _, err := requireValidLogicalPath(entry.Path); err != nil {
 			return "PATH_TRAVERSAL: " + entry.Path
 		}
 		if isProtectedSourceRoot(entry.Path) {
@@ -355,7 +355,7 @@ func (a *ContentAddressedAdapter) restoreManifestTransactionally(wsAbs, ownedLog
 			return 0, 0, "MKDIR_FAILED: " + err.Error()
 		}
 		_ = os.Remove(dest)
-		if err := os.Symlink(entry.SymlinkTarget, dest); err != nil {
+		if err := os.Symlink(filepath.FromSlash(entry.SymlinkTarget), dest); err != nil {
 			return 0, 0, "SYMLINK_CREATE_FAILED: " + err.Error()
 		}
 	}

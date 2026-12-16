@@ -104,20 +104,30 @@ runs:
         INPUT_CLI_SOURCE_DIR: ${{ inputs.cli-source-dir }}
       run: |
         set -euo pipefail
+        if [[ "${RUNNER_OS:-}" == "Windows" && -n "$INPUT_CLI_BINARY" ]]; then
+          INPUT_CLI_BINARY="$(cygpath -u "$INPUT_CLI_BINARY")"
+        fi
         if [[ -n "$INPUT_CLI_BINARY" && -x "$INPUT_CLI_BINARY" ]]; then
           echo "bin=$INPUT_CLI_BINARY" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        OUT_BIN="${RUNNER_TEMP}/agent-build-reuse"
+        EXT=""
+        [[ "${RUNNER_OS:-}" == "Windows" ]] && EXT=".exe"
+        TEMP_DIR="$RUNNER_TEMP"
+        if [[ "$EXT" == ".exe" ]]; then
+          TEMP_DIR="$(cygpath -u "$TEMP_DIR")"
+        fi
+        OUT_BIN="${TEMP_DIR}/agent-build-reuse${EXT}"
         if [[ -n "$INPUT_CLI_VERSION" ]]; then
           OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-          ARCH_RAW="$(uname -m)"
+          [[ "${RUNNER_OS:-}" == "Windows" ]] && OS="windows"
+          ARCH_RAW="${RUNNER_ARCH:-$(uname -m)}"
           case "$ARCH_RAW" in
-            x86_64|amd64) ARCH="amd64" ;;
-            arm64|aarch64) ARCH="arm64" ;;
+            X64|x86_64|amd64) ARCH="amd64" ;;
+            ARM64|arm64|aarch64) ARCH="arm64" ;;
             *) echo "Unsupported architecture: $ARCH_RAW" >&2; exit 1 ;;
           esac
-          ASSET="agent-build-reuse-${OS}-${ARCH}"
+          ASSET="agent-build-reuse-${OS}-${ARCH}${EXT}"
           if [[ "$INPUT_CLI_VERSION" == "latest" ]]; then
             BASE_URL="https://github.com/${INPUT_RELEASE_REPO}/releases/latest/download"
           else

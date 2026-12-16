@@ -43,15 +43,19 @@ jobs:
             "linux arm64"
             "darwin amd64"
             "darwin arm64"
+            "windows amd64"
+            "windows arm64"
           )
           LDFLAGS="-s -w -X github.com/cdsap/agent-build-reuse/cli/internal/model.CLIVersion=${VERSION}"
           for target in "${TARGETS[@]}"; do
             read -r GOOS GOARCH <<< "$target"
+            EXT=""
+            [[ "$GOOS" == "windows" ]] && EXT=".exe"
             echo "Building ${GOOS}/${GOARCH} (${VERSION})..."
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="$LDFLAGS" \
-              -o "dist/agent-build-reuse-${GOOS}-${GOARCH}" ./cmd/agent-build-reuse
+              -o "dist/agent-build-reuse-${GOOS}-${GOARCH}${EXT}" ./cmd/agent-build-reuse
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="$LDFLAGS" \
-              -o "dist/agent-build-reuse-server-${GOOS}-${GOARCH}" ./cmd/agent-build-reuse-server
+              -o "dist/agent-build-reuse-server-${GOOS}-${GOARCH}${EXT}" ./cmd/agent-build-reuse-server
           done
           (cd dist && sha256sum agent-build-reuse-* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt

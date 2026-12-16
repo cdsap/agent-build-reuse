@@ -1,0 +1,121 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Public, disposable fixtures used only by this runner-local test server.
+      ABR_REPOSITORY_ID: windows/fixture
+      ABR_PRODUCER_TOKEN: windows-test-producer
+      ABR_CI_READ_TOKEN: windows-test-reader
+      ABR_SIGNING_SECRET: windows-test-signing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: cli/go.mod
+
+      - name: Test project state and CLI checkpoint round trips
+        working-directory: cli
+        run: |
+          go test -race ./internal/projectstate
+          go test ./cmd/agent-build-reuse -run 'TestCliRemoteCapturePublishBindAndCiRestoreEndToEnd|TestCliBatchedCasTransportDeduplicationAndCiRestore' -count=1
+
+      - name: Test Action binary resolution
+        run: python .github/actions/tests/test_checkpoint_actions.py
+
+      - name: Build Windows CLI and server
+        working-directory: cli
+        run: |
+          mkdir -p ../windows-bin
+          go build -o ../windows-bin/agent-build-reuse.exe ./cmd/agent-build-reuse
+          go build -o ../windows-bin/agent-build-reuse-server.exe ./cmd/agent-build-reuse-server
+          GOARCH=arm64 CGO_ENABLED=0 go build -o ../windows-bin/agent-build-reuse-windows-arm64.exe ./cmd/agent-build-reuse
+          GOARCH=arm64 CGO_ENABLED=0 go build -o ../windows-bin/agent-build-reuse-server-windows-arm64.exe ./cmd/agent-build-reuse-server
+
+      - name: Start local checkpoint server
+        shell: pwsh
+        run: |
+          $server = Start-Process -FilePath "$env:GITHUB_WORKSPACE/windows-bin/agent-build-reuse-server.exe" -ArgumentList @('--port', '18080', '--storage-dir', 'windows-server-data') -PassThru
+          $server.Id | Set-Content "$env:RUNNER_TEMP/abr-server.pid"
+
+      - name: Prepare producer workspace with spaces
+        run: |
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:18080/healthz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/healthz
+          mkdir -p "windows fixture/build"
+          cd "windows fixture"
+          git init
+          git config user.name Test
+          git config user.email test@example.com
+          echo fixture > source.txt
+          git add source.txt
+          git commit -m fixture
+          echo '# Ninja test fixture' > build/build.ninja
+          echo 'windows-checkpoint-payload' > build/output.bin
+
+      - name: Publish checkpoint using Git Bash and a source-built CLI
+        id: publish
+        uses: ./.github/actions/publish-checkpoint
+        with:
+          server-url: http://127.0.0.1:18080
+          producer-token: windows-test-producer
+          signing-secret: windows-test-signing
+          repository: windows/fixture
+          working-directory: windows fixture
+          build-system: ninja
+          cli-source-dir: cli
+          bundle-shards: "2"
+
+      - name: Remove outputs before restore
+        run: rm -rf "windows fixture/build"
+
+      - name: Restore checkpoint using Git Bash and a prebuilt CLI
+        id: restore
+        uses: ./.github/actions/restore-checkpoint
+        with:
+          server-url: http://127.0.0.1:18080
+          ci-read-token: windows-test-reader
+          signing-secret: windows-test-signing
+          repository: windows/fixture
+          working-directory: windows fixture
+          build-system: ninja
+          cli-binary: ${{ github.workspace }}/windows-bin/agent-build-reuse.exe
+          commit: HEAD
+
+      - name: Verify restored bytes and Action outputs
+        env:
+          CHECKPOINT_ID: ${{ steps.publish.outputs.checkpoint-id }}
+          RESTORE_HIT: ${{ steps.restore.outputs.restored }}
+          RESTORED_ARTIFACTS: ${{ steps.restore.outputs.restored-artifacts }}
+        run: |
+          test -n "$CHECKPOINT_ID"
+          test "$RESTORE_HIT" = true
+          test "$RESTORED_ARTIFACTS" -gt 0
+          test "$(cat 'windows fixture/build/output.bin')" = windows-checkpoint-payload
+          test -f "windows fixture/build/build.ninja"
+
+      - name: Stop local server
+        if: always()
+        shell: pwsh
+        run: |
+          $pidFile = "$env:RUNNER_TEMP/abr-server.pid"
+          if (Test-Path $pidFile) { Stop-Process -Id (Get-Content $pidFile) -ErrorAction SilentlyContinue }

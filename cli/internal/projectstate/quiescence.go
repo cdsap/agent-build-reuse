@@ -85,6 +85,9 @@ func QuiesceGradleDaemons(workspaceDir string) bool {
 		return false
 	}
 	cmd := exec.Command(wrapper, "--stop")
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd.exe", "/c", `.\gradlew.bat`, "--stop")
+	}
 	cmd.Dir = workspaceDir
 	return cmd.Run() == nil
 }

@@ -1,11 +1,15 @@
 package projectstate
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
+
+	"github.com/cdsap/agent-build-reuse/cli/internal/model"
 )
 
 // crossDeviceFallbackCount tracks how many times moveCrossDeviceSafe fell back
@@ -17,7 +21,7 @@ func isSubPath(base, target string) bool {
 	if err != nil {
 		return false
 	}
-	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
 // workspaceTempDir creates a temporary directory inside <wsAbs>/.agent-build-reuse/.tmp
@@ -46,9 +50,9 @@ func workspaceTempDir(wsAbs, prefix string) (string, func(), error) {
 // relationship (or are equal), in which case installs must be serialized to avoid races.
 func hasOverlappingRoots(paths []string) bool {
 	for i := 0; i < len(paths); i++ {
-		a := paths[i]
+		a := filesystemPathKey(paths[i])
 		for j := i + 1; j < len(paths); j++ {
-			b := paths[j]
+			b := filesystemPathKey(paths[j])
 			if a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
 				return true
 			}
@@ -73,6 +77,13 @@ func copyRecursive(src, dst string) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(target, dst)
 	}
 	if info.IsDir() {
 		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
@@ -103,4 +114,49 @@ func copyRecursive(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// Logical paths are portable slash paths. Windows additionally aliases device
+// names, trailing dots/spaces and NTFS alternate data streams.
+func requireValidLogicalPath(raw string) (string, error) {
+	lp, err := model.RequireValidLogicalPath(raw)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		if !filepath.IsLocal(filepath.FromSlash(lp)) {
+			return "", fmt.Errorf("%w: non-local Windows path %q", model.ErrInvalidID, raw)
+		}
+		for _, seg := range strings.Split(lp, "/") {
+			if strings.ContainsAny(seg, `<>:"|?*`) || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+				return "", fmt.Errorf("%w: unsafe Windows path %q", model.ErrInvalidID, raw)
+			}
+		}
+	}
+	return lp, nil
+}
+
+func filesystemPathKey(p string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+// Check existing parents without following symlinks or Windows junctions. The
+// workspace itself may be reached through a symlink (for example /var on macOS).
+func hasSymlinkParent(workspace, target string) bool {
+	for parent := filepath.Dir(target); parent != workspace; parent = filepath.Dir(parent) {
+		if !isSubPath(workspace, parent) {
+			return true
+		}
+		info, err := os.Lstat(parent)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
