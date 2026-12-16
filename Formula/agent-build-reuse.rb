@@ -1,26 +1,26 @@
 class AgentBuildReuse < Formula
   desc "Reuse coding-agent Gradle, Xcode, SwiftPM, and Rust builds in CI"
   homepage "https://cdsap.github.io/agent-build-reuse/"
-  version "0.4.1"
+  version "0.5.0"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.4.1/agent-build-reuse-darwin-arm64"
-      sha256 "b74c238f9988634717999ba3526dfa2004e96de34b1890b4e61e6e516d4b7961"
+      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.5.0/agent-build-reuse-darwin-arm64"
+      sha256 "7fd7e4d974fe92bb6a8359915ab17b92e839cc92836dc2deee084751d6c25d58"
     else
-      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.4.1/agent-build-reuse-darwin-amd64"
-      sha256 "b675cae32e8a8cbec69482a6e5ea8fa92884356cb09b77dd7a7857fc0e2ca0a4"
+      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.5.0/agent-build-reuse-darwin-amd64"
+      sha256 "0c039eb6fa987195b22879b6c2555ad518bcbdec533187705e190dd0927482ba"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
-      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.4.1/agent-build-reuse-linux-arm64"
-      sha256 "c0bc817d1413700e3b16e4998b48b4db6c5ac69de955bcf5ec338c6c5614b4f9"
+      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.5.0/agent-build-reuse-linux-arm64"
+      sha256 "60b8050ded29c79a53e0f804fe5bd379814bb694aff370abe0fb1ac9756a66bb"
     else
-      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.4.1/agent-build-reuse-linux-amd64"
-      sha256 "1311add963fb63a022e541903518d06a4fa363ff5abef0aec2f00a83cd87e360"
+      url "https://github.com/cdsap/agent-build-reuse/releases/download/v0.5.0/agent-build-reuse-linux-amd64"
+      sha256 "2cc0dd4b6239a6cc4e57c01aa2ce48837a70eb7fb0461d0873ac9f8a38c0b9dd"
     end
   end
 
