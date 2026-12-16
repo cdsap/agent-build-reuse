@@ -58,8 +58,8 @@
               <div class="ledger-label">Actionable Android tasks <code>UP-TO-DATE</code> (99.6%)</div>
             </div>
             <div class="ledger-item">
-              <div class="ledger-num accent">0 / 428</div>
-              <div class="ledger-label"><code>xcodebuild</code> compiles on <code>macos-latest</code> (8.5× SwiftPM)</div>
+              <div class="ledger-num accent">35.0 s <span style="font-size:0.82rem;font-weight:500;color:var(--ink-3)">(4.3×)</span></div>
+              <div class="ledger-label"><code>swift-syntax</code> CI vs 151.8 s clean (<code>17.5 s</code> +1 edit)</div>
             </div>
             <div class="ledger-item">
               <div class="ledger-num">0 deps</div>
@@ -76,7 +76,7 @@
               <button class="seg-btn race-tab active" data-race="nowinandroid" type="button">Android</button>
               <button class="seg-btn race-tab" data-race="jvm200" type="button">200m JVM</button>
               <button class="seg-btn race-tab" data-race="jvm120" type="button">120m JVM</button>
-              <button class="seg-btn race-tab" data-race="swiftpm" type="button">SwiftPM</button>
+              <button class="seg-btn race-tab" data-race="swiftpm" type="button">swift-syntax</button>
             </div>
           </div>
 
@@ -175,8 +175,8 @@
                 <text x="803" y="84" fill="#14161a" font-family="Inter, sans-serif" font-size="16" font-weight="700">GitHub Actions Runner</text>
                 <text x="803" y="110" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">Linux / macOS + v0.3.0 static CLI</text>
                 <text x="803" y="131" fill="#49505c" font-family="JetBrains Mono, monospace" font-size="11">HMAC + SHA-256 + atomic + symlinks</text>
-                <text x="803" y="155" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">549/551 Android · 0/428 Xcode</text>
-                <text x="803" y="176" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">25.8 s Android · 8.5× SwiftPM</text>
+                <text x="803" y="155" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">549/551 Android · 99.5% Lottie iOS</text>
+                <text x="803" y="176" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600">25.8 s Android · 35.0 s swift-syntax</text>
               </g>
 
               <!-- Edge Annotations -->
@@ -310,13 +310,13 @@
           <div class="chapter-list" role="tablist" aria-label="Video chapters">
             <button class="chapter-btn active" data-chapter="race" type="button">
               <div class="chapter-kicker">VIDEO 01 · TIMELINE &amp; FLOW</div>
-              <h3>Android &amp; SwiftPM Timelines</h3>
-              <p>Replays the calibrated <code>android/nowinandroid</code> (150.7 s → 25.8 s) and Apple Silicon SwiftPM (21.2 s → 2.5 s) races plus the architecture flow.</p>
+              <h3>Android &amp; Swift Timelines</h3>
+              <p>Replays live <code>android/nowinandroid</code> (150.7 s → 25.8 s) and <code>swiftlang/swift-syntax</code> (151.8 s → 35.0 s / 17.5 s) races plus architecture.</p>
             </button>
             <button class="chapter-btn" data-chapter="benchmarks" type="button">
               <div class="chapter-kicker">VIDEO 02 · LIVE RESULTS</div>
               <h3>Benchmark Explorer Across 5 Datasets</h3>
-              <p>Switches across <code>android/nowinandroid</code>, 200-module JVM, 120-module JVM, live <code>macos-latest</code> Xcode/SwiftPM, and CAS evolution.</p>
+              <p>Switches across <code>android/nowinandroid</code>, 200-module JVM, 120-module JVM, real-world <code>swift-syntax</code> / <code>lottie-ios</code> / <code>SwiftFormat</code>, and CAS evolution.</p>
             </button>
             <button class="chapter-btn" data-chapter="quickstart" type="button">
               <div class="chapter-kicker">VIDEO 03 · WORKFLOW &amp; CLI</div>
