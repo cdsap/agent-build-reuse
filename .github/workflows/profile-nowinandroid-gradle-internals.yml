@@ -119,6 +119,7 @@ jobs:
           mkdir -p /tmp/abr-profile/out
 
           fresh_checkout() {
+            cd /tmp
             rm -rf "$WS"
             git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$WS"
             cd "$WS"
