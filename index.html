@@ -20,10 +20,11 @@
   <header class="deck-chrome">
     <a class="chrome-brand" href="#top" data-slide-jump="0">agent-build-reuse</a>
     <div class="chrome-right">
+      <a class="chrome-link" href="#gradle-setup" data-slide-jump="7">Gradle Setup</a>
+      <a class="chrome-link" href="#quickstart" data-slide-jump="8">All Build Systems</a>
       <a class="chrome-link" href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.6.0" target="_blank" rel="noopener">v0.6.0</a>
-      <a class="chrome-link" href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/README.md" target="_blank" rel="noopener">Benchmarks</a>
       <a class="chrome-link" href="https://github.com/cdsap/agent-build-reuse" target="_blank" rel="noopener">GitHub ↗</a>
-      <span id="chrome-counter" class="chrome-counter mono">01 / 09</span>
+      <span id="chrome-counter" class="chrome-counter mono">01 / 10</span>
     </div>
   </header>
 
@@ -43,8 +44,9 @@
           </p>
           <div class="cover-actions">
             <button class="action-primary" type="button" data-slide-jump="1">Start presentation →</button>
-            <button class="action-ghost" type="button" data-slide-jump="3">Jump to benchmarks</button>
-            <button class="action-ghost" type="button" data-slide-jump="7">Quickstart</button>
+            <button class="action-ghost" type="button" data-slide-jump="7">Gradle Agent Setup</button>
+            <button class="action-ghost" type="button" data-slide-jump="8">All Build Systems</button>
+            <button class="action-ghost" type="button" data-slide-jump="3">Benchmarks</button>
           </div>
         </div>
 
@@ -485,29 +487,89 @@
       </div>
     </section>
 
-    <!-- SLIDE 08: QUICKSTART & LIVE LOGS -->
-    <section id="quickstart" class="slide" data-title="Quickstart">
+    <!-- SLIDE 08: GRADLE AGENT SETUP PLAYBOOK -->
+    <section id="gradle-setup" class="slide" data-title="Gradle Agent Setup">
       <div class="slide-inner">
         <div class="slide-head">
           <div>
-            <h2>Onboard in one command.</h2>
+            <h2>Set up a Gradle project for your coding agent.</h2>
             <p class="slide-sub">
-              Install via Homebrew or static <code>v0.6.0</code> binaries, run <code>init</code> and <code>doctor</code>, and attach the floating <code>@v0</code> Composite Actions.
+              Four steps from a fresh repo to <code>99.6% UP-TO-DATE</code> CI builds: install &amp; generate Ed25519 keys,
+              wire the coding agent (<code>AGENTS.md</code> + MCP), publish after a build, and restore fail-open in GitHub Actions.
             </p>
           </div>
-          <div class="tab-strip" role="tablist" aria-label="Quickstart steps">
-            <button class="tab-item qs-tab" data-qs="init" type="button">Init &amp; Doctor</button>
-            <button class="tab-item qs-tab" data-qs="gcp" type="button">GCP / AWS</button>
-            <button class="tab-item qs-tab" data-qs="agent" type="button">Agent Capture</button>
-            <button class="tab-item qs-tab active" data-qs="ci" type="button">GitHub CI</button>
-            <button class="tab-item qs-tab" data-qs="xcode" type="button">Xcode / SwiftPM</button>
+          <button class="inline-btn mono" type="button" data-slide-jump="8">Other build systems →</button>
+        </div>
+
+        <div class="setup-grid">
+          <div class="setup-rail" role="tablist" aria-label="Gradle setup steps">
+            <button class="setup-step active" data-gstep="keys" type="button">
+              <span class="setup-num mono">01 · ONCE PER REPO</span>
+              <h3>Install CLI, Keys &amp; Storage</h3>
+              <p>Install the static binary, run <code>keygen</code>, pick serverless <code>gs://</code> / <code>s3://</code> or Cloud Run, and run <code>doctor</code>.</p>
+            </button>
+            <button class="setup-step" data-gstep="agent" type="button">
+              <span class="setup-num mono">02 · CODING AGENT</span>
+              <h3>Wire <code>AGENTS.md</code> &amp; MCP Server</h3>
+              <p>Run <code>init</code> to generate instructions + hooks, register <code>agent-build-reuse mcp</code>, and align the workspace path.</p>
+            </button>
+            <button class="setup-step" data-gstep="capture" type="button">
+              <span class="setup-num mono">03 · PRODUCER LOOP</span>
+              <h3>Build, Commit &amp; Publish</h3>
+              <p>Agent runs <code>./gradlew</code>, commits, quiesces the daemon, packs 16 shards, signs with Ed25519, and binds <code>HEAD</code>.</p>
+            </button>
+            <button class="setup-step" data-gstep="ci" type="button">
+              <span class="setup-num mono">04 · GITHUB ACTIONS</span>
+              <h3>Restore Fail-Open in CI</h3>
+              <p>Stack <code>restore-checkpoint@v0</code> on top of <code>setup-gradle@v6</code> with zero CI secrets (public key only).</p>
+            </button>
           </div>
+
+          <div class="code-panel setup-code-panel">
+            <div class="code-head">
+              <span id="gstep-filename" class="mono">01-install-keys-storage.sh</span>
+              <button id="gstep-copy-btn" class="inline-btn mono" type="button">Copy</button>
+            </div>
+            <pre id="gstep-code" class="code-pre"></pre>
+            <div id="gstep-note" class="code-foot"></div>
+          </div>
+        </div>
+
+        <div class="env-strip mono">
+          <span><strong>Agent holds:</strong> <code>AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY</code> + bucket write / producer token</span>
+          <span><strong>CI holds (zero secrets):</strong> <code>vars.ABR_SIGNING_PUBLIC_KEY</code> + OIDC / read-only bucket</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 09: ALL BUILD SYSTEMS & LIVE LOGS -->
+    <section id="quickstart" class="slide" data-title="All Build Systems">
+      <div class="slide-inner">
+        <div class="slide-head bench-head">
+          <div>
+            <h2>Extend the same pattern to every build system.</h2>
+            <p class="slide-sub">
+              Every ecosystem follows the exact same loop: normalize source mtimes (when needed), build on the agent,
+              capture with <code>--auto-discover-*</code>, and restore fail-open in CI.
+            </p>
+          </div>
+        </div>
+
+        <div class="tab-strip bench-tabs-strip" role="tablist" aria-label="Build system examples">
+          <button class="tab-item qs-tab active" data-qs="ci" type="button">Gradle / Android</button>
+          <button class="tab-item qs-tab" data-qs="xcode" type="button">Xcode</button>
+          <button class="tab-item qs-tab" data-qs="swiftpm" type="button">SwiftPM</button>
+          <button class="tab-item qs-tab" data-qs="rust" type="button">Rust / Cargo</button>
+          <button class="tab-item qs-tab" data-qs="ninja" type="button">CMake / Ninja</button>
+          <button class="tab-item qs-tab" data-qs="go" type="button">Go</button>
+          <button class="tab-item qs-tab" data-qs="node" type="button">Node / TypeScript</button>
+          <button class="tab-item qs-tab" data-qs="init" type="button">Init / Doctor / GC</button>
         </div>
 
         <div class="qs-grid">
           <div class="code-panel">
             <div class="code-head">
-              <span id="qs-filename" class="mono">.github/workflows/ci.yml</span>
+              <span id="qs-filename" class="mono">gradle-agent-and-ci.yml</span>
               <button id="qs-copy-btn" class="inline-btn mono" type="button">Copy</button>
             </div>
             <pre id="qs-code" class="code-pre"></pre>
@@ -530,7 +592,7 @@
       </div>
     </section>
 
-    <!-- SLIDE 09: TRUST BOUNDARIES & CLOSING -->
+    <!-- SLIDE 10: TRUST BOUNDARIES & CLOSING -->
     <section id="guarantees" class="slide" data-title="Trust Boundaries">
       <div class="slide-inner closing-layout">
         <div class="slide-head">
@@ -593,7 +655,7 @@
   <nav class="presenter-dock" aria-label="Slide controls">
     <button id="prev-slide" class="dock-btn" type="button" title="Previous slide (←)">←</button>
     <button id="open-overview" class="dock-status mono" type="button" title="Slide overview (G)">
-      <span id="dock-index">01 / 09</span>
+      <span id="dock-index">01 / 10</span>
       <span class="dock-sep">·</span>
       <span id="dock-title">Overview</span>
     </button>
@@ -608,7 +670,7 @@
   <div id="overview-modal" class="overview-modal" hidden role="dialog" aria-modal="true" aria-label="Slide overview">
     <div class="overview-inner">
       <div class="overview-head">
-        <span class="mono">Slide Overview · Press 1–9 or click to jump · Esc to close</span>
+        <span class="mono">Slide Overview · Press 1–9, 0 or click to jump · Esc to close</span>
         <button id="close-overview" class="inline-btn mono" type="button">Close [Esc]</button>
       </div>
       <div id="overview-grid" class="overview-grid"></div>
