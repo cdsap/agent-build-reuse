@@ -14,7 +14,9 @@
   function setPipelineStage(stageKey) {
     const activeIds = STAGE_NODE_MAP[stageKey] || STAGE_NODE_MAP.agent;
     document.querySelectorAll(".stage-col").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.stage === stageKey);
+      const on = btn.dataset.stage === stageKey;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
     });
     document.querySelectorAll(".arch-node").forEach((node) => {
       node.classList.toggle("active", activeIds.includes(node.id));
@@ -33,8 +35,8 @@
       lanes: [
         {
           id: "abr",
-          title: "ABR Keyless OIDC Restore",
-          tag: "5.8× vs clean · -16.8% vs local",
+          title: "Restored agent build",
+          tag: "5.8× vs clean",
           tagCls: "tag-pine",
           cls: "abr",
           restoreSec: 3.02,
@@ -45,8 +47,8 @@
         },
         {
           id: "local",
-          title: "Warm setup-gradle@v6 Local Cache",
-          tag: "CI-to-CI · 317 FROM-CACHE",
+          title: "Warm local Gradle cache",
+          tag: "317 tasks from cache",
           tagCls: "tag-slate",
           cls: "local",
           restoreSec: 3.22,
@@ -57,8 +59,8 @@
         },
         {
           id: "http",
-          title: "Warm Remote GCS HttpBuildCache",
-          tag: "Remote · 317 FROM-CACHE",
+          title: "Warm remote Gradle cache",
+          tag: "317 tasks from cache",
           tagCls: "tag-ochre",
           cls: "http",
           restoreSec: 0,
@@ -69,7 +71,7 @@
         },
         {
           id: "clean",
-          title: "Clean CI (setup-gradle@v6)",
+          title: "Clean CI",
           tag: "Baseline",
           tagCls: "tag-rust",
           cls: "clean",
@@ -89,8 +91,8 @@
       lanes: [
         {
           id: "abr",
-          title: "ABR Sharded Archive (16 shards)",
-          tag: "-57.3% vs HTTP cache",
+          title: "Restored build, 16 pieces",
+          tag: "57% faster than the remote cache",
           tagCls: "tag-pine",
           cls: "abr",
           restoreSec: 1.97,
@@ -101,7 +103,7 @@
         },
         {
           id: "clean",
-          title: "Clean CI (setup-gradle@v6)",
+          title: "Clean CI",
           tag: "Baseline",
           tagCls: "tag-rust",
           cls: "clean",
@@ -113,8 +115,8 @@
         },
         {
           id: "http",
-          title: "Warm GCS HttpBuildCache",
-          tag: "202 FROM-CACHE",
+          title: "Warm remote Gradle cache",
+          tag: "202 tasks from cache",
           tagCls: "tag-ochre",
           cls: "http",
           restoreSec: 0,
@@ -133,8 +135,8 @@
       lanes: [
         {
           id: "abr",
-          title: "ABR Sharded Archive (16 shards)",
-          tag: "0.92s restore · -38.7% vs cache",
+          title: "Restored build, 16 pieces",
+          tag: "0.92s restore · 39% faster than cache",
           tagCls: "tag-pine",
           cls: "abr",
           restoreSec: 0.92,
@@ -145,8 +147,8 @@
         },
         {
           id: "http",
-          title: "Warm GCS HttpBuildCache",
-          tag: "122 FROM-CACHE",
+          title: "Warm remote Gradle cache",
+          tag: "122 tasks from cache",
           tagCls: "tag-ochre",
           cls: "http",
           restoreSec: 0,
@@ -157,7 +159,7 @@
         },
         {
           id: "clean",
-          title: "Clean CI (setup-gradle@v6)",
+          title: "Clean CI",
           tag: "Baseline",
           tagCls: "tag-rust",
           cls: "clean",
@@ -178,8 +180,8 @@
       lanes: [
         {
           id: "abr-pr",
-          title: "ABR +1 Swift Edit (ANCESTOR_FALLBACK)",
-          tag: "8.7× faster · 7 / 237 compiles",
+          title: "Restored build, plus one Swift edit",
+          tag: "8.7× faster · 7 of 237 compiled",
           tagCls: "tag-pine",
           cls: "abr",
           restoreSec: 8.08,
@@ -190,8 +192,8 @@
         },
         {
           id: "abr",
-          title: "ABR Exact-Commit Restore (llbuild)",
-          tag: "4.3× faster · 3 / 237 compiles",
+          title: "Restored build, same commit",
+          tag: "4.3× faster · 3 of 237 compiled",
           tagCls: "tag-pine",
           cls: "abr",
           restoreSec: 11.28,
@@ -202,7 +204,7 @@
         },
         {
           id: "naive",
-          title: "Naive Cache (tar / actions/cache, no mtime norm)",
+          title: "Plain cache restore",
           tag: "0% saved · 240 compiles",
           tagCls: "tag-ochre",
           cls: "http",
@@ -214,7 +216,7 @@
         },
         {
           id: "clean",
-          title: "Clean CI (fresh macos-latest VM)",
+          title: "Clean CI",
           tag: "Baseline",
           tagCls: "tag-rust",
           cls: "clean",
@@ -269,19 +271,23 @@
     if (raceRaf) cancelAnimationFrame(raceRaf);
     currentRaceKey = key || currentRaceKey;
     document.querySelectorAll(".race-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.race === currentRaceKey);
+      const on = btn.dataset.race === currentRaceKey;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
     });
     buildRaceMarkup(currentRaceKey);
     const ds = RACE_DATASETS[currentRaceKey];
     const startTs = performance.now();
     const maxSec = Math.max(...ds.lanes.map((l) => l.totalSec));
+    const motionScale = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 100000 : ds.speedupFactor;
     const playhead = document.getElementById("tw-playhead");
     const playheadLabel = document.getElementById("tw-playhead-label");
 
     function tick(now) {
-      const simSec = Math.min(maxSec, ((now - startTs) / 1000) * ds.speedupFactor);
+      const simSec = Math.min(maxSec, ((now - startTs) / 1000) * motionScale);
       const headPct = Math.min(100, (simSec / ds.axisMax) * 100);
       if (playhead) playhead.style.left = `${headPct.toFixed(2)}%`;
+      document.querySelector(".timeline-shell")?.style.setProperty("--playhead", `${headPct.toFixed(2)}%`);
       if (playheadLabel) playheadLabel.textContent = `${simSec.toFixed(1)}s`;
 
       ds.lanes.forEach((l) => {
@@ -344,8 +350,8 @@
         { label: "ABR Exact Restore (exact commit)", ex: 2, fc: 0, utd: 549 }
       ],
       prNote: {
-        label: "Separate Workload · PR Merge + 1 Kotlin Edit (Apples-to-Apples)",
-        desc: "Mutates <code>SettingsViewModel.kt</code> on a synthetic GitHub PR merge commit. <strong>ABR</strong> (<code>ANCESTOR_FALLBACK</code>) finishes in <strong>50.6 s</strong> (<code>19 EX / 532 UTD</code>) vs <strong>59.1 s</strong> (<code>4.11 s</code> GH Cache restore + <code>55.0 s</code> Gradle, <code>244 EX / 307 FC</code>) with <code>setup-gradle@v6</code> local build cache (<a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49445692942\" target=\"_blank\" rel=\"noopener\">Run #49445692942 ↗</a>).",
+        label: "After one Kotlin edit on a pull request",
+        desc: "One file changed (<code>SettingsViewModel.kt</code>). Restore plus the build finished in <strong>50.6 s</strong> (19 tasks ran, 532 were already up to date) compared with <strong>59.1 s</strong> using the setup-gradle local cache (<a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49445692942\" target=\"_blank\" rel=\"noopener\">Run #49445692942</a>).",
         stats: [
           { val: "50.6 s", sub: "ABR vs 59.1 s local (-14.5%)" },
           { val: "3.73 s", sub: "WAN restore" },
@@ -353,8 +359,8 @@
         ]
       },
       facts: [
-        "<strong>Why ABR beats BOTH Remote HTTP Cache (-25.0%) and Local setup-gradle Cache (-16.8%):</strong> Both caches hit the exact same <strong>317/551</strong> cacheable tasks and still execute <strong>234 non-cacheable Android tasks</strong> (resource merging, DEX, JAR packaging). ABR turns <strong>549 / 551 (99.6%) UP-TO-DATE</strong>.",
-        "<strong>Only 2 tasks ran on exact commit:</strong> <code>:app:validateSigningDemoDebug</code> and <code>:app:packageDemoDebug</code> (signing with the runner's fresh <code>debug.keystore</code>).",
+        "Gradle’s own cache still ran <strong>234 of 551</strong> tasks it does not store, including resource merging, DEX, and packaging. Restoring the agent build left <strong>549 of 551 (99.6%)</strong> tasks up to date. That is 25% faster than the remote cache and 16.8% faster than the local one.",
+        "Two tasks still ran: <code>:app:validateSigningDemoDebug</code> and <code>:app:packageDemoDebug</code>, because the CI runner has its own debug keystore.",
         "<strong>Direct GCS V4 Signed URL offload:</strong> The <strong>71.4 MiB</strong> <code>:app/build</code> shard bypassed Cloud Run on upload and download (<code>directUploadUrls=1</code>, <code>directRedirects=1</code>) in <strong>3.02 s</strong>.",
         "<strong>Smaller footprint &amp; external agent reach:</strong> <strong>84.9 MiB</strong> in GCS vs <strong>107.95 MiB</strong> (GCS HTTP cache) and <strong>207 MB</strong> (2,300 entries in GitHub Actions Cache, CI-to-CI only; <a href=\"https://github.com/cdsap/agent-build-reuse/actions/runs/49445692942\" target=\"_blank\" rel=\"noopener\">Run #49445692942</a>)."
       ]
@@ -584,7 +590,9 @@
   function renderBenchmark(key) {
     const data = BENCHMARKS[key] || BENCHMARKS.nowinandroid;
     document.querySelectorAll(".bench-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.bench === key);
+      const on = btn.dataset.bench === key;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
     });
     const titleEl = document.getElementById("bench-title");
     const subEl = document.getElementById("bench-sub");
@@ -594,7 +602,7 @@
     const factsEl = document.getElementById("bench-facts");
     const hasOutcomes = data.tasks.length > 0;
     document.getElementById("bench-outcome-title").textContent = hasOutcomes
-      ? "Task Outcome Breakdown" : "Measurement Notes";
+      ? "What the tasks did" : "Notes";
     document.getElementById("bench-outcome-description").hidden = !hasOutcomes;
     document.getElementById("bench-outcome-legend").hidden = !hasOutcomes;
 
@@ -602,7 +610,7 @@
     if (subEl) subEl.textContent = data.subtitle;
     if (runLink) {
       runLink.href = data.runUrl;
-      runLink.textContent = `Live Run #${data.runId} ↗`;
+      runLink.textContent = `Open run ${data.runId}`;
     }
 
     if (barsEl) {
@@ -702,26 +710,28 @@
       src: "videos/build-race-nowinandroid.webm",
       poster: "videos/build-race-nowinandroid.png",
       urlLabel: "shot-scraper · videos/build-race-nowinandroid.webm",
-      desc: "Live android/nowinandroid (150.7 s → 25.8 s) and Apple Silicon SwiftPM (21.2 s → 2.5 s) timelines plus architecture flow."
+      desc: "Now in Android drops from 150.7s to 25.8s. The clip also shows the Swift timeline and the path from agent to CI."
     },
     benchmarks: {
       src: "videos/benchmark-explorer.webm",
       poster: "videos/benchmark-explorer.png",
       urlLabel: "shot-scraper · videos/benchmark-explorer.webm",
-      desc: "Interactive comparison across android/nowinandroid, 200-module JVM, 120-module JVM, live macos-latest Xcode/SwiftPM, and CAS evolution."
+      desc: "Android, large JVM builds, Xcode and Swift, Rust against sccache, C++ against ccache, and compression."
     },
     quickstart: {
       src: "videos/quickstart-workflow.webm",
       poster: "videos/quickstart-workflow.png",
       urlLabel: "shot-scraper · videos/quickstart-workflow.webm",
-      desc: "One-command init, serverless gs:///s3:// backends, Gradle OIDC restore, and verified macos-latest Xcode/SwiftPM logs."
+      desc: "Install, a GCS or S3 bucket, the GitHub Actions restore, and an Xcode log."
     }
   };
 
   function selectChapter(key) {
     const ch = CHAPTERS[key] || CHAPTERS.race;
     document.querySelectorAll(".chapter-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.chapter === key);
+      const on = btn.dataset.chapter === key;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
     });
     const video = document.getElementById("theater-video");
     const source = document.getElementById("theater-source");
@@ -746,7 +756,7 @@
   const GRADLE_SETUP_STEPS = {
     keys: {
       filename: "01-install-keys-and-storage.sh",
-      note: "<strong>Zero CI secrets:</strong> keep <code>ed25519-priv:</code> only on the coding agent. Store <code>ed25519-pub:</code> in GitHub repository variable <code>vars.ABR_SIGNING_PUBLIC_KEY</code>.",
+      note: "Keep the private key on the agent. Put the public key in the GitHub variable <code>ABR_SIGNING_PUBLIC_KEY</code>. CI does not need the private key.",
       code: `# 1. Install the static CLI (macOS / Linux via Homebrew, or grab v0.6.0 Windows/Linux/macOS binary)
 brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
 brew install agent-build-reuse
@@ -767,7 +777,7 @@ agent-build-reuse doctor --remote "$ABR_SERVER_URL"`
     },
     agent: {
       filename: "02-wire-coding-agent.sh + mcp.json",
-      note: "<strong>Pro tip:</strong> check out the repo at the <strong>same path</strong> on both agent and CI (e.g. <code>/tmp/abr-workspace/app</code>) so Gradle <code>.gradle</code> execution history unlocks <code>99.6% UP-TO-DATE</code>.",
+      note: "Check the repo out at the same path on the agent and in CI, for example <code>/tmp/abr-workspace/app</code>. Gradle can then reuse execution history. On Now in Android that left 99.6% of tasks up to date.",
       code: `# 1. Auto-detect Gradle/Android wrapper & scaffold AGENTS.md, CI workflow, and Git hooks
 cd /tmp/abr-workspace/app
 agent-build-reuse init \\
@@ -795,7 +805,7 @@ export AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY="ed25519-priv:..."
     },
     capture: {
       filename: "03-agent-build-and-publish.sh",
-      note: "<strong>How it works:</strong> <code>--quiesce</code> flushes Gradle's daemon before packing; <code>--auto-discover-gradle</code> finds all modules + <code>build-logic</code> + history; <code>--bundle-shards 16</code> balances parallel transfer.",
+      note: "<code>--quiesce</code> stops the Gradle daemon before packing. <code>--auto-discover-gradle</code> finds every module. <code>--bundle-shards 16</code> splits the upload so the pieces transfer in parallel.",
       code: `# Run inside the coding agent workspace (/tmp/abr-workspace/app)
 agent-build-reuse session start
 
@@ -821,7 +831,7 @@ git push origin HEAD`
     },
     ci: {
       filename: ".github/workflows/ci.yml",
-      note: "<strong>Fail-open guarantee:</strong> if no checkpoint exists, signature fails, or JDK/Gradle differs, <code>restore-checkpoint@v0</code> logs a <code>$GITHUB_STEP_SUMMARY</code> card and Gradle runs normally.",
+      note: "If there is no checkpoint, the signature does not match, or the JDK or Gradle version differs, the action writes a note on the job summary and Gradle runs normally.",
       code: `jobs:
   build:
     runs-on: ubuntu-latest
@@ -854,7 +864,9 @@ git push origin HEAD`
   function selectGradleStep(key) {
     const step = GRADLE_SETUP_STEPS[key] || GRADLE_SETUP_STEPS.keys;
     document.querySelectorAll(".setup-step").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.gstep === key);
+      const on = btn.dataset.gstep === key;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
     });
     const fn = document.getElementById("gstep-filename");
     const code = document.getElementById("gstep-code");
@@ -1045,7 +1057,9 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
   function selectQuickstartTab(key) {
     const item = QUICKSTART_TABS[key] || QUICKSTART_TABS.ci;
     document.querySelectorAll(".qs-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.qs === key);
+      const on = btn.dataset.qs === key;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
     });
     const fn = document.getElementById("qs-filename");
     const code = document.getElementById("qs-code");
@@ -1117,7 +1131,9 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     termTimers = [];
     const lines = TERMINAL_SCENES[sceneKey] || TERMINAL_SCENES.restore;
     document.querySelectorAll(".log-tab").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.term === sceneKey);
+      const on = btn.dataset.term === sceneKey;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
     });
     const body = document.getElementById("term-body");
     if (!body) return;
@@ -1134,56 +1150,23 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // 6. Keynote Presentation Mode Controller
-  // ---------------------------------------------------------------------------
-  let slides = [];
-  let currentSlide = 0;
-  let timelineAutoPlayed = false;
+  const SECTION_ORDER = ["top", "timeline", "architecture", "benchmarks", "results", "ecosystems", "walkthroughs", "gradle-setup", "quickstart", "guarantees"];
 
-  function pad2(n) {
-    return String(n).padStart(2, "0");
-  }
-
-  function updateSlideChrome(idx) {
-    if (!slides.length) return;
-    currentSlide = Math.max(0, Math.min(slides.length - 1, idx));
-    const total = slides.length;
-    const label = `${pad2(currentSlide + 1)} / ${pad2(total)}`;
-    const title = slides[currentSlide].dataset.title || `Slide ${currentSlide + 1}`;
-    const pct = ((currentSlide + 1) / total) * 100;
-
-    const progress = document.getElementById("progress-fill");
-    const counter = document.getElementById("chrome-counter");
-    const dockIdx = document.getElementById("dock-index");
-    const dockTitle = document.getElementById("dock-title");
-    if (progress) progress.style.width = `${pct.toFixed(2)}%`;
-    if (counter) counter.textContent = label;
-    if (dockIdx) dockIdx.textContent = label;
-    if (dockTitle) dockTitle.textContent = title;
-
-    document.querySelectorAll(".overview-card").forEach((card, i) => {
-      card.classList.toggle("active", i === currentSlide);
-    });
-
-    if (slides[currentSlide].id === "timeline" && !timelineAutoPlayed) {
-      timelineAutoPlayed = true;
-      startRace(currentRaceKey);
-    }
-  }
-
-  function goToSlide(idx, instant = false) {
-    if (!slides.length) return;
-    const targetIdx = Math.max(0, Math.min(slides.length - 1, idx));
-    updateSlideChrome(targetIdx);
-    slides[targetIdx].scrollIntoView({ behavior: instant ? "instant" : "smooth", block: "start" });
+  function goToSlide(idx) {
+    const id = SECTION_ORDER[idx];
+    if (!id) return;
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   function setTheme(theme) {
     const next = theme === "dark" ? "dark" : "light";
     document.documentElement.dataset.theme = next;
+    const toggle = document.getElementById("toggle-theme");
+    if (toggle) toggle.textContent = next === "dark" ? "Light mode" : "Dark mode";
+    const themeColor = document.querySelector('meta[name="theme-color"]');
+    if (themeColor) themeColor.setAttribute("content", next === "dark" ? "#101114" : "#ffffff");
     try {
-      localStorage.setItem("abr-presentation-theme", next);
+      localStorage.setItem("abr-site-theme", next);
     } catch (_) {}
   }
 
@@ -1192,151 +1175,52 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     setTheme(cur === "dark" ? "light" : "dark");
   }
 
-  function toggleOverview(force) {
-    const modal = document.getElementById("overview-modal");
-    if (!modal) return;
-    const show = typeof force === "boolean" ? force : modal.hidden;
-    modal.hidden = !show;
-  }
-
-  function toggleFullscreen() {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
-  }
-
-  function buildOverviewGrid() {
-    const grid = document.getElementById("overview-grid");
-    if (!grid) return;
-    grid.innerHTML = slides
-      .map((slide, i) => {
-        const heading = slide.querySelector("h1, h2")?.textContent?.trim() || slide.dataset.title || "";
-        const title = slide.dataset.title || `Slide ${i + 1}`;
-        return `
-          <button class="overview-card ${i === currentSlide ? "active" : ""}" type="button" data-overview-jump="${i}">
-            <div class="overview-num">${pad2(i + 1)} / ${pad2(slides.length)} · ${title}</div>
-            <h4>${heading}</h4>
-          </button>
-        `;
-      })
-      .join("");
-    grid.querySelectorAll("[data-overview-jump]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        toggleOverview(false);
-        goToSlide(Number(btn.dataset.overviewJump));
-      });
+  function copyText(text, button) {
+    if (!navigator.clipboard || !text) return;
+    const previous = button.textContent;
+    navigator.clipboard.writeText(text).then(() => {
+      button.textContent = "Copied";
+      setTimeout(() => {
+        button.textContent = previous;
+      }, 1400);
     });
   }
 
-  function initPresentationMode() {
-    slides = Array.from(document.querySelectorAll(".slide"));
+  document.addEventListener("DOMContentLoaded", () => {
     try {
-      const saved = localStorage.getItem("abr-presentation-theme");
+      const saved = localStorage.getItem("abr-site-theme") || localStorage.getItem("abr-presentation-theme");
       if (saved === "dark" || saved === "light") setTheme(saved);
     } catch (_) {}
 
-    buildOverviewGrid();
-    updateSlideChrome(0);
+    document.getElementById("toggle-theme")?.addEventListener("click", () => toggleTheme());
 
-    if ("IntersectionObserver" in window) {
-      const observer = new IntersectionObserver(
-        (entries) => {
-          let best = null;
-          entries.forEach((entry) => {
-            if (entry.isIntersecting && (!best || entry.intersectionRatio > best.intersectionRatio)) {
-              best = entry;
-            }
-          });
-          if (best) {
-            const idx = slides.indexOf(best.target);
-            if (idx >= 0) updateSlideChrome(idx);
-          }
-        },
-        { threshold: [0.35, 0.6] }
-      );
-      slides.forEach((s) => observer.observe(s));
+    const navToggle = document.getElementById("nav-toggle");
+    const nav = document.getElementById("site-nav");
+    if (navToggle && nav) {
+      navToggle.addEventListener("click", () => {
+        const open = nav.classList.toggle("is-open");
+        navToggle.setAttribute("aria-expanded", String(open));
+        navToggle.textContent = open ? "Close" : "Menu";
+      });
+      nav.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => {
+          nav.classList.remove("is-open");
+          navToggle.setAttribute("aria-expanded", "false");
+          navToggle.textContent = "Menu";
+        });
+      });
     }
 
-    document.querySelectorAll("[data-slide-jump]").forEach((el) => {
-      el.addEventListener("click", (e) => {
-        e.preventDefault();
-        goToSlide(Number(el.dataset.slideJump));
+    document.getElementById("install-copy")?.addEventListener("click", (event) => {
+      copyText(document.getElementById("install-cmd")?.textContent?.trim() || "", event.currentTarget);
+    });
+
+    document.querySelectorAll("[data-bench-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        renderBenchmark(btn.dataset.benchJump);
+        document.getElementById("benchmarks")?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
     });
-
-    document.getElementById("prev-slide")?.addEventListener("click", () => goToSlide(currentSlide - 1));
-    document.getElementById("next-slide")?.addEventListener("click", () => goToSlide(currentSlide + 1));
-    document.getElementById("open-overview")?.addEventListener("click", () => toggleOverview());
-    document.getElementById("toggle-grid")?.addEventListener("click", () => toggleOverview());
-    document.getElementById("close-overview")?.addEventListener("click", () => toggleOverview(false));
-    document.getElementById("toggle-theme")?.addEventListener("click", () => toggleTheme());
-    document.getElementById("toggle-fullscreen")?.addEventListener("click", () => toggleFullscreen());
-
-    document.addEventListener("keydown", (e) => {
-      const tag = (e.target && e.target.tagName) || "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-
-      const modal = document.getElementById("overview-modal");
-      const modalOpen = modal && !modal.hidden;
-
-      if (e.key === "Escape" && modalOpen) {
-        e.preventDefault();
-        toggleOverview(false);
-        return;
-      }
-      if (e.key === "g" || e.key === "G") {
-        e.preventDefault();
-        toggleOverview();
-        return;
-      }
-      if (e.key === "t" || e.key === "T") {
-        e.preventDefault();
-        toggleTheme();
-        return;
-      }
-      if (e.key === "f" || e.key === "F") {
-        e.preventDefault();
-        toggleFullscreen();
-        return;
-      }
-      if (/^[0-9]$/.test(e.key)) {
-        const idx = e.key === "0" ? 9 : Number(e.key) - 1;
-        if (idx < slides.length) {
-          e.preventDefault();
-          toggleOverview(false);
-          goToSlide(idx);
-        }
-        return;
-      }
-      if (modalOpen) return;
-
-      if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "PageDown") {
-        e.preventDefault();
-        goToSlide(currentSlide + 1);
-      } else if (e.key === " " && tag !== "BUTTON" && tag !== "A") {
-        e.preventDefault();
-        goToSlide(currentSlide + 1);
-      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "PageUp") {
-        e.preventDefault();
-        goToSlide(currentSlide - 1);
-      } else if (e.key === "Home") {
-        e.preventDefault();
-        goToSlide(0);
-      } else if (e.key === "End") {
-        e.preventDefault();
-        goToSlide(slides.length - 1);
-      }
-    });
-  }
-
-  // ---------------------------------------------------------------------------
-  // 7. Wire up interactions
-  // ---------------------------------------------------------------------------
-  document.addEventListener("DOMContentLoaded", () => {
-    initPresentationMode();
     document.querySelectorAll(".stage-col").forEach((btn) => {
       btn.addEventListener("click", () => setPipelineStage(btn.dataset.stage));
     });
@@ -1359,13 +1243,7 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     const gstepCopyBtn = document.getElementById("gstep-copy-btn");
     if (gstepCopyBtn) {
       gstepCopyBtn.addEventListener("click", () => {
-        const text = document.getElementById("gstep-code")?.textContent || "";
-        if (navigator.clipboard) {
-          navigator.clipboard.writeText(text).then(() => {
-            gstepCopyBtn.textContent = "Copied";
-            setTimeout(() => (gstepCopyBtn.textContent = "Copy"), 1400);
-          });
-        }
+        copyText(document.getElementById("gstep-code")?.textContent || "", gstepCopyBtn);
       });
     }
     document.querySelectorAll(".qs-tab").forEach((btn) => {
@@ -1377,13 +1255,7 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     const copyBtn = document.getElementById("qs-copy-btn");
     if (copyBtn) {
       copyBtn.addEventListener("click", () => {
-        const text = document.getElementById("qs-code")?.textContent || "";
-        if (navigator.clipboard) {
-          navigator.clipboard.writeText(text).then(() => {
-            copyBtn.textContent = "Copied";
-            setTimeout(() => (copyBtn.textContent = "Copy"), 1400);
-          });
-        }
+        copyText(document.getElementById("qs-code")?.textContent || "", copyBtn);
       });
     }
 
@@ -1397,7 +1269,6 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     window.abrDemo = {
       goToSlide,
       toggleTheme,
-      toggleOverview,
       setPipelineStage,
       startRace,
       renderBenchmark,
