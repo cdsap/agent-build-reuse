@@ -7,16 +7,18 @@ viewport:
 cursor:
   visible: true
   clicks: true
-  color: "#0f766e"
+  color: "#0052ff"
 wait_for: "#timeline"
 wait: 0.9
 scenes:
-  - name: Hero & Live android/nowinandroid Timeline
+  - name: Cover & Live android/nowinandroid Timeline
     do:
+      - pause: 1.4
+      - scroll: { to: "#timeline", duration: 0.7 }
       - click: "#race-replay-btn"
       - pause: 2.0
       - screenshot: site/videos/build-race-nowinandroid.png
-      - pause: 4.5
+      - pause: 4.0
   - name: Switch Timeline to Apple Silicon SwiftPM
     do:
       - click: "button.race-tab[data-race='swiftpm']"

@@ -7,7 +7,7 @@ viewport:
 cursor:
   visible: true
   clicks: true
-  color: "#0f766e"
+  color: "#0052ff"
 wait_for: "#quickstart"
 wait: 0.7
 scenes:

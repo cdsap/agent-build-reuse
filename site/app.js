@@ -247,7 +247,7 @@
           <div class="tw-lane-head">
             <div class="tw-lane-name">
               <span>${l.title}</span>
-              <span class="tag ${l.tagCls}">${l.tag}</span>
+              <span class="tw-lane-tag ${l.winner ? "is-win" : ""}">${l.tag}</span>
             </div>
             <span class="tw-lane-time" id="tw-time-${l.id}">0.0 s</span>
           </div>
@@ -745,41 +745,36 @@
   // ---------------------------------------------------------------------------
   const QUICKSTART_TABS = {
     init: {
-      filename: "install-and-init.sh",
-      code: `# Install via Homebrew (macOS & Linux)
+      filename: "install-init-doctor.sh",
+      code: `# Install via Homebrew (macOS & Linux) or download v0.6.0 Windows/Linux/macOS static binary
 brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
 brew install agent-build-reuse
 
-# Auto-detect Gradle, Android, Xcode, SwiftPM, or Rust (Cargo.toml) & scaffold CI + AGENTS.md
-# Works with serverless gs:// or s3:// buckets (zero Cloud Run server needed!)
+# Generate zero-secret Ed25519 keypair (producer holds priv key, CI only holds pub key)
+agent-build-reuse keygen
+
+# Auto-detect Gradle, Xcode, SwiftPM, Rust, CMake/Ninja, Go, or Node/TS & scaffold CI + AGENTS.md
 agent-build-reuse init \\
   --remote gs://your-abr-bucket/cache \\
-  --write-ci \\
-  --write-agent-guide \\
-  --install-hooks
+  --write-ci --write-agent-guide --install-hooks
 
-# Or target AWS S3 / R2 / MinIO (pure-Go SigV4, zero SDK deps):
-agent-build-reuse init --remote s3://your-abr-bucket/cache --write-ci --write-agent-guide`
+# Verify toolchain, Git HEAD, signing mode, and remote store connectivity in one check
+agent-build-reuse doctor --remote gs://your-abr-bucket/cache`
     },
     gcp: {
-      filename: "deploy-ephemeral-gcp.sh",
-      code: `# 1. Provision scale-to-zero Cloud Run v2 + GCS bucket + Secret Manager + IAM :signBlob
+      filename: "deploy-and-gc.sh",
+      code: `# GCP: Provision scale-to-zero Cloud Run v2 + GCS bucket + IAM :signBlob
 ./scripts/deploy-gcp.sh \\
   --project your-gcp-project \\
-  --repo your-org/your-android-repo \\
-  --env ci-prod \\
-  --region us-central1 \\
-  --oidc
+  --repo your-org/your-repo \\
+  --env ci-prod --region us-central1 --oidc
 
-# Direct GCS V4 Signed GET/PUT offload (>= 4 MiB) is enabled by default,
-# bypassing Cloud Run's 32 MiB HTTP/1.1 request/response cap on Android builds.
+# AWS: Provision serverless S3 bucket + lifecycle TTL + GitHub OIDC IAM role
+terraform -chdir=infra/terraform/aws init
+terraform -chdir=infra/terraform/aws apply
 
-# 2. Tear down cleanly with zero orphaned buckets or services:
-./scripts/teardown-gcp.sh \\
-  --project your-gcp-project \\
-  --repo your-org/your-android-repo \\
-  --env ci-prod \\
-  --region us-central1`
+# Serverless garbage collection across local, gs://, or s3:// stores
+agent-build-reuse gc --remote gs://your-abr-bucket/cache --older-than 7d --dry-run`
     },
     agent: {
       filename: "remote-agent-capture.sh",
@@ -958,9 +953,208 @@ agent-build-reuse project-state capture \\
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Wire up interactions
+  // 6. Keynote Presentation Mode Controller
+  // ---------------------------------------------------------------------------
+  let slides = [];
+  let currentSlide = 0;
+  let timelineAutoPlayed = false;
+
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  function updateSlideChrome(idx) {
+    if (!slides.length) return;
+    currentSlide = Math.max(0, Math.min(slides.length - 1, idx));
+    const total = slides.length;
+    const label = `${pad2(currentSlide + 1)} / ${pad2(total)}`;
+    const title = slides[currentSlide].dataset.title || `Slide ${currentSlide + 1}`;
+    const pct = ((currentSlide + 1) / total) * 100;
+
+    const progress = document.getElementById("progress-fill");
+    const counter = document.getElementById("chrome-counter");
+    const dockIdx = document.getElementById("dock-index");
+    const dockTitle = document.getElementById("dock-title");
+    if (progress) progress.style.width = `${pct.toFixed(2)}%`;
+    if (counter) counter.textContent = label;
+    if (dockIdx) dockIdx.textContent = label;
+    if (dockTitle) dockTitle.textContent = title;
+
+    document.querySelectorAll(".overview-card").forEach((card, i) => {
+      card.classList.toggle("active", i === currentSlide);
+    });
+
+    if (slides[currentSlide].id === "timeline" && !timelineAutoPlayed) {
+      timelineAutoPlayed = true;
+      startRace(currentRaceKey);
+    }
+  }
+
+  function goToSlide(idx, instant = false) {
+    if (!slides.length) return;
+    const targetIdx = Math.max(0, Math.min(slides.length - 1, idx));
+    updateSlideChrome(targetIdx);
+    slides[targetIdx].scrollIntoView({ behavior: instant ? "instant" : "smooth", block: "start" });
+  }
+
+  function setTheme(theme) {
+    const next = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("abr-presentation-theme", next);
+    } catch (_) {}
+  }
+
+  function toggleTheme() {
+    const cur = document.documentElement.dataset.theme || "light";
+    setTheme(cur === "dark" ? "light" : "dark");
+  }
+
+  function toggleOverview(force) {
+    const modal = document.getElementById("overview-modal");
+    if (!modal) return;
+    const show = typeof force === "boolean" ? force : modal.hidden;
+    modal.hidden = !show;
+  }
+
+  function toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }
+
+  function buildOverviewGrid() {
+    const grid = document.getElementById("overview-grid");
+    if (!grid) return;
+    grid.innerHTML = slides
+      .map((slide, i) => {
+        const heading = slide.querySelector("h1, h2")?.textContent?.trim() || slide.dataset.title || "";
+        const title = slide.dataset.title || `Slide ${i + 1}`;
+        return `
+          <button class="overview-card ${i === currentSlide ? "active" : ""}" type="button" data-overview-jump="${i}">
+            <div class="overview-num">${pad2(i + 1)} / ${pad2(slides.length)} · ${title}</div>
+            <h4>${heading}</h4>
+          </button>
+        `;
+      })
+      .join("");
+    grid.querySelectorAll("[data-overview-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        toggleOverview(false);
+        goToSlide(Number(btn.dataset.overviewJump));
+      });
+    });
+  }
+
+  function initPresentationMode() {
+    slides = Array.from(document.querySelectorAll(".slide"));
+    try {
+      const saved = localStorage.getItem("abr-presentation-theme");
+      if (saved === "dark" || saved === "light") setTheme(saved);
+    } catch (_) {}
+
+    buildOverviewGrid();
+    updateSlideChrome(0);
+
+    if ("IntersectionObserver" in window) {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          let best = null;
+          entries.forEach((entry) => {
+            if (entry.isIntersecting && (!best || entry.intersectionRatio > best.intersectionRatio)) {
+              best = entry;
+            }
+          });
+          if (best) {
+            const idx = slides.indexOf(best.target);
+            if (idx >= 0) updateSlideChrome(idx);
+          }
+        },
+        { threshold: [0.35, 0.6] }
+      );
+      slides.forEach((s) => observer.observe(s));
+    }
+
+    document.querySelectorAll("[data-slide-jump]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        goToSlide(Number(el.dataset.slideJump));
+      });
+    });
+
+    document.getElementById("prev-slide")?.addEventListener("click", () => goToSlide(currentSlide - 1));
+    document.getElementById("next-slide")?.addEventListener("click", () => goToSlide(currentSlide + 1));
+    document.getElementById("open-overview")?.addEventListener("click", () => toggleOverview());
+    document.getElementById("toggle-grid")?.addEventListener("click", () => toggleOverview());
+    document.getElementById("close-overview")?.addEventListener("click", () => toggleOverview(false));
+    document.getElementById("toggle-theme")?.addEventListener("click", () => toggleTheme());
+    document.getElementById("toggle-fullscreen")?.addEventListener("click", () => toggleFullscreen());
+
+    document.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const modal = document.getElementById("overview-modal");
+      const modalOpen = modal && !modal.hidden;
+
+      if (e.key === "Escape" && modalOpen) {
+        e.preventDefault();
+        toggleOverview(false);
+        return;
+      }
+      if (e.key === "g" || e.key === "G") {
+        e.preventDefault();
+        toggleOverview();
+        return;
+      }
+      if (e.key === "t" || e.key === "T") {
+        e.preventDefault();
+        toggleTheme();
+        return;
+      }
+      if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        toggleFullscreen();
+        return;
+      }
+      if (/^[1-9]$/.test(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (idx < slides.length) {
+          e.preventDefault();
+          toggleOverview(false);
+          goToSlide(idx);
+        }
+        return;
+      }
+      if (modalOpen) return;
+
+      if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "PageDown") {
+        e.preventDefault();
+        goToSlide(currentSlide + 1);
+      } else if (e.key === " " && tag !== "BUTTON" && tag !== "A") {
+        e.preventDefault();
+        goToSlide(currentSlide + 1);
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "PageUp") {
+        e.preventDefault();
+        goToSlide(currentSlide - 1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        goToSlide(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        goToSlide(slides.length - 1);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 7. Wire up interactions
   // ---------------------------------------------------------------------------
   document.addEventListener("DOMContentLoaded", () => {
+    initPresentationMode();
     document.querySelectorAll(".stage-col").forEach((btn) => {
       btn.addEventListener("click", () => setPipelineStage(btn.dataset.stage));
     });
@@ -1003,6 +1197,9 @@ agent-build-reuse project-state capture \\
     playTerminal("restore");
 
     window.abrDemo = {
+      goToSlide,
+      toggleTheme,
+      toggleOverview,
       setPipelineStage,
       startRace,
       renderBenchmark,
