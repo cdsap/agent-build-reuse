@@ -1,0 +1,254 @@
+name: Profile Gradle 9.7.1 Internals (android/nowinandroid)
+
+on:
+  workflow_dispatch:
+    inputs:
+      nia_ref:
+        description: "Pinned commit SHA in android/nowinandroid"
+        required: false
+        default: "2982e63cb691ad49cd009aab43dc206fee6699c2"
+      tasks:
+        description: "Gradle tasks to profile"
+        required: false
+        default: ":app:assembleDemoDebug"
+
+permissions:
+  contents: read
+
+jobs:
+  profile-gradle-internals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: cli/go.mod
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+          cache-cleanup: never
+
+      - name: Build agent-build-reuse CLI & configure 2ms JFR profile
+        run: |
+          set -euo pipefail
+          (cd cli && CGO_ENABLED=0 go build -o /tmp/agent-build-reuse ./cmd/agent-build-reuse)
+          /tmp/agent-build-reuse version
+          jfr configure --input profile --output /tmp/abr-prof.jfc \
+            jdk.ExecutionSample#period=2ms \
+            jdk.NativeMethodSample#period=2ms
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+      - name: Producer build (populate local Build Cache + capture ABR checkpoint)
+        run: |
+          set -euo pipefail
+          NIA_REF="${{ inputs.nia_ref || '2982e63cb691ad49cd009aab43dc206fee6699c2' }}"
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          WS="/tmp/abr-profile/nia"
+          STORE="/tmp/abr-profile/store"
+          rm -rf /tmp/abr-profile "$HOME/.gradle/caches/build-cache-1"
+          mkdir -p /tmp/abr-profile "$STORE"
+
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$WS"
+          cd "$WS"
+          git fetch --quiet --depth=1 origin "$NIA_REF"
+          git checkout --quiet FETCH_HEAD
+
+          cat > /tmp/local-cache-only.init.gradle.kts <<'EOF'
+          beforeSettings {
+              buildCache {
+                  local { isEnabled = true }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --init-script /tmp/local-cache-only.init.gradle.kts \
+            --console=plain | tee /tmp/producer.log
+          END_MS=$(date +%s%3N)
+          echo "PRODUCER_BUILD_MS=$((END_MS - START_MS))"
+
+          CACHE_ENTRIES=$(find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+          CACHE_SIZE=$(du -sh "$HOME/.gradle/caches/build-cache-1" 2>/dev/null | awk '{print $1}')
+          echo "LOCAL_BUILD_CACHE_ENTRIES=${CACHE_ENTRIES} LOCAL_BUILD_CACHE_SIZE=${CACHE_SIZE}"
+
+          # Record execution history & fileHashes sizes on disk
+          ls -lh .gradle/9.7.1/executionHistory/ .gradle/9.7.1/fileHashes/ || true
+
+          CAP_START=$(date +%s%3N)
+          /tmp/agent-build-reuse project-state capture \
+            --repo android/nowinandroid \
+            --namespace profile \
+            --store-dir "$STORE" \
+            --transport archive \
+            --profile incremental-experimental \
+            --quiesce \
+            --auto-discover-gradle \
+            --bundle-shards 16 \
+            --java-major 21 --java-vendor Temurin \
+            --os-family linux --os-arch amd64 \
+            --publish-checkpoint \
+            --bind-commit HEAD | tee /tmp/capture.log
+          CAP_END=$(date +%s%3N)
+          echo "ABR_CAPTURE_MS=$((CAP_END - CAP_START))"
+
+      - name: Profile all scenarios on the exact same VM (BuildOps + 2ms JFR)
+        run: |
+          set -euo pipefail
+          NIA_REF="${{ inputs.nia_ref || '2982e63cb691ad49cd009aab43dc206fee6699c2' }}"
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          WS="/tmp/abr-profile/nia"
+          STORE="/tmp/abr-profile/store"
+          INIT_PROF="${GITHUB_WORKSPACE}/benchmarks/scripts/profile-gradle-ops.init.gradle.kts"
+          mkdir -p /tmp/abr-profile/out
+
+          fresh_checkout() {
+            rm -rf "$WS"
+            git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$WS"
+            cd "$WS"
+            git fetch --quiet --depth=1 origin "$NIA_REF"
+            git checkout --quiet FETCH_HEAD
+            git config user.name "Profile Bot"
+            git config user.email "profile@example.com"
+          }
+
+          mutate_kotlin_file() {
+            cd "$WS"
+            TARGET="$(find feature/settings -name 'SettingsViewModel.kt' | head -n 1)"
+            echo "// profile-edit-marker" >> "$TARGET"
+            git add "$TARGET"
+            git commit --quiet -m "Edit SettingsViewModel.kt"
+          }
+
+          run_profiled_gradle() {
+            local TAG="$1"
+            local CACHE_FLAG="$2"
+            local OPS_JSON="/tmp/abr-profile/out/${TAG}-ops.json"
+            local JFR_FILE="/tmp/abr-profile/out/${TAG}.jfr"
+            local LOG_FILE="/tmp/abr-profile/out/${TAG}.log"
+            rm -f "$OPS_JSON" "$JFR_FILE" "$LOG_FILE"
+
+            cd "$WS"
+            local T0 T1 WALL
+            T0=$(date +%s%3N)
+            ./gradlew $TASKS \
+              $CACHE_FLAG \
+              --no-daemon \
+              --max-workers=3 \
+              -PwarningsAsErrors=false \
+              --init-script /tmp/local-cache-only.init.gradle.kts \
+              --init-script "$INIT_PROF" \
+              -Dabr.profile.out="$OPS_JSON" \
+              -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -XX:StartFlightRecording=filename=${JFR_FILE},settings=/tmp/abr-prof.jfc,dumponexit=true" \
+              --console=plain | tee "$LOG_FILE"
+            T1=$(date +%s%3N)
+            WALL=$((T1 - T0))
+            echo "${TAG}_WALL_MS=${WALL}" >> /tmp/abr-profile/out/timings.env
+            echo "==> ${TAG}: wall=${WALL}ms ops=$(ls -lh "$OPS_JSON" | awk '{print $5}') jfr=$(ls -lh "$JFR_FILE" | awk '{print $5}')"
+          }
+
+          : > /tmp/abr-profile/out/timings.env
+
+          # Scenario A: Warm Local Build Cache (exact commit)
+          fresh_checkout
+          run_profiled_gradle "warm_local_cache" "--build-cache"
+
+          # Scenario B: Restored Project State & History (exact commit, --no-build-cache)
+          fresh_checkout
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -a "$STORE" "$WS/.agent-build-reuse/store"
+          R0=$(date +%s%3N)
+          /tmp/agent-build-reuse restore \
+            --repo android/nowinandroid --namespace profile \
+            --commit HEAD \
+            --profile incremental-experimental --allow-experimental-history \
+            --java-major 21 --java-vendor Temurin --os-family linux --os-arch amd64 | tee /tmp/abr-profile/out/restore_exact.log
+          R1=$(date +%s%3N)
+          echo "RESTORE_EXACT_MS=$((R1 - R0))" >> /tmp/abr-profile/out/timings.env
+          grep -q 'restored=true' /tmp/abr-profile/out/restore_exact.log
+          run_profiled_gradle "restored_state_only" "--no-build-cache"
+
+          # Scenario C: Restored Project State + Warm Local Build Cache Combined (exact commit)
+          fresh_checkout
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -a "$STORE" "$WS/.agent-build-reuse/store"
+          /tmp/agent-build-reuse restore \
+            --repo android/nowinandroid --namespace profile \
+            --commit HEAD \
+            --profile incremental-experimental --allow-experimental-history \
+            --java-major 21 --java-vendor Temurin --os-family linux --os-arch amd64
+          run_profiled_gradle "restored_plus_local_cache" "--build-cache"
+
+          # Scenario D: Warm Local Build Cache + 1 Kotlin edit (SettingsViewModel.kt)
+          fresh_checkout
+          mutate_kotlin_file
+          run_profiled_gradle "warm_local_cache_edit" "--build-cache"
+
+          # Scenario E: Restored Ancestor Checkpoint + 1 Kotlin edit (SettingsViewModel.kt)
+          fresh_checkout
+          mutate_kotlin_file
+          mkdir -p "$WS/.agent-build-reuse"
+          cp -a "$STORE" "$WS/.agent-build-reuse/store"
+          R2=$(date +%s%3N)
+          /tmp/agent-build-reuse restore \
+            --repo android/nowinandroid --namespace profile \
+            --commit HEAD --fallback-ancestors 3 \
+            --profile incremental-experimental --allow-experimental-history \
+            --java-major 21 --java-vendor Temurin --os-family linux --os-arch amd64 | tee /tmp/abr-profile/out/restore_edit.log
+          R3=$(date +%s%3N)
+          echo "RESTORE_EDIT_MS=$((R3 - R2))" >> /tmp/abr-profile/out/timings.env
+          grep -q 'restored=true' /tmp/abr-profile/out/restore_edit.log
+          run_profiled_gradle "restored_ancestor_edit" "--no-build-cache"
+
+      - name: Analyze BuildOperations + JFR profiles and publish report
+        run: |
+          set -euo pipefail
+          source /tmp/abr-profile/out/timings.env
+          cat /tmp/abr-profile/out/timings.env
+
+          python3 benchmarks/scripts/analyze_gradle_profile.py \
+            --scenario "Warm Local Cache (exact):${warm_local_cache_WALL_MS}:/tmp/abr-profile/out/warm_local_cache-ops.json:/tmp/abr-profile/out/warm_local_cache.jfr" \
+            --scenario "Restored State Only (exact):${restored_state_only_WALL_MS}:/tmp/abr-profile/out/restored_state_only-ops.json:/tmp/abr-profile/out/restored_state_only.jfr" \
+            --scenario "Restored + Local Cache (exact):${restored_plus_local_cache_WALL_MS}:/tmp/abr-profile/out/restored_plus_local_cache-ops.json:/tmp/abr-profile/out/restored_plus_local_cache.jfr" \
+            --scenario "Warm Local Cache (+1 edit):${warm_local_cache_edit_WALL_MS}:/tmp/abr-profile/out/warm_local_cache_edit-ops.json:/tmp/abr-profile/out/warm_local_cache_edit.jfr" \
+            --scenario "Restored Ancestor (+1 edit):${restored_ancestor_edit_WALL_MS}:/tmp/abr-profile/out/restored_ancestor_edit-ops.json:/tmp/abr-profile/out/restored_ancestor_edit.jfr" \
+            --out-json /tmp/abr-profile/out/profile-summary.json \
+            --out-md /tmp/abr-profile/out/profile-summary.md
+
+          cat /tmp/abr-profile/out/profile-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          echo "=== TOP 25 RAW BUILD OPERATIONS (Warm Local Cache vs Restored State) ==="
+          python3 -c '
+          import json
+          data = json.load(open("/tmp/abr-profile/out/profile-summary.json"))
+          for s in data[:2]:
+              print(f"\n--- {s[\"name\"]} ---")
+              for op in s["buildOps"]["allOperationsTop25"]:
+                  print(f"  {op[\"sumMs\"]:6d} ms  (n={op[\"count\"]:4d}, max={op[\"maxMs\"]:5d} ms)  {op[\"op\"]}")
+          '
+
+      - name: Upload profiling artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nowinandroid-gradle-971-profile
+          path: |
+            /tmp/abr-profile/out/profile-summary.json
+            /tmp/abr-profile/out/profile-summary.md
+            /tmp/abr-profile/out/*-ops.json
+            /tmp/abr-profile/out/timings.env
