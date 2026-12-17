@@ -30,7 +30,7 @@ BASH = find_bash()
 def run_blocks(action):
     return [textwrap.dedent(block) for block in re.findall(
         r"^      run: \|\n((?:        [^\n]*\n|\n)+)",
-        (ACTIONS / action / "action.yml").read_text(), re.MULTILINE)]
+        (ACTIONS / action / "action.yml").read_text(encoding="utf-8"), re.MULTILINE)]
 
 
 class BinaryResolutionTest(unittest.TestCase):
@@ -113,7 +113,7 @@ class BinaryResolutionTest(unittest.TestCase):
             blocks = run_blocks(action)
             self.assertEqual(len(blocks), 2)
             for block in blocks:
-                subprocess.run([BASH, "-n"], input=block, text=True, check=True)
+                subprocess.run([BASH, "-n"], input=block, text=True, encoding="utf-8", check=True)
 
 
 if __name__ == "__main__":
