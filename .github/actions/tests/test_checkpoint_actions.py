@@ -12,6 +12,21 @@ import unittest
 ACTIONS = Path(__file__).resolve().parents[1]
 
 
+def find_bash():
+    if os.name == "nt":
+        for candidate in (
+            os.environ.get("ABR_TEST_BASH"),
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+            r"C:\Program Files\Git\bin\bash.exe",
+        ):
+            if candidate and Path(candidate).is_file():
+                return candidate
+    return "bash"
+
+
+BASH = find_bash()
+
+
 def run_blocks(action):
     return [textwrap.dedent(block) for block in re.findall(
         r"^      run: \|\n((?:        [^\n]*\n|\n)+)",
@@ -43,7 +58,7 @@ class BinaryResolutionTest(unittest.TestCase):
             shell_root = str(root)
             if os.name == "nt":
                 shell_root = subprocess.check_output(
-                    ["bash", "-c", 'cygpath -u "$1"', "--", str(root)], text=True).strip()
+                    [BASH, "-c", 'cygpath -u "$1"', "--", str(root)], text=True).strip()
             mocks = root / "mocks"
             mocks.mkdir()
             suffix = ".exe" if runner_os == "Windows" else ""
@@ -63,7 +78,11 @@ class BinaryResolutionTest(unittest.TestCase):
                 target.write_bytes(("#!/usr/bin/env bash\nset -euo pipefail\n" + script + "\n").encode())
                 target.chmod(0o755)
             output = root / "output"
-            env = dict(os.environ, PATH=str(mocks) + os.pathsep + os.environ["PATH"],
+            path_parts = [str(mocks)]
+            if os.name == "nt" and Path(BASH).is_file():
+                path_parts.append(str(Path(BASH).parent))
+            path_parts.append(os.environ["PATH"])
+            env = dict(os.environ, PATH=os.pathsep.join(path_parts),
                        RUNNER_OS=runner_os, RUNNER_ARCH=runner_arch, RUNNER_TEMP=shell_root,
                        GITHUB_OUTPUT=shell_root + "/output", TEST_FIXTURES=shell_root,
                        TEST_UNAME={"Windows": "MINGW64_NT-10.0", "Linux": "Linux", "macOS": "Darwin"}[runner_os],
@@ -78,7 +97,7 @@ class BinaryResolutionTest(unittest.TestCase):
                 prebuilt.chmod(0o755)
                 env["INPUT_CLI_BINARY"] = shell_root + "/prebuilt.exe"
                 expected_binary = env["INPUT_CLI_BINARY"]
-            result = subprocess.run(["bash", "-c", run_blocks(action)[0]], env=env,
+            result = subprocess.run([BASH, "-c", run_blocks(action)[0]], env=env,
                                     capture_output=True, text=True)
             binary = root / ("prebuilt.exe" if mode == "prebuilt" else "agent-build-reuse" + suffix)
             if corrupt:
@@ -94,7 +113,7 @@ class BinaryResolutionTest(unittest.TestCase):
             blocks = run_blocks(action)
             self.assertEqual(len(blocks), 2)
             for block in blocks:
-                subprocess.run(["bash", "-n"], input=block, text=True, check=True)
+                subprocess.run([BASH, "-n"], input=block, text=True, check=True)
 
 
 if __name__ == "__main__":
