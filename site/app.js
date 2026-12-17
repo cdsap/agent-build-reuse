@@ -741,122 +741,304 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 5. Quickstart Code + Verified Log Replay
+  // 5. Gradle Agent Setup Playbook (Slide 08) & All Build Systems (Slide 09)
   // ---------------------------------------------------------------------------
-  const QUICKSTART_TABS = {
-    init: {
-      filename: "install-init-doctor.sh",
-      code: `# Install via Homebrew (macOS & Linux) or download v0.6.0 Windows/Linux/macOS static binary
+  const GRADLE_SETUP_STEPS = {
+    keys: {
+      filename: "01-install-keys-and-storage.sh",
+      note: "<strong>Zero CI secrets:</strong> keep <code>ed25519-priv:</code> only on the coding agent. Store <code>ed25519-pub:</code> in GitHub repository variable <code>vars.ABR_SIGNING_PUBLIC_KEY</code>.",
+      code: `# 1. Install the static CLI (macOS / Linux via Homebrew, or grab v0.6.0 Windows/Linux/macOS binary)
 brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
 brew install agent-build-reuse
 
-# Generate zero-secret Ed25519 keypair (producer holds priv key, CI only holds pub key)
+# 2. Generate an asymmetric Ed25519 signing keypair (once per repo)
 agent-build-reuse keygen
+# -> Export on coding agent: AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY="ed25519-priv:..."
+# -> Put in GitHub repo vars: ABR_SIGNING_PUBLIC_KEY="ed25519-pub:..."
 
-# Auto-detect Gradle, Xcode, SwiftPM, Rust, CMake/Ninja, Go, or Node/TS & scaffold CI + AGENTS.md
-agent-build-reuse init \\
-  --remote gs://your-abr-bucket/cache \\
-  --write-ci --write-agent-guide --install-hooks
+# 3. Pick a storage backend (Option A: serverless bucket — zero server to manage)
+export ABR_SERVER_URL="gs://your-abr-bucket/cache"   # or s3://your-abr-bucket/cache
 
-# Verify toolchain, Git HEAD, signing mode, and remote store connectivity in one check
-agent-build-reuse doctor --remote gs://your-abr-bucket/cache`
-    },
-    gcp: {
-      filename: "deploy-and-gc.sh",
-      code: `# GCP: Provision scale-to-zero Cloud Run v2 + GCS bucket + IAM :signBlob
-./scripts/deploy-gcp.sh \\
-  --project your-gcp-project \\
-  --repo your-org/your-repo \\
-  --env ci-prod --region us-central1 --oidc
+# Option B: Scale-to-zero Cloud Run v2 + GCS V4 Signed URLs + Keyless GitHub OIDC
+./scripts/deploy-gcp.sh --project your-gcp-project --repo org/your-gradle-app --env prod --oidc
 
-# AWS: Provision serverless S3 bucket + lifecycle TTL + GitHub OIDC IAM role
-terraform -chdir=infra/terraform/aws init
-terraform -chdir=infra/terraform/aws apply
-
-# Serverless garbage collection across local, gs://, or s3:// stores
-agent-build-reuse gc --remote gs://your-abr-bucket/cache --older-than 7d --dry-run`
+# 4. Verify local Gradle wrapper, Git HEAD, signing mode, and remote store connectivity
+agent-build-reuse doctor --remote "$ABR_SERVER_URL"`
     },
     agent: {
-      filename: "remote-agent-capture.sh",
-      code: `# 1. Remote coding agent builds normally (native HttpBuildCache push optional)
-./gradlew :app:assembleDemoDebug --build-cache
+      filename: "02-wire-coding-agent.sh + mcp.json",
+      note: "<strong>Pro tip:</strong> check out the repo at the <strong>same path</strong> on both agent and CI (e.g. <code>/tmp/abr-workspace/app</code>) so Gradle <code>.gradle</code> execution history unlocks <code>99.6% UP-TO-DATE</code>.",
+      code: `# 1. Auto-detect Gradle/Android wrapper & scaffold AGENTS.md, CI workflow, and Git hooks
+cd /tmp/abr-workspace/app
+agent-build-reuse init \\
+  --remote "$ABR_SERVER_URL" \\
+  --write-ci \\
+  --write-agent-guide \\
+  --install-hooks
 
-# 2. Quiesce Gradle daemon, auto-discover all included modules + build-logic + history,
-#    pack 16 size-balanced shards, stream large blobs straight to GCS, sign & bind HEAD
+# 2. Register the stdio MCP server in Claude Code / Codex / Cursor / Antigravity:
+# {
+#   "mcpServers": {
+#     "agent-build-reuse": {
+#       "command": "agent-build-reuse",
+#       "args": ["mcp"]
+#     }
+#   }
+# }
+# Exposes: abr_doctor, abr_session_status, abr_run, abr_capture, abr_restore_preview, abr_keygen
+
+# 3. Agent environment variables (set in remote devbox / sandbox):
+export ABR_SERVER_URL="gs://your-abr-bucket/cache"          # or Cloud Run URL
+export AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY="ed25519-priv:..."
+# If using Cloud Run instead of direct gs:// ADC / s3:// IAM:
+# export AGENT_BUILD_REUSE_PRODUCER_TOKEN="<PRODUCER_WRITE token>"`
+    },
+    capture: {
+      filename: "03-agent-build-and-publish.sh",
+      note: "<strong>How it works:</strong> <code>--quiesce</code> flushes Gradle's daemon before packing; <code>--auto-discover-gradle</code> finds all modules + <code>build-logic</code> + history; <code>--bundle-shards 16</code> balances parallel transfer.",
+      code: `# Run inside the coding agent workspace (/tmp/abr-workspace/app)
+agent-build-reuse session start
+
+# 1. Agent builds & tests normally (stacked on your existing Gradle build cache)
+agent-build-reuse run -- ./gradlew :app:assembleDebug --build-cache
+git add -A && git commit -m "Implement feature"
+
+# 2. Quiesce daemon, capture all module build dirs + Gradle history, sign & bind HEAD
 agent-build-reuse project-state capture \\
-  --repo your-org/your-android-repo \\
-  --namespace default \\
-  --transport archive \\
+  --repo org/your-gradle-app \\
   --profile incremental-experimental \\
   --quiesce \\
   --auto-discover-gradle \\
   --bundle-shards 16 \\
-  --java-major 21 --java-vendor Temurin \\
-  --os-family linux --os-arch amd64 \\
   --remote "$ABR_SERVER_URL" \\
   --publish-checkpoint \\
-  --bind-commit HEAD`
+  --bind-commit HEAD
+
+# 3. (Optional) Capture signed JUnit test evidence so CI skips unchanged passing tests:
+# agent-build-reuse test-evidence capture --task :app:testDebugUnitTest \\
+#   --junit-dir app/build/test-results/testDebugUnitTest --out .agent-build-reuse/test-evidence.json
+git push origin HEAD`
     },
     ci: {
       filename: ".github/workflows/ci.yml",
+      note: "<strong>Fail-open guarantee:</strong> if no checkpoint exists, signature fails, or JDK/Gradle differs, <code>restore-checkpoint@v0</code> logs a <code>$GITHUB_STEP_SUMMARY</code> card and Gradle runs normally.",
       code: `jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write   # Keyless RS256 GitHub OIDC (zero static CI secret)
     steps:
       - uses: actions/checkout@v7
         with:
-          path: /tmp/abr-workspace/app
+          path: /tmp/abr-workspace/app    # Matches agent path for incremental history
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v6
 
-      - name: Mint keyless GitHub Actions OIDC JWT
-        id: oidc
-        run: |
-          JWT=$(curl -fsS -H "Authorization: bearer \${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \\
-            "\${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=agent-build-reuse" | jq -r .value)
-          echo "::add-mask::$JWT" && echo "jwt=$JWT" >> "$GITHUB_OUTPUT"
-
-      - name: Restore verified checkpoint (fail-open, zero-secret Ed25519, v0.6.0 CLI)
+      - name: Restore verified coding-agent checkpoint (zero-secret Ed25519)
         uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
         with:
-          server-url: \${{ vars.ABR_SERVER_URL }}
-          ci-read-token: \${{ steps.oidc.outputs.jwt }}
+          server-url: \${{ vars.ABR_SERVER_URL }}             # gs://..., s3://..., or Cloud Run URL
           signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
           working-directory: /tmp/abr-workspace/app
           cli-version: v0.6.0
+          build-system: gradle
           profile: incremental-experimental
           allow-experimental-history: "true"
-          fallback-ancestors: "5"
+          fallback-ancestors: "5"                             # Walks HEAD^2 on PR merge commits
 
-      - name: Run Gradle (stacked on setup-gradle -> up to 99.6% UP-TO-DATE)
+      - name: Build (stacked on setup-gradle -> up to 99.6% UP-TO-DATE)
         working-directory: /tmp/abr-workspace/app
-        run: ./gradlew :app:assembleDemoDebug --no-daemon`
+        run: ./gradlew :app:assembleDebug --no-daemon`
+    }
+  };
+
+  function selectGradleStep(key) {
+    const step = GRADLE_SETUP_STEPS[key] || GRADLE_SETUP_STEPS.keys;
+    document.querySelectorAll(".setup-step").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.gstep === key);
+    });
+    const fn = document.getElementById("gstep-filename");
+    const code = document.getElementById("gstep-code");
+    const note = document.getElementById("gstep-note");
+    if (fn) fn.textContent = step.filename;
+    if (code) code.textContent = step.code;
+    if (note) note.innerHTML = step.note;
+  }
+
+  const QUICKSTART_TABS = {
+    ci: {
+      filename: "gradle-agent-and-ci.yml",
+      code: `# ── CODING AGENT (Producer) ──────────────────────────────────────────────
+./gradlew :app:assembleDemoDebug --build-cache
+git commit -am "Implement change"
+agent-build-reuse project-state capture \\
+  --repo org/app --profile incremental-experimental --quiesce \\
+  --auto-discover-gradle --bundle-shards 16 \\
+  --remote "$ABR_SERVER_URL" --publish-checkpoint --bind-commit HEAD
+
+# ── GITHUB ACTIONS CI (Consumer · zero-secret Ed25519) ───────────────────
+- uses: actions/checkout@v7
+  with: { path: /tmp/abr-workspace/app }
+- uses: gradle/actions/setup-gradle@v6
+- uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
+  with:
+    server-url: \${{ vars.ABR_SERVER_URL }}
+    signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
+    working-directory: /tmp/abr-workspace/app
+    cli-version: v0.6.0
+    build-system: gradle
+    profile: incremental-experimental
+    allow-experimental-history: "true"
+    fallback-ancestors: "5"
+- run: ./gradlew :app:assembleDemoDebug --no-daemon
+  working-directory: /tmp/abr-workspace/app`
     },
     xcode: {
-      filename: ".github/workflows/ios-macos-ci.yml",
-      code: `# Producer (coding agent): normalize Git mtimes, build with Xcode 26 Compilation Cache, capture stacked shards
+      filename: "xcode-ios-macos.yml",
+      code: `# ── CODING AGENT (macOS · stacked with Xcode 26 Compilation Cache) ───────
 agent-build-reuse xcode normalize-mtimes
-xcodebuild -scheme App -destination 'platform=macOS' -derivedDataPath .abr-derived-data COMPILATION_CACHE_ENABLE_CACHING=YES build
+xcodebuild -scheme App -destination 'generic/platform=iOS Simulator' \\
+  -derivedDataPath .abr-derived-data COMPILATION_CACHE_ENABLE_CACHING=YES build
 agent-build-reuse project-state capture \\
-  --repo your-org/your-apple-repo --profile outputs-only \\
-  --auto-discover-xcode --derived-data-path .abr-derived-data --include-compilation-cache \\
-  --bundle-shards 16 --remote gs://your-abr-bucket/cache \\
-  --publish-checkpoint --bind-commit HEAD
+  --repo org/ios-app --build-system xcode --profile outputs-only \\
+  --auto-discover-xcode --derived-data-path .abr-derived-data \\
+  --include-compilation-cache --bundle-shards 16 \\
+  --remote gs://your-abr-bucket/cache --publish-checkpoint --bind-commit HEAD
 
-# CI Consumer (GitHub Actions macos-latest): restore verified checkpoint (fail-open, zero-secret Ed25519)
-# - uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
-#   with:
-#     server-url: gs://your-abr-bucket/cache
-#     signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
-#     working-directory: /tmp/abr-workspace/app
-#     cli-version: v0.6.0
-#     build-system: xcode
-#     normalize-git-mtimes: "true"
-#     fallback-ancestors: "5"`
+# ── GITHUB ACTIONS CI (macos-latest) ─────────────────────────────────────
+- uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
+  with:
+    server-url: gs://your-abr-bucket/cache
+    signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
+    cli-version: v0.6.0
+    build-system: xcode
+    normalize-git-mtimes: "true"
+    fallback-ancestors: "5"
+- run: xcodebuild -scheme App -destination 'generic/platform=iOS Simulator' \\
+    -derivedDataPath .abr-derived-data COMPILATION_CACHE_ENABLE_CACHING=YES build`
+    },
+    swiftpm: {
+      filename: "swiftpm-agent-and-ci.yml",
+      code: `# ── CODING AGENT (SwiftPM · macOS or Linux) ──────────────────────────────
+agent-build-reuse xcode normalize-mtimes
+swift build
+agent-build-reuse project-state capture \\
+  --repo org/swift-pkg --build-system swiftpm --profile outputs-only \\
+  --auto-discover-swiftpm --bundle-shards 16 \\
+  --remote gs://your-abr-bucket/cache --publish-checkpoint --bind-commit HEAD
+
+# ── GITHUB ACTIONS CI (macos-latest / ubuntu-latest) ─────────────────────
+- uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
+  with:
+    server-url: gs://your-abr-bucket/cache
+    signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
+    cli-version: v0.6.0
+    build-system: swiftpm
+    normalize-git-mtimes: "true"
+    fallback-ancestors: "5"
+- run: swift build
+# Optional signed test skipping (from verified test-evidence.json):
+# SKIP=$(agent-build-reuse test-evidence export-apple-skip-args --format swift-test --in test-evidence.json)
+# swift test $SKIP`
+    },
+    rust: {
+      filename: "rust-cargo-agent-and-ci.yml",
+      code: `# ── CODING AGENT (Rust Cargo · skips linking & proc-macro rebuilds) ──────
+agent-build-reuse rust normalize-mtimes
+cargo build
+agent-build-reuse project-state capture \\
+  --repo org/rust-cli --build-system rust --profile outputs-only \\
+  --auto-discover-rust --target-dir target --bundle-shards 16 \\
+  --compression auto \\
+  --remote s3://your-abr-bucket/cache --publish-checkpoint --bind-commit HEAD
+
+# ── GITHUB ACTIONS CI (ubuntu / macos / windows-latest) ──────────────────
+- uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
+  with:
+    server-url: s3://your-abr-bucket/cache
+    signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
+    cli-version: v0.6.0
+    build-system: rust
+    normalize-git-mtimes: "true"
+    fallback-ancestors: "5"
+- run: cargo build`
+    },
+    ninja: {
+      filename: "cmake-ninja-agent-and-ci.yml",
+      code: `# ── CODING AGENT (CMake + Ninja · defeats .ninja_log mtime trap) ─────────
+agent-build-reuse ninja normalize-mtimes
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C build
+agent-build-reuse project-state capture \\
+  --repo org/cpp-lib --build-system ninja --profile outputs-only \\
+  --auto-discover-ninja --build-dir build --bundle-shards 16 \\
+  --remote gs://your-abr-bucket/cache --publish-checkpoint --bind-commit HEAD
+
+# ── GITHUB ACTIONS CI (Linux / macOS / Windows) ──────────────────────────
+- uses: cdsap/agent-build-reuse/.github/actions/restore-checkpoint@v0
+  with:
+    server-url: gs://your-abr-bucket/cache
+    signing-public-key: \${{ vars.ABR_SIGNING_PUBLIC_KEY }}
+    cli-version: v0.6.0
+    build-system: ninja
+    normalize-git-mtimes: "true"
+    fallback-ancestors: "5"
+- run: ninja -C build`
+    },
+    go: {
+      filename: "go-gocache-and-test-evidence.sh",
+      code: `# ── CODING AGENT (Go GOCACHE + signed go test -json evidence) ────────────
+agent-build-reuse go normalize-mtimes
+GOCACHE="$PWD/.gocache" go test -json ./... > /tmp/go-test.json
+agent-build-reuse project-state capture \\
+  --repo org/go-svc --build-system go --profile outputs-only \\
+  --auto-discover-go --go-cache-dir .gocache --bundle-shards 16 \\
+  --remote gs://your-abr-bucket/cache --publish-checkpoint --bind-commit HEAD
+agent-build-reuse test-evidence capture \\
+  --repo org/go-svc --go-test-json /tmp/go-test.json --out .agent-build-reuse/test-evidence.json
+
+# ── GITHUB ACTIONS CI ────────────────────────────────────────────────────
+agent-build-reuse restore \\
+  --repo org/go-svc --build-system go --commit HEAD --fallback-ancestors 5 \\
+  --remote gs://your-abr-bucket/cache --signing-public-key "$ABR_SIGNING_PUBLIC_KEY"
+SKIP=$(agent-build-reuse test-evidence export-go-skip-args \\
+  --in .agent-build-reuse/test-evidence.json --signing-public-key "$ABR_SIGNING_PUBLIC_KEY")
+GOCACHE="$PWD/.gocache" go test $SKIP ./...`
+    },
+    node: {
+      filename: "node-typescript-agent-and-ci.sh",
+      code: `# ── CODING AGENT (TypeScript / Next.js / Turborepo) ──────────────────────
+agent-build-reuse node normalize-mtimes
+npx tsc --incremental            # or npm run build (dist/, .next/, .turbo/, *.tsbuildinfo)
+agent-build-reuse project-state capture \\
+  --repo org/web-app --build-system node --profile outputs-only \\
+  --auto-discover-node --bundle-shards 16 \\
+  --remote s3://your-abr-bucket/cache --publish-checkpoint --bind-commit HEAD
+
+# ── GITHUB ACTIONS CI ────────────────────────────────────────────────────
+agent-build-reuse restore \\
+  --repo org/web-app --build-system node --commit HEAD --fallback-ancestors 5 \\
+  --remote s3://your-abr-bucket/cache --signing-public-key "$ABR_SIGNING_PUBLIC_KEY"
+npx tsc --incremental`
+    },
+    init: {
+      filename: "init-doctor-gc-terraform.sh",
+      code: `# Install CLI (Homebrew macOS/Linux, or v0.6.0 Windows/Linux/macOS static binary)
+brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
+brew install agent-build-reuse
+
+# One-command onboarding: detects build system, writes CI workflow + AGENTS.md + hooks
+agent-build-reuse init --remote gs://your-abr-bucket/cache \\
+  --write-ci --write-agent-guide --install-hooks
+
+# Diagnose toolchain, Git HEAD/tree, signing mode, and store connectivity
+agent-build-reuse doctor --remote gs://your-abr-bucket/cache
+
+# Serverless garbage collection across local, gs://, or s3:// stores
+agent-build-reuse gc --remote gs://your-abr-bucket/cache --older-than 7d --dry-run
+
+# Infrastructure modules (zero manual cloud setup)
+./scripts/deploy-gcp.sh --project my-proj --repo org/app --env prod --oidc
+terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aws apply`
     }
   };
 
@@ -1120,8 +1302,8 @@ agent-build-reuse project-state capture \\
         toggleFullscreen();
         return;
       }
-      if (/^[1-9]$/.test(e.key)) {
-        const idx = Number(e.key) - 1;
+      if (/^[0-9]$/.test(e.key)) {
+        const idx = e.key === "0" ? 9 : Number(e.key) - 1;
         if (idx < slides.length) {
           e.preventDefault();
           toggleOverview(false);
@@ -1171,6 +1353,21 @@ agent-build-reuse project-state capture \\
     document.querySelectorAll(".chapter-btn").forEach((btn) => {
       btn.addEventListener("click", () => selectChapter(btn.dataset.chapter));
     });
+    document.querySelectorAll(".setup-step").forEach((btn) => {
+      btn.addEventListener("click", () => selectGradleStep(btn.dataset.gstep));
+    });
+    const gstepCopyBtn = document.getElementById("gstep-copy-btn");
+    if (gstepCopyBtn) {
+      gstepCopyBtn.addEventListener("click", () => {
+        const text = document.getElementById("gstep-code")?.textContent || "";
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(text).then(() => {
+            gstepCopyBtn.textContent = "Copied";
+            setTimeout(() => (gstepCopyBtn.textContent = "Copy"), 1400);
+          });
+        }
+      });
+    }
     document.querySelectorAll(".qs-tab").forEach((btn) => {
       btn.addEventListener("click", () => selectQuickstartTab(btn.dataset.qs));
     });
@@ -1193,6 +1390,7 @@ agent-build-reuse project-state capture \\
     setPipelineStage("agent");
     startRace("nowinandroid");
     renderBenchmark("nowinandroid");
+    selectGradleStep("keys");
     selectQuickstartTab("ci");
     playTerminal("restore");
 
@@ -1204,6 +1402,7 @@ agent-build-reuse project-state capture \\
       startRace,
       renderBenchmark,
       selectChapter,
+      selectGradleStep,
       selectQuickstartTab,
       playTerminal
     };

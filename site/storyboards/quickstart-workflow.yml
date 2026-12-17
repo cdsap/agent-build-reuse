@@ -8,24 +8,30 @@ cursor:
   visible: true
   clicks: true
   color: "#0052ff"
-wait_for: "#quickstart"
+wait_for: "#gradle-setup"
 wait: 0.7
 scenes:
-  - name: Step 01 - Quick Init & Serverless Buckets
+  - name: Slide 08 - Gradle Agent Setup Playbook
+    do:
+      - scroll: { to: "#gradle-setup", duration: 0.7 }
+      - pause: 1.5
+      - click: "button.setup-step[data-gstep='agent']"
+      - pause: 1.6
+      - click: "button.setup-step[data-gstep='capture']"
+      - pause: 1.6
+      - click: "button.setup-step[data-gstep='ci']"
+      - pause: 1.6
+      - screenshot: site/videos/quickstart-workflow.png
+  - name: Slide 09 - Extend Across Every Build System
     do:
       - scroll: { to: "#quickstart", duration: 0.7 }
-      - click: "button.qs-tab[data-qs='init']"
-      - click: "button.log-tab[data-term='deploy']"
-      - pause: 2.5
-  - name: Step 02 - Gradle Keyless OIDC Restore
-    do:
-      - click: "button.qs-tab[data-qs='ci']"
-      - click: "button.log-tab[data-term='restore']"
-      - pause: 2.5
-      - screenshot: site/videos/quickstart-workflow.png
-      - pause: 0.7
-  - name: Step 03 - Xcode & SwiftPM on macos-latest
-    do:
+      - pause: 1.0
       - click: "button.qs-tab[data-qs='xcode']"
       - click: "button.log-tab[data-term='xcode']"
-      - pause: 3.0
+      - pause: 2.0
+      - click: "button.qs-tab[data-qs='rust']"
+      - pause: 1.8
+      - click: "button.qs-tab[data-qs='go']"
+      - pause: 1.8
+      - click: "button.qs-tab[data-qs='node']"
+      - pause: 1.8
