@@ -64,6 +64,8 @@ func executeCLI(args []string, workingDir string, stdin io.Reader, stdout, stder
 		return handleKeygen(args[1:], stdout, stderr)
 	case "mcp":
 		return handleMCP(workingDir, stdin, stdout, stderr)
+	case "doctor":
+		return handleDoctor(args[1:], workingDir, stateDir, stdout, stderr)
 	default:
 		printUsage(stdout)
 		return 1
@@ -105,6 +107,7 @@ Usage:
   agent-build-reuse keygen [--json]
   agent-build-reuse mcp
   agent-build-reuse gc [--older-than 7d] [--dry-run] [--json] [--store-dir <path> | --remote <gs://...|s3://...>]
+  agent-build-reuse doctor [--remote <url>] [--json]
   agent-build-reuse version
 `, model.CLIVersion, model.SchemaVersionV1)
 }
