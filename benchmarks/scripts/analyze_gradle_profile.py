@@ -182,15 +182,15 @@ def summarize_ops(ops_data: dict) -> dict:
     run_work = sum_matching(["RunRequestedWorkBuildOperationType"])
     run_build = sum_matching(["RunBuildBuildOperationType"])
 
+    # Note: In Gradle 9.7.1, CaptureMutableStateBeforeExecutionStep nests inside
+    # SnapshotTaskInputsBuildOperationType, and BuildCacheArchiveUnpackBuildOperationType
+    # nests inside BuildCacheLocalLoadBuildOperationType (and ArchivePack inside LocalStore).
     accounted_in_task = (
         exec_action["sumMs"]
         + snap_inputs["sumMs"]
-        + snap_mutable_before["sumMs"]
         + snap_outputs_after["sumMs"]
         + local_load["sumMs"]
         + remote_load["sumMs"]
-        + unpack["sumMs"]
-        + pack["sumMs"]
         + local_store["sumMs"]
     )
     residual_task_overhead = max(0, exec_task["sumMs"] - accounted_in_task)
