@@ -235,14 +235,15 @@ jobs:
           cat /tmp/abr-profile/out/profile-summary.md >> "$GITHUB_STEP_SUMMARY"
 
           echo "=== TOP 25 RAW BUILD OPERATIONS (Warm Local Cache vs Restored State) ==="
-          python3 -c '
+          python3 - <<'PY'
           import json
           data = json.load(open("/tmp/abr-profile/out/profile-summary.json"))
           for s in data[:2]:
-              print(f"\n--- {s[\"name\"]} ---")
+              name = s["name"]
+              print(f"\n--- {name} ---")
               for op in s["buildOps"]["allOperationsTop25"]:
-                  print(f"  {op[\"sumMs\"]:6d} ms  (n={op[\"count\"]:4d}, max={op[\"maxMs\"]:5d} ms)  {op[\"op\"]}")
-          '
+                  print(f"  {op['sumMs']:6d} ms  (n={op['count']:4d}, max={op['maxMs']:5d} ms)  {op['op']}")
+          PY
 
       - name: Upload profiling artifacts
         uses: actions/upload-artifact@v7
