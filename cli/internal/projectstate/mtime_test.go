@@ -3,6 +3,7 @@ package projectstate
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func TestMtimeAndExecutableBitPreservedAcrossArchiveShardedAndCAS(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st1.Mode().Perm()&0o111 == 0 {
+	if runtime.GOOS != "windows" && st1.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("archive restore lost executable bit: %v", st1.Mode())
 	}
 	if diff := st1.ModTime().UTC().Sub(targetTime); diff < -2*time.Second || diff > 2*time.Second {
@@ -85,7 +86,7 @@ func TestMtimeAndExecutableBitPreservedAcrossArchiveShardedAndCAS(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st2.Mode().Perm()&0o111 == 0 || st2.ModTime().UTC().Sub(targetTime).Abs() > 2*time.Second {
+	if (runtime.GOOS != "windows" && st2.Mode().Perm()&0o111 == 0) || st2.ModTime().UTC().Sub(targetTime).Abs() > 2*time.Second {
 		t.Fatalf("sharded restore lost mode/mtime: mode=%v mtime=%v", st2.Mode(), st2.ModTime().UTC())
 	}
 
@@ -108,7 +109,7 @@ func TestMtimeAndExecutableBitPreservedAcrossArchiveShardedAndCAS(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st3.Mode().Perm()&0o111 == 0 || !st3.ModTime().UTC().Equal(targetTime) {
+	if (runtime.GOOS != "windows" && st3.Mode().Perm()&0o111 == 0) || !st3.ModTime().UTC().Equal(targetTime) {
 		t.Fatalf("CAS restore lost mode/mtime: mode=%v mtime=%v want=%v", st3.Mode(), st3.ModTime().UTC(), targetTime)
 	}
 }

@@ -488,7 +488,7 @@ func (a *ArchiveProjectStateAdapter) RestoreSharded(req RestoreRequest) RestoreR
 					break
 				}
 				_ = os.Remove(sl.dest)
-				if err := os.Symlink(sl.target, sl.dest); err != nil {
+				if err := os.Symlink(filepath.FromSlash(sl.target), sl.dest); err != nil {
 					outcomes[idx].rejectReason = "SYMLINK_CREATE_FAILED: " + err.Error()
 					for _, r := range loaded[idx].cleanRoots {
 						failedRoots[r] = outcomes[idx].rejectReason
@@ -572,7 +572,7 @@ func parseAndValidateShardManifest(wsAbs string, zipBytes []byte) ([]string, boo
 
 	cleanRoots := make([]string, 0, len(manifest.OwnedRoots))
 	for _, r := range manifest.OwnedRoots {
-		lp, err := model.RequireValidLogicalPath(r)
+		lp, err := requireValidLogicalPath(r)
 		if err != nil {
 			return nil, false, "INVALID_LOGICAL_PATH: " + r
 		}
@@ -632,7 +632,7 @@ func (a *ArchiveProjectStateAdapter) extractShardIntoStaging(stagingRoot string,
 		if cleanName == "" {
 			continue
 		}
-		if _, err := model.RequireValidLogicalPath(cleanName); err != nil {
+		if _, err := requireValidLogicalPath(cleanName); err != nil {
 			return 0, 0, nil, "PATH_TRAVERSAL: " + rawName
 		}
 		if isProtectedSourceRoot(cleanName) {
@@ -731,7 +731,7 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallShardTransactionally(wsAbs
 			return 0, 0, "MKDIR_FAILED: " + err.Error()
 		}
 		_ = os.Remove(sl.dest)
-		if err := os.Symlink(sl.target, sl.dest); err != nil {
+		if err := os.Symlink(filepath.FromSlash(sl.target), sl.dest); err != nil {
 			return 0, 0, "SYMLINK_CREATE_FAILED: " + err.Error()
 		}
 	}
@@ -785,6 +785,7 @@ func collectRootEntries(wsAbs, ownedRoot, targetPath string, excludeKotlinIc boo
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			linkTarget, lerr := os.Readlink(p)
+			linkTarget = filepath.ToSlash(linkTarget)
 			if lerr != nil || ValidateSafeRelativeSymlink(ownedRoot, rel, linkTarget) != "" {
 				continue
 			}

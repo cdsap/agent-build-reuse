@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -92,11 +93,11 @@ func TestFileLevelParallelShardingRoundTripSymlinksMtimesAndFailClosed(t *testin
 		}
 	}
 	binSt, err := os.Stat(filepath.Join(ws2, ".build", "arm64-apple-macosx", "debug", "MyTool"))
-	if err != nil || binSt.Mode().Perm()&0o111 == 0 {
+	if err != nil || (runtime.GOOS != "windows" && binSt.Mode().Perm()&0o111 == 0) {
 		t.Fatalf("expected +x preserved on MyTool, err=%v mode=%v", err, binSt)
 	}
 	linkTarget, err := os.Readlink(filepath.Join(ws2, ".build", "debug"))
-	if err != nil || linkTarget != "arm64-apple-macosx/debug" {
+	if err != nil || filepath.ToSlash(linkTarget) != "arm64-apple-macosx/debug" {
 		t.Fatalf("expected relative symlink preserved, got %q err=%v", linkTarget, err)
 	}
 

@@ -245,7 +245,7 @@ func (a *ArchiveProjectStateAdapter) Restore(req RestoreRequest) RestoreReport {
 	}
 	var valid []validRestore
 	for _, art := range req.Artifacts {
-		logicalPath, err := model.RequireValidLogicalPath(art.LogicalPath)
+		logicalPath, err := requireValidLogicalPath(art.LogicalPath)
 		if err != nil {
 			rep.DeclinedReasons[art.LogicalPath] = "INVALID_LOGICAL_PATH: " + err.Error()
 			continue
@@ -358,7 +358,7 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 		if cleanName == "" {
 			continue
 		}
-		if _, err := model.RequireValidLogicalPath(cleanName); err != nil {
+		if _, err := requireValidLogicalPath(cleanName); err != nil {
 			return 0, 0, "PATH_TRAVERSAL: " + rawName
 		}
 		if isProtectedSourceRoot(cleanName) {
@@ -443,7 +443,7 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 			return 0, 0, "MKDIR_FAILED: " + err.Error()
 		}
 		_ = os.Remove(sl.dest)
-		if err := os.Symlink(sl.target, sl.dest); err != nil {
+		if err := os.Symlink(filepath.FromSlash(sl.target), sl.dest); err != nil {
 			return 0, 0, "SYMLINK_CREATE_FAILED: " + err.Error()
 		}
 	}
@@ -455,7 +455,7 @@ func (a *ArchiveProjectStateAdapter) extractAndInstallTransactionally(wsAbs, own
 }
 
 func validateCaptureRoot(wsAbs, rawLogical, profile string, req CaptureRequest) (logicalPath, targetPath string, isHist, excludeKt bool, skipReason string) {
-	lp, err := model.RequireValidLogicalPath(rawLogical)
+	lp, err := requireValidLogicalPath(rawLogical)
 	if err != nil {
 		return "", "", false, false, "INVALID_LOGICAL_PATH"
 	}
@@ -465,6 +465,9 @@ func validateCaptureRoot(wsAbs, rawLogical, profile string, req CaptureRequest) 
 	tp := filepath.Clean(filepath.Join(wsAbs, filepath.FromSlash(lp)))
 	if !isSubPath(wsAbs, tp) {
 		return lp, "", false, false, "ESCAPES_WORKSPACE"
+	}
+	if hasSymlinkParent(wsAbs, tp) {
+		return lp, "", false, false, "SYMLINK_PARENT_REJECTED"
 	}
 	info, err := os.Lstat(tp)
 	if err != nil {
@@ -491,6 +494,9 @@ func validateCaptureRoot(wsAbs, rawLogical, profile string, req CaptureRequest) 
 }
 
 func installStagedRootTransactionally(wsAbs, stagingRoot, ownedLogicalRoot, ownedTarget string) string {
+	if hasSymlinkParent(wsAbs, ownedTarget) {
+		return "SYMLINK_PARENT_REJECTED"
+	}
 	backupDir, cleanupBackup, err := workspaceTempDir(wsAbs, "abr-state-backup-*")
 	if err != nil {
 		return "BACKUP_DIR_ERROR: " + err.Error()
@@ -564,6 +570,7 @@ func packPathToZip(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, ex
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			linkTarget, lerr := os.Readlink(p)
+			linkTarget = filepath.ToSlash(linkTarget)
 			if lerr != nil || ValidateSafeRelativeSymlink(ownedLogicalRoot, rel, linkTarget) != "" {
 				continue
 			}

@@ -553,6 +553,7 @@ func scanCASRoot(wsAbs, ownedLogicalRoot, targetPath string, isHistoryRoot, excl
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			linkTarget, lerr := os.Readlink(p)
+			linkTarget = filepath.ToSlash(linkTarget)
 			if lerr != nil || ValidateSafeRelativeSymlink(ownedLogicalRoot, rel, linkTarget) != "" {
 				continue
 			}

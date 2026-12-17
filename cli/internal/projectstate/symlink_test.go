@@ -55,7 +55,7 @@ func TestSafeRelativeSymlinksInDynamicFrameworkAcrossAllTransports(t *testing.T)
 			t.Fatalf("%s: expected Versions/Current -> A, got %q err=%v", mode, gotCur, err)
 		}
 		gotBinLink, err := os.Readlink(filepath.Join(dstFW, "MyLib"))
-		if err != nil || gotBinLink != "Versions/Current/MyLib" {
+		if err != nil || filepath.ToSlash(gotBinLink) != "Versions/Current/MyLib" {
 			t.Fatalf("%s: expected MyLib -> Versions/Current/MyLib, got %q err=%v", mode, gotBinLink, err)
 		}
 		// Reading through the chained symlinks must yield the dylib bytes!
