@@ -74,7 +74,7 @@ inputs:
     required: false
     default: ""
   cli-version:
-    description: "Optional GitHub Release tag (e.g. v0.5.0 or latest) to download verified static binary."
+    description: "Optional GitHub Release tag (e.g. v0.6.0 or latest) to download verified static binary."
     required: false
     default: ""
   release-repo:
