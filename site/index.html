@@ -1,12 +1,27 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agent-build-reuse — faster CI for remote development environments</title>
-  <meta name="description" content="For remote development environments. Save the build a coding agent already ran and restore it on CI so that job is shorter. Gradle, Xcode, Swift, Rust, CMake, Go, and TypeScript. If the saved build does not match, CI builds as usual.">
-  <meta name="theme-color" content="#ffffff">
+  <title>agent-build-reuse — restore an agent’s build in CI</title>
+  <meta name="description" content="A coding agent builds in a remote workspace. CI checks out the same commit and starts again. agent-build-reuse saves selected outputs and incremental state, then restores them before the CI build. If nothing compatible restores, CI builds as usual.">
+  <meta property="og:title" content="agent-build-reuse — restore an agent’s build in CI">
+  <meta property="og:description" content="Save selected build outputs and incremental state from a remote coding workspace and restore them on CI. Measured against warm caches, including cases where the restore is not worth it.">
+  <meta name="theme-color" content="#faf9f6">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("abr-site-theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.dataset.theme = saved;
+          return;
+        }
+      } catch (e) {}
+      var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    })();
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -18,272 +33,258 @@
       <nav id="site-nav" class="site-nav" aria-label="On this page">
         <a href="#architecture">How it works</a>
         <a href="#results">Results</a>
-        <a href="#ecosystems">Build systems</a>
         <a href="#gradle-setup">Setup</a>
-        <a href="#guarantees">Security</a>
-        <a class="nav-github" href="https://github.com/cdsap/agent-build-reuse">GitHub</a>
+        <a href="https://github.com/cdsap/agent-build-reuse">GitHub</a>
       </nav>
       <div class="header-actions">
         <button id="toggle-theme" class="btn btn-quiet" type="button">Dark mode</button>
-        <a class="btn btn-quiet" href="https://github.com/cdsap/agent-build-reuse" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero" id="top">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <p class="eyebrow">For remote development environments</p>
-          <p class="eyebrow-meta">Open source · v0.6.0 · Apache-2.0</p>
-          <h1>Speed up<br>the CI build.</h1>
-          <p class="lede">
-            A coding agent compiles on a machine that does not stay up. CI would clone the repo onto a fresh runner and compile that commit again.
-            This tool saves a signed copy of the remote build and restores it first, so the CI job is shorter.
+    <section class="intro" id="top">
+      <div class="wrap intro-grid">
+        <div class="prose">
+          <h1>Reuse the build your coding agent already ran.</h1>
+          <p>
+            A coding agent often builds the project in a remote workspace. When a CI runner checks out the same commit, much of that work can be repeated even with a warm build cache.
           </p>
-          <p class="lede lede-second">
-            Gradle, Xcode, Swift, Rust, CMake, Go, and TypeScript.
-            If the copy is missing or does not match this commit, CI builds as usual.
+          <p>
+            <code>agent-build-reuse</code> saves selected build outputs and compatible incremental build state, binds them to a Git commit, and restores them before the CI build. If nothing compatible can be restored, CI runs the build as usual.
           </p>
-          <p class="article-line">
-            <a class="article-link" id="human-article" aria-disabled="true">Article by a human</a>
-            <span>The write-up is in progress. The link will go here.</span>
+          <p>It complements the caches you already use.</p>
+          <p class="intro-links">
+            <a href="#results">See the benchmarks</a>
+            <span aria-hidden="true">·</span>
+            <a href="#gradle-setup">Getting started</a>
+            <span aria-hidden="true">·</span>
+            <a href="https://github.com/cdsap/agent-build-reuse">GitHub</a>
           </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="#gradle-setup">Set it up</a>
-            <a class="btn btn-secondary" href="#results">See measured runs</a>
-          </div>
+          <p class="meta-line">Open source (Apache-2.0) · Current release: <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.6.0">v0.6.0</a></p>
         </div>
 
-        <div class="install-card">
-          <div class="install-head">
-            <span>Install on macOS or Linux</span>
-            <button id="install-copy" class="btn btn-small" type="button">Copy</button>
-          </div>
-          <pre id="install-cmd" class="install-cmd">brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
-brew install agent-build-reuse</pre>
-          <p class="install-note">
-            Windows and other builds are on the
-            <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.6.0">v0.6.0 release</a>.
-            The private signing key stays on the agent. CI only gets the public key.
-          </p>
-        </div>
-      </div>
-
-      <div class="wrap">
-        <div class="stat-row">
-          <button class="stat" type="button" data-bench-jump="nowinandroid">
-            <span class="stat-value">25.8s</span>
-            <span class="stat-label">Now in Android on CI</span>
-            <span class="stat-detail">150.7s when the runner builds from scratch. 549 of 551 tasks were already up to date.</span>
-            <span class="stat-go">Show this run</span>
-          </button>
-          <button class="stat" type="button" data-bench-jump="rust">
-            <span class="stat-value">3.04s</span>
-            <span class="stat-label">fd, after a warm sccache</span>
-            <span class="stat-detail">36.53s with sccache at a 100% hit rate, on the same machine.</span>
-            <span class="stat-go">Show this run</span>
-          </button>
-          <button class="stat" type="button" data-bench-jump="ninja">
-            <span class="stat-value">0.22s</span>
-            <span class="stat-label">fmt, after a warm ccache</span>
-            <span class="stat-detail">1.16s with ccache at a 100% hit rate, on the same machine.</span>
-            <span class="stat-go">Show this run</span>
-          </button>
-          <button class="stat" type="button" data-bench-jump="xcode">
-            <span class="stat-value">35.0s</span>
-            <span class="stat-label">swift-syntax on macOS CI</span>
-            <span class="stat-detail">151.8s clean. A plain cache restore still compiled every file.</span>
-            <span class="stat-go">Show this run</span>
-          </button>
-        </div>
-        <p class="stat-note">These are GitHub Actions runs, linked in the charts below. Rust and C++ times are local restores on one machine. The Android time includes the network round trip.</p>
-      </div>
-    </section>
-
-    <section id="architecture" class="band">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>How the remote build reaches CI</h2>
-          <p class="section-intro">The remote environment builds the way it already does. The CLI packs the outputs, signs them, and stores them for that git commit. CI restores the pack before it compiles, which is what shortens the job.</p>
-        </div>
-
-        <ol class="steps">
-          <li>
-            <span class="step-num">1</span>
-            <h3>The remote environment builds</h3>
-            <p>Gradle, Xcode, Cargo, Ninja, <code>go test</code>, or your TypeScript build runs where the agent is working. You do not have to turn off the build cache you already use.</p>
-          </li>
-          <li>
-            <span class="step-num">2</span>
-            <h3>Publish a checkpoint</h3>
-            <p>A checkpoint is that build, packed and signed, tied to the commit. It goes to a GCS or S3 bucket. A small Cloud Run server is optional.</p>
-          </li>
-          <li>
-            <span class="step-num">3</span>
-            <h3>CI restores, then builds</h3>
-            <p>GitHub Actions puts the files back, fixes timestamps so the build system trusts them, and continues. A bad or missing checkpoint does not fail the job.</p>
-          </li>
-        </ol>
-
-        <div class="flow" aria-label="Where each step runs">
-          <article id="node-agent" class="arch-node flow-card">
-            <p class="flow-kicker">Remote environment</p>
-            <h3>Coding agent workspace</h3>
-            <p>The CLI finds the build outputs, packs them, and signs the manifest with the private key.</p>
-          </article>
-          <div class="flow-mid">
-            <article id="node-gcp" class="arch-node flow-card">
-              <p class="flow-kicker">Optional</p>
-              <h3>API server</h3>
-              <p>Checks GitHub’s login token and hands out upload links. Skip it if the agent can write to the bucket directly.</p>
-            </article>
-            <article id="node-gcs" class="arch-node arch-node-store flow-card">
-              <p class="flow-kicker">Where files live</p>
-              <h3>GCS or S3</h3>
-              <p>The signed manifest and the build files. A bucket is enough.</p>
-            </article>
-          </div>
-          <article id="node-ci" class="arch-node flow-card">
-            <p class="flow-kicker">On CI</p>
-            <h3>GitHub Actions runner</h3>
-            <p>Checks the public key, restores the files, and runs the build. Nothing here needs the private key.</p>
-          </article>
-        </div>
-
-        <p class="flow-hint">Select a step to highlight where it happens.</p>
-        <div class="stage-strip" role="tablist" aria-label="Checkpoint steps">
-          <button class="stage-col active" data-stage="agent" type="button" aria-pressed="true">
-            <span class="stage-num">1 · Save</span>
-            <h3>Pack and sign</h3>
-            <p>Stop daemons that are still writing, pack the outputs, and sign the manifest.</p>
-          </button>
-          <button class="stage-col" data-stage="gcp" type="button" aria-pressed="false">
-            <span class="stage-num">2 · Store</span>
-            <h3>Upload to a bucket</h3>
-            <p>Write straight to <code>gs://</code> or <code>s3://</code>, or let Cloud Run issue a signed upload URL.</p>
-          </button>
-          <button class="stage-col" data-stage="ci" type="button" aria-pressed="false">
-            <span class="stage-num">3 · Restore</span>
-            <h3>Check, then swap in</h3>
-            <p>Verify the signature and file hashes, fix git timestamps, and replace the outputs in one step.</p>
-          </button>
-          <button class="stage-col" data-stage="pr" type="button" aria-pressed="false">
-            <span class="stage-num">4 · Pull requests</span>
-            <h3>Keep a small edit warm</h3>
-            <p>On a GitHub merge commit, look at the pull request head first so a one-line change does not rebuild everything.</p>
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section id="results" class="band band-alt">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>What changes compared with a warm cache</h2>
-          <p class="section-intro">A compiler cache still configures the project, links the binary, and reruns tasks it cannot store. Restoring the agent’s build skips work that already finished. sccache, ccache, Gradle’s build cache, and Xcode’s compilation cache can stay on.</p>
-        </div>
-
-        <div class="data-table-wrap">
-          <table class="data-table">
-            <caption>Lower is faster. Warm cache means sccache, ccache, Gradle’s cache, or Xcode’s compilation cache, already hot.</caption>
+        <figure class="lead-figure">
+          <figcaption>
+            <strong>Now in Android</strong> — <code>:app:assembleDemoDebug</code>
+            <span>GitHub Actions Linux · 551 actionable tasks · warm dependency setup · exact commit · v0.1.2 measurement, not a new v0.6.0 run · GCS network restore</span>
+          </figcaption>
+          <div class="data-table-wrap">
+          <table class="compare">
+            <caption>Restore plus build, same measurement. Bars start at zero. The hatched segment is time spent restoring files and is already inside the total.</caption>
             <thead>
               <tr>
-                <th>Project</th>
-                <th>Compared with</th>
-                <th class="num">Clean</th>
-                <th class="num">Warm cache</th>
-                <th class="num">Restored</th>
-                <th class="num">Versus cache</th>
-                <th>Run</th>
+                <th>Baseline</th>
+                <th>Task outcomes</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>sharkdp/fd</strong> <span class="muted">64 Rust crates</span></td>
-                <td>Warm sccache 0.10.0, 100% hits, 17 crates it cannot cache</td>
-                <td class="num mono">52.61 s</td>
-                <td class="num mono">36.53 s</td>
-                <td class="num mono accent"><strong>3.04 s</strong></td>
-                <td class="num mono accent">12.0×</td>
-                <td><a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869" target="_blank" rel="noopener">View run</a></td>
+                <th scope="row">
+                  No build cache
+                  <span class="row-note">warm dependency setup, <code>--no-build-cache</code></span>
+                  <span class="time">150.7 s</span>
+                  <span class="bar" role="img" aria-label="150.7 seconds"><span class="seg seg-base" style="width:100%"></span></span>
+                </th>
+                <td>551 executed</td>
               </tr>
               <tr>
-                <td><strong>BurntSushi/ripgrep</strong> <span class="muted">33 Rust crates</span></td>
-                <td>Warm sccache 0.10.0, 100% hits, 10 crates it cannot cache</td>
-                <td class="num mono">7.78 s</td>
-                <td class="num mono">2.88 s</td>
-                <td class="num mono accent"><strong>0.97 s</strong></td>
-                <td class="num mono accent">3.0×</td>
-                <td><a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869" target="_blank" rel="noopener">View run</a></td>
+                <th scope="row">
+                  Warm remote Gradle HTTP cache
+                  <span class="row-note">cache reads happen during the build; no separate restore was measured</span>
+                  <span class="time">34.4 s</span>
+                  <span class="bar" role="img" aria-label="34.4 seconds"><span class="seg seg-cache" style="width:22.8%"></span></span>
+                </th>
+                <td>317 from cache, 234 executed</td>
               </tr>
               <tr>
-                <td><strong>facebook/zstd</strong> <span class="muted">105 Ninja actions</span></td>
-                <td>Warm ccache 4.12.3, 90/90 hits, plus configure and link</td>
-                <td class="num mono">40.48 s</td>
-                <td class="num mono">1.57 s</td>
-                <td class="num mono accent"><strong>0.28 s</strong></td>
-                <td class="num mono accent">5.6×</td>
-                <td><a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49785359402" target="_blank" rel="noopener">View run</a></td>
+                <th scope="row">
+                  Warm local setup-gradle cache
+                  <span class="row-note">3.22 s restore + 27.8 s Gradle</span>
+                  <span class="time">31.0 s</span>
+                  <span class="bar" role="img" aria-label="31.0 seconds, including 3.22 seconds of restore"><span class="seg seg-hatch" style="width:2.1%"></span><span class="seg seg-cache" style="width:18.4%"></span></span>
+                </th>
+                <td>317 from cache, 234 executed</td>
               </tr>
               <tr>
-                <td><strong>fmtlib/fmt</strong> <span class="muted">75 Ninja actions</span></td>
-                <td>Warm ccache 4.12.3, 50/50 hits, plus configure and link</td>
-                <td class="num mono">81.56 s</td>
-                <td class="num mono">1.16 s</td>
-                <td class="num mono accent"><strong>0.22 s</strong></td>
-                <td class="num mono accent">5.4×</td>
-                <td><a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49785359402" target="_blank" rel="noopener">View run</a></td>
+                <th scope="row">
+                  ABR exact checkpoint
+                  <span class="row-note">3.02 s GCS restore + 22.8 s Gradle. Published total is 25.8 s (25,794 ms).</span>
+                  <span class="time">25.8 s</span>
+                  <span class="bar" role="img" aria-label="25.8 seconds, including 3.02 seconds of restore"><span class="seg seg-hatch seg-accent" style="width:2.0%"></span><span class="seg seg-accent" style="width:15.1%"></span></span>
+                </th>
+                <td>549 up-to-date, 2 executed</td>
+              </tr>
+            </tbody>
+          </table>
+          </div>
+          <p class="figure-links">
+            <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49281471544">Live GCS run 49281471544</a>
+            ·
+            <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49445692942">Local cache comparison 49445692942</a>
+            ·
+            <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/live-gcp-github-actions-e2e.md">Report</a>
+          </p>
+        </figure>
+      </div>
+    </section>
+
+    <section id="architecture" class="section">
+      <div class="wrap prose">
+        <h2>What are we actually reusing?</h2>
+        <p>
+          A cache hit is not the same as an up-to-date build. A runner may still configure the project, unpack many cache entries, run tasks the cache cannot store, or link outputs. This project carries more of the completed workspace forward, within the limits of each build system.
+        </p>
+        <p>
+          A checkpoint is that saved state for one commit: a manifest, the source binding, the approved outputs, and, where the profile supports it, compatible incremental state. The existing build system still decides what must run. Restoring a checkpoint does not replace checking inputs or running the normal CI command.
+        </p>
+      </div>
+
+      <div class="wrap">
+        <figure class="flow-figure">
+          <figcaption>One checkpoint, then the normal build. A direct bucket works when the chosen mode supports it. The optional API only mediates authentication and the storage route you configured.</figcaption>
+          <ol class="flow-list">
+            <li id="node-agent">
+              <p class="flow-where">Agent workspace</p>
+              <p>Run the existing build. Capture selected outputs. Bind them to the commit and sign with the private key. The private key stays here.</p>
+            </li>
+            <li>
+              <div id="node-gcs">
+                <p class="flow-where">Object storage</p>
+                <p>GCS or S3 holds the signed checkpoint.</p>
+              </div>
+              <div id="node-gcp">
+                <p class="flow-where">Optional API</p>
+                <p>Cloud Run can check a GitHub token and hand out upload or download links. It is not required, and it does not sign in for you.</p>
+              </div>
+            </li>
+            <li id="node-ci">
+              <p class="flow-where">CI runner</p>
+              <p>Check out the commit. Verify the signature, hashes, repository, and compatibility with the public key. Restore allowed files, then run the normal build. A missing or invalid checkpoint is rejected and the build continues when the job is set to fail open.</p>
+            </li>
+          </ol>
+        </figure>
+        <p class="prose note">
+          A signature shows the checkpoint came from the configured signer. It does not prove the outputs are correct, and it does not replace trusting the machine that produced them. Older HMAC server experiments are a separate mode; current examples use Ed25519.
+          Gradle <code>UP-TO-DATE</code>, <code>FROM-CACHE</code>, and <code>EXECUTED</code> are Gradle outcomes. Other build systems report their own.
+        </p>
+      </div>
+    </section>
+
+    <section id="results" class="section">
+      <div class="wrap prose">
+        <h2>What the measurements show</h2>
+        <p>
+          On the Now in Android run above, two tasks still executed after the exact checkpoint (<code>:app:validateSigningDemoDebug</code> and <code>:app:packageDemoDebug</code>, for the runner’s debug keystore). Either warm Gradle build cache still executed 234 tasks. Total restore plus build was 16.8% lower than the warm local cache (31.0 s) and 25.0% lower than the warm remote cache (34.4 s). The clean 150.7 s run is context, not the comparison that matters.
+        </p>
+        <p>
+          A one-line Kotlin edit on a pull-request merge commit is a different mode. Ancestor fallback looked at an older checkpoint, then Gradle invalidated what the edit changed: 50.6 s and 532 of 551 tasks up-to-date, against 59.1 s with the setup-gradle local cache (14.5% lower). Exact-commit restore and ancestor fallback are not the same thing. Normal invalidation still applies.
+          <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49281471544">Run 49281471544</a>,
+          <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49445692942">run 49445692942</a>.
+        </p>
+        <h3>Other controlled comparisons</h3>
+        <p>These rows are not ranked against each other. Same-machine restores do not include a wide-area transfer. The Android figure above does.</p>
+      </div>
+      <div class="wrap">
+        <div class="data-table-wrap">
+          <table class="data">
+            <caption>Restore plus build next to an already warm native cache. Transport is part of the result.</caption>
+            <thead>
+              <tr>
+                <th>Project</th>
+                <th>Where</th>
+                <th>Warm baseline</th>
+                <th class="num">Restore + build</th>
+                <th>Boundary</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>sharkdp/fd</td>
+                <td>Same VM</td>
+                <td>36.53 s warm sccache</td>
+                <td class="num">3.04 s</td>
+                <td>12× versus that cache. Local transport only. <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49785351869">Run 49785351869</a></td>
               </tr>
               <tr>
-                <td><strong>android/nowinandroid</strong> <span class="muted">551 tasks</span></td>
-                <td>Warm setup-gradle local cache, and a remote Gradle cache</td>
-                <td class="num mono">150.7 s</td>
-                <td class="num mono">31.0 / 34.4 s</td>
-                <td class="num mono accent"><strong>25.8 s</strong></td>
-                <td class="num mono accent">16.8% and 25% faster</td>
-                <td><a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49281471544" target="_blank" rel="noopener">View run</a></td>
+                <td>BurntSushi/ripgrep</td>
+                <td>Same VM</td>
+                <td>2.88 s warm sccache</td>
+                <td class="num">0.97 s</td>
+                <td>3× versus that cache. Local transport only. Same run.</td>
               </tr>
               <tr>
-                <td><strong>airbnb/lottie-ios</strong> <span class="muted">604 compiles</span></td>
-                <td>Xcode 26 compilation cache on the same Mac runner</td>
-                <td class="num mono">73.9 s</td>
-                <td class="num mono">37.3 s</td>
-                <td class="num mono accent"><strong>34.2 s</strong></td>
-                <td class="num mono accent">8.3% faster, stacked</td>
-                <td><a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49761615612" target="_blank" rel="noopener">View run</a></td>
+                <td>fmtlib/fmt</td>
+                <td>Same VM</td>
+                <td>1.16 s warm ccache</td>
+                <td class="num">0.22 s</td>
+                <td>5.4× versus that cache. Local transport only. <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49785359402">Run 49785359402</a></td>
+              </tr>
+              <tr>
+                <td>facebook/zstd</td>
+                <td>Same VM</td>
+                <td>1.57 s warm ccache</td>
+                <td class="num">0.28 s</td>
+                <td>5.6× versus that cache. Local transport only. Same run.</td>
+              </tr>
+              <tr>
+                <td>airbnb/lottie-ios</td>
+                <td>Same Mac</td>
+                <td>37.27 s Xcode compilation cache</td>
+                <td class="num">34.18 s</td>
+                <td>8.3% lower total, stacked with that cache. <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49761615612">Run 49761615612</a></td>
+              </tr>
+              <tr>
+                <td>SwiftFormat</td>
+                <td>Same Mac</td>
+                <td>20.87 s compilation cache</td>
+                <td class="num">21.89 s</td>
+                <td>About 4.9% higher total. The build phase was faster (18.29 s vs 20.44 s); the restore cost was larger than that gain. Same run.</td>
               </tr>
             </tbody>
           </table>
         </div>
-        <p class="table-footnote">Rust and C++ numbers are a local restore on one GitHub-hosted machine, next to a warm compiler cache. Android numbers include upload and download through Google Cloud Storage. lottie-ios is one macOS machine, with Apple’s compilation cache still enabled. Scroll the table sideways on a small screen.</p>
+        <details class="fold prose">
+          <summary>swift-syntax on a fresh macOS runner</summary>
+          <p>
+            <code>swiftlang/swift-syntax</code> 603.0.0 on <code>macos-latest</code> took 35.0 s after restore (3 of 237 compiles) against 151.8 s clean and 108.3 s for a plain cache restore that still compiled every file. That comparison is across GitHub-hosted Macs, not one machine held constant, and the report calls out CPU differences between those VMs. It is not the same kind of number as the same-VM rows above.
+            <a href="https://github.com/cdsap/agent-build-reuse/actions/runs/49696391201">Run 49696391201</a>,
+            <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/xcode-swiftpm-spike.md">Xcode and SwiftPM report</a>.
+          </p>
+        </details>
+
+        <div class="prose" id="limits">
+          <h3>When this does not help</h3>
+          <ul>
+            <li>SwiftFormat’s measured restore cost outweighed the shorter build phase: 21.89 s total versus 20.87 s with the Xcode compilation cache alone.</li>
+            <li>Publishing also costs time on the agent. The Now in Android WAN capture took 6.57 s. A shorter CI job is not the same as less compute end to end.</li>
+            <li>The result depends on artifact size, transfer speed, work that still has to run, checkout path, toolchain, changed inputs, and which cache you compare with.</li>
+            <li>Live S3 timing is still unmeasured. The <code>s3://</code> client is tested against mock S3, not timed against AWS. Windows runner timing is also unmeasured. Published timings cover Linux and macOS. The v0.6.0 binaries also include Windows.</li>
+            <li>For a decision, compare with an already warm native cache, count capture plus restore plus the remaining build, and try a representative changed commit.</li>
+          </ul>
+          <p>Supported build systems are listed below. A row there is not a performance claim unless a run is linked.</p>
+        </div>
       </div>
     </section>
 
-    <section id="timeline" class="band">
+    <section id="timeline" class="section">
       <div class="wrap">
-        <div class="section-head section-head-row">
-          <div>
-            <h2>Where the time goes</h2>
-            <p class="section-intro">Each bar is a real run, played on a shared clock. The dark segment at the start of a bar is time spent restoring files. The rest is the build.</p>
-          </div>
+        <div class="prose">
+          <h2>Side-by-side timings</h2>
+          <p>Finished measurements are shown first. Replay only moves the bars; the recorded totals stay in the labels once the replay ends. The axis is longer than the slowest bar.</p>
         </div>
-        <div class="tab-strip timeline-tabs" role="tablist" aria-label="Timeline project">
-          <button class="tab-item race-tab active" data-race="nowinandroid" type="button" aria-pressed="true">Android</button>
-          <button class="tab-item race-tab" data-race="jvm200" type="button" aria-pressed="false">200 modules</button>
-          <button class="tab-item race-tab" data-race="jvm120" type="button" aria-pressed="false">120 modules</button>
-          <button class="tab-item race-tab" data-race="swiftpm" type="button" aria-pressed="false">swift-syntax</button>
+        <div class="choice-row" role="group" aria-label="Timeline project">
+          <button class="choice race-tab active" data-race="nowinandroid" type="button" aria-pressed="true">Android, WAN</button>
+          <button class="choice race-tab" data-race="jvm200" type="button" aria-pressed="false">200 modules, WAN</button>
+          <button class="choice race-tab" data-race="jvm120" type="button" aria-pressed="false">120 modules, WAN</button>
+          <button class="choice race-tab" data-race="swiftpm" type="button" aria-pressed="false">swift-syntax, fresh Mac</button>
         </div>
-
-        <div class="timeline-shell">
+        <div class="timeline-shell is-final">
           <div class="timeline-meta">
             <span id="race-meta" class="mono"></span>
-            <button id="race-replay-btn" class="btn btn-secondary btn-small" type="button">Replay</button>
+            <button id="race-replay-btn" class="btn btn-small" type="button">Replay measured timing</button>
           </div>
           <div class="tw-stage">
-            <div class="tw-axis-lines" aria-hidden="true">
-              <span></span><span></span><span></span><span></span><span></span><span></span>
-            </div>
             <div id="tw-playhead" class="tw-playhead">
               <span id="tw-playhead-label" class="tw-playhead-label mono">0.0s</span>
             </div>
@@ -294,33 +295,37 @@ brew install agent-build-reuse</pre>
       </div>
     </section>
 
-    <section id="benchmarks" class="band band-alt">
+    <section id="benchmarks" class="section">
       <div class="wrap">
-        <div class="section-head section-head-row">
-          <div>
-            <h2>Look up a measured run</h2>
-            <p class="section-intro">Pick a project. The bars use the numbers from that GitHub Actions run, and the link opens the log.</p>
+        <div class="section-head">
+          <div class="prose">
+            <h2>Full measurements</h2>
+            <p>
+              Nine datasets from the published runs: Android, two JVM scales, Xcode and Swift, Rust, C and C++, signed test evidence, compression, and storage. The
+              <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/README.md">benchmark hub</a>
+              has the same numbers without this page.
+            </p>
           </div>
-          <a id="bench-run-link" class="btn btn-secondary btn-small" href="https://github.com/cdsap/agent-build-reuse/actions/runs/49281471544" target="_blank" rel="noopener">Open the run</a>
+          <a id="bench-run-link" href="https://github.com/cdsap/agent-build-reuse/actions/runs/49281471544">Open run 49281471544</a>
         </div>
-
-        <div class="tab-strip bench-tabs-strip" role="tablist" aria-label="Benchmark datasets">
-          <button class="tab-item bench-tab active" data-bench="nowinandroid" type="button" aria-pressed="true">Android</button>
-          <button class="tab-item bench-tab" data-bench="jvm200" type="button" aria-pressed="false">200 modules</button>
-          <button class="tab-item bench-tab" data-bench="jvm120" type="button" aria-pressed="false">120 modules</button>
-          <button class="tab-item bench-tab" data-bench="xcode" type="button" aria-pressed="false">Xcode / Swift</button>
-          <button class="tab-item bench-tab" data-bench="rust" type="button" aria-pressed="false">Rust</button>
-          <button class="tab-item bench-tab" data-bench="ninja" type="button" aria-pressed="false">C / C++</button>
-          <button class="tab-item bench-tab" data-bench="evidence" type="button" aria-pressed="false">Tests</button>
-          <button class="tab-item bench-tab" data-bench="compression" type="button" aria-pressed="false">Compression</button>
-          <button class="tab-item bench-tab" data-bench="evolution" type="button" aria-pressed="false">Storage</button>
+        <div class="choice-row" role="group" aria-label="Benchmark datasets">
+          <button class="choice bench-tab active" data-bench="nowinandroid" type="button" aria-pressed="true">Android</button>
+          <button class="choice bench-tab" data-bench="jvm200" type="button" aria-pressed="false">200 modules</button>
+          <button class="choice bench-tab" data-bench="jvm120" type="button" aria-pressed="false">120 modules</button>
+          <button class="choice bench-tab" data-bench="xcode" type="button" aria-pressed="false">Xcode / Swift</button>
+          <button class="choice bench-tab" data-bench="rust" type="button" aria-pressed="false">Rust</button>
+          <button class="choice bench-tab" data-bench="ninja" type="button" aria-pressed="false">C / C++</button>
+          <button class="choice bench-tab" data-bench="evidence" type="button" aria-pressed="false">Tests</button>
+          <button class="choice bench-tab" data-bench="compression" type="button" aria-pressed="false">Compression</button>
+          <button class="choice bench-tab" data-bench="evolution" type="button" aria-pressed="false">Storage</button>
         </div>
-
         <div class="bench-grid">
-          <div class="bench-col">
-            <h3 id="bench-title" class="bench-col-title">android/nowinandroid</h3>
-            <p id="bench-sub" class="bench-col-sub"></p>
-            <div id="bench-bars" class="chart-list"></div>
+          <div>
+            <h3 id="bench-title">android/nowinandroid (:app:assembleDemoDebug)</h3>
+            <p id="bench-sub">36 included Android/Kotlin modules. The chart below is replaced from the published run when scripting is available.</p>
+            <div id="bench-bars" class="chart-list">
+              <p>Clean 150.7 s · remote cache 34.4 s · local cache 31.0 s · restored 25.8 s. <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/README.md">Full tables</a>.</p>
+            </div>
             <div class="legend-row">
               <span class="legend-item"><span class="swatch sw-restore"></span>Restore</span>
               <span class="legend-item"><span class="swatch sw-abr"></span>Restored build</span>
@@ -330,10 +335,9 @@ brew install agent-build-reuse</pre>
               <span class="legend-item"><span class="swatch sw-alt"></span>Other run</span>
             </div>
           </div>
-
-          <div class="bench-col">
-            <h3 id="bench-outcome-title" class="bench-col-title">What the tasks did</h3>
-            <p id="bench-outcome-description" class="bench-col-sub">Up to date: the task did not run. From cache: an existing build cache supplied the output. Executed: the task ran.</p>
+          <div>
+            <h3 id="bench-outcome-title">What the tasks did</h3>
+            <p id="bench-outcome-description">Up to date: the task did not run. From cache: an existing build cache supplied the output. Executed: the task ran. Those words are Gradle’s. Other datasets use their own outcome names in the notes.</p>
             <div id="bench-tasks" class="chart-list"></div>
             <div id="bench-outcome-legend" class="legend-row">
               <span class="legend-item"><span class="swatch sw-abr"></span>Up to date / skipped</span>
@@ -343,109 +347,125 @@ brew install agent-build-reuse</pre>
             <ul id="bench-facts" class="notes-list"></ul>
           </div>
         </div>
-
         <div id="bench-pr-callout" class="pr-strip"></div>
       </div>
     </section>
 
-    <section id="ecosystems" class="band band-alt">
+    <section id="ecosystems" class="section">
       <div class="wrap">
-        <div class="section-head">
-          <h2>Build systems it knows</h2>
-          <p class="section-intro">One static binary for Linux, macOS, and Windows. Each build system has its own idea of which files are outputs, and its own way of deciding that a file is already compiled. The CLI records the toolchain version so a restore is refused when the compiler does not match.</p>
+        <div class="prose">
+          <h2>Build systems</h2>
+          <p>
+            Each profile records a different set of outputs and refuses a restore when the toolchain does not match. The <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.6.0">v0.6.0 binaries</a> cover Linux, macOS, and Windows. Published timings cover Linux and macOS.
+            A supported profile is not the same as a published timing.
+          </p>
         </div>
-
-        <div class="eco-grid">
-          <article class="eco-card">
-            <h3>Gradle and Android</h3>
-            <p>Saves module <code>build</code> directories, <code>build-logic</code>, and, if you opt in, Gradle’s execution history.</p>
-            <ul>
-              <li>Stops the Gradle daemon before packing</li>
-              <li>Records the JDK and Gradle version</li>
-              <li>Can skip tests that already passed</li>
-            </ul>
-          </article>
-          <article class="eco-card">
-            <h3>Xcode and SwiftPM</h3>
-            <p>Saves DerivedData or <code>.build</code>, and optionally Apple’s compilation cache.</p>
-            <ul>
-              <li>Fixes file timestamps after <code>git clone</code></li>
-              <li>Keeps symlinks that stay inside the repo</li>
-              <li>Can pass skip arguments into the test runner</li>
-            </ul>
-          </article>
-          <article class="eco-card">
-            <h3>Rust and Cargo</h3>
-            <p>Saves the workspace <code>target</code> directory, including build scripts.</p>
-            <ul>
-              <li>Records <code>rustc</code>, Cargo, and the target triple</li>
-              <li>A one-file edit stays incremental</li>
-              <li>Leaves <code>.cargo-lock</code> alone</li>
-            </ul>
-          </article>
-          <article class="eco-card">
-            <h3>CMake and Ninja</h3>
-            <p>Saves the configured build tree, <code>.ninja_log</code>, and linked targets.</p>
-            <ul>
-              <li>Records CMake, Ninja, and the compiler</li>
-              <li>Fixes timestamps so Ninja does not rebuild the world</li>
-            </ul>
-          </article>
-          <article class="eco-card">
-            <h3>Go</h3>
-            <p>Saves a project-scoped <code>GOCACHE</code>, not the machine-wide cache.</p>
-            <ul>
-              <li>Records the Go version, OS, and architecture</li>
-              <li>Can skip tests from <code>go test -json</code></li>
-            </ul>
-          </article>
-          <article class="eco-card">
-            <h3>Node and TypeScript</h3>
-            <p>Saves <code>dist</code>, <code>.next</code>, <code>.turbo</code>, and <code>tsbuildinfo</code> files.</p>
-            <ul>
-              <li>Records the Node version</li>
-              <li>Does not overwrite source files</li>
-            </ul>
-          </article>
+        <div class="data-table-wrap">
+          <table class="data">
+            <caption>What a checkpoint typically contains. Evidence links are reports, not a promise that every project will match them.</caption>
+            <thead>
+              <tr>
+                <th>Build system</th>
+                <th>Typical state</th>
+                <th>Compatibility</th>
+                <th>Evidence and setup</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Gradle / Android</td>
+                <td>Module build directories. Execution history only if you opt in.</td>
+                <td>JDK, Gradle, and the profile must match. The daemon is stopped before packing. Configuration-cache files are not the transferred state.</td>
+                <td><a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/live-gcp-github-actions-e2e.md">Gradle report</a> · <a href="#gradle-setup">Setup</a></td>
+              </tr>
+              <tr>
+                <td>Xcode</td>
+                <td>DerivedData, and optionally the compilation cache.</td>
+                <td>Xcode, the target, and timestamps after a fresh checkout.</td>
+                <td><a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/xcode-swiftpm-spike.md">Xcode report</a> · <a href="#quickstart">Example</a></td>
+              </tr>
+              <tr>
+                <td>SwiftPM</td>
+                <td><code>.build</code></td>
+                <td>Swift toolchain and timestamp normalization.</td>
+                <td><a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/xcode-swiftpm-spike.md">SwiftPM report</a> · <a href="#quickstart">Example</a></td>
+              </tr>
+              <tr>
+                <td>Cargo</td>
+                <td><code>target/</code></td>
+                <td><code>rustc</code>, Cargo, and the target triple.</td>
+                <td><a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/rust-cargo-benchmarks.md">Rust report</a> · <a href="#quickstart">Example</a></td>
+              </tr>
+              <tr>
+                <td>CMake / Ninja</td>
+                <td>Configured build tree, <code>.ninja_log</code>, and outputs.</td>
+                <td>CMake, Ninja, compiler, paths, and timestamps.</td>
+                <td><a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/cmake-ninja-benchmarks.md">CMake report</a> · <a href="#quickstart">Example</a></td>
+              </tr>
+              <tr>
+                <td>Go</td>
+                <td>A project-scoped <code>GOCACHE</code>, not the machine-wide cache.</td>
+                <td>Go version, OS, and architecture.</td>
+                <td><a href="https://github.com/cdsap/agent-build-reuse/blob/main/cli/README.md">CLI reference</a> · <a href="#quickstart">Example</a></td>
+              </tr>
+              <tr>
+                <td>Node / TypeScript</td>
+                <td><code>dist/</code>, <code>.next/</code>, <code>.turbo/</code>, and <code>tsbuildinfo</code> when the profile includes them.</td>
+                <td>Node version and the project profile. Source files are not overwritten.</td>
+                <td><a href="https://github.com/cdsap/agent-build-reuse/blob/main/cli/README.md">CLI reference</a> · <a href="#quickstart">Example</a></td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-        <p class="table-footnote">Useful commands after install: <code>agent-build-reuse doctor</code> checks the setup, <code>keygen</code> creates the signing key, <code>gc</code> deletes old checkpoints, and <code>mcp</code> connects the CLI to the coding agent.</p>
       </div>
     </section>
 
-    <section id="gradle-setup" class="band">
+    <section id="gradle-setup" class="section">
       <div class="wrap">
-        <div class="section-head section-head-row">
-          <div>
-            <h2>Set up a Gradle project</h2>
-            <p class="section-intro">Four steps from a fresh checkout to a CI job that restores the agent’s build. Other build systems use the same order, with different flags, in the next section.</p>
+        <div class="prose">
+          <h2>Getting started</h2>
+          <p>Install once, publish from the agent after a real build, and restore on CI before the build command you already run. Examples below are shell or workflow files, not a mix of both.</p>
+        </div>
+        <div class="install-block">
+          <div class="code-head">
+            <span>macOS or Linux</span>
+            <button id="install-copy" class="btn btn-small" type="button">Copy</button>
           </div>
-          <a class="btn btn-secondary btn-small" href="#quickstart">Other build systems</a>
+          <pre id="install-cmd" class="code-pre">brew tap cdsap/agent-build-reuse https://github.com/cdsap/agent-build-reuse
+brew install agent-build-reuse</pre>
+          <p class="note">Other builds are on the <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.6.0">v0.6.0 release</a>. Do not put the private signing key in a CI variable or in a log.</p>
         </div>
 
+        <ol class="phases">
+          <li><strong>Configure once.</strong> Install the CLI, generate a signing key, choose GCS, S3, or the optional server, and give CI read-only access. <code>agent-build-reuse doctor</code> checks the result.</li>
+          <li><strong>On the agent.</strong> Build the way you already do, then publish and bind the checkpoint to the commit. Execution history is off unless you pass <code>--allow-experimental-history</code>.</li>
+          <li><strong>On CI.</strong> Check out, set up the toolchain, restore, then run the normal build. A miss does not replace that command.</li>
+        </ol>
+
+        <h3>Gradle, phase by phase</h3>
         <div class="setup-grid">
-          <div class="setup-rail" role="tablist" aria-label="Gradle setup steps">
+          <div class="setup-rail" role="group" aria-label="Gradle setup steps">
             <button class="setup-step active" data-gstep="keys" type="button" aria-pressed="true">
-              <span class="setup-num">1 · Once per repo</span>
-              <h3>Install, key, and storage</h3>
-              <p>Install the CLI, create a signing key, and choose a bucket or Cloud Run.</p>
+              <span class="setup-num">1 · Once</span>
+              <span class="step-title">Install, key, and storage</span>
+              <p>The private key stays on the agent. CI receives the public key.</p>
             </button>
             <button class="setup-step" data-gstep="agent" type="button" aria-pressed="false">
-              <span class="setup-num">2 · Coding agent</span>
-              <h3>Point the agent at it</h3>
-              <p>Generate <code>AGENTS.md</code> and register the MCP server so the agent can publish after it builds.</p>
+              <span class="setup-num">2 · Agent</span>
+              <span class="step-title">Point the agent at it</span>
+              <p>Generate <code>AGENTS.md</code> and register MCP so a publish can follow the build.</p>
             </button>
             <button class="setup-step" data-gstep="capture" type="button" aria-pressed="false">
-              <span class="setup-num">3 · After a build</span>
-              <h3>Sign and upload</h3>
-              <p>The agent builds and commits. The CLI packs the outputs and binds them to <code>HEAD</code>.</p>
+              <span class="setup-num">3 · After the build</span>
+              <span class="step-title">Sign and upload</span>
+              <p>Pack the outputs and bind them to <code>HEAD</code>.</p>
             </button>
             <button class="setup-step" data-gstep="ci" type="button" aria-pressed="false">
               <span class="setup-num">4 · GitHub Actions</span>
-              <h3>Restore, then build</h3>
-              <p>One action in front of <code>setup-gradle</code>. It uses the public key only.</p>
+              <span class="step-title">Restore, then build</span>
+              <p>The action runs before <code>setup-gradle</code> and uses the public key only.</p>
             </button>
           </div>
-
           <div class="code-panel">
             <div class="code-head">
               <span id="gstep-filename" class="mono">01-install-keys-and-storage.sh</span>
@@ -455,32 +475,26 @@ brew install agent-build-reuse</pre>
             <div id="gstep-note" class="code-foot"></div>
           </div>
         </div>
-
-        <div class="env-strip">
-          <p><strong>On the agent:</strong> the private key, and permission to write to the bucket.</p>
-          <p><strong>On CI:</strong> the public key in a repository variable, and read access to the bucket. No private key.</p>
-        </div>
+        <p class="note">On the agent: the private key and permission to write. On CI: the public key and permission to read.</p>
       </div>
     </section>
 
-    <section id="quickstart" class="band band-alt">
+    <section id="quickstart" class="section">
       <div class="wrap">
-        <div class="section-head">
-          <h2>The same steps for other build systems</h2>
-          <p class="section-intro">Build on the agent, publish, restore in CI. The flags change with the toolchain. Copy an example and replace the repo name and bucket.</p>
+        <div class="prose">
+          <h2>Examples for each build system</h2>
+          <p>Pick one toolchain. The left block is the command or workflow to copy. The right block is a log from a named run, not a live terminal.</p>
         </div>
-
-        <div class="tab-strip bench-tabs-strip" role="tablist" aria-label="Build system examples">
-          <button class="tab-item qs-tab active" data-qs="ci" type="button" aria-pressed="true">Gradle</button>
-          <button class="tab-item qs-tab" data-qs="xcode" type="button" aria-pressed="false">Xcode</button>
-          <button class="tab-item qs-tab" data-qs="swiftpm" type="button" aria-pressed="false">SwiftPM</button>
-          <button class="tab-item qs-tab" data-qs="rust" type="button" aria-pressed="false">Rust</button>
-          <button class="tab-item qs-tab" data-qs="ninja" type="button" aria-pressed="false">CMake</button>
-          <button class="tab-item qs-tab" data-qs="go" type="button" aria-pressed="false">Go</button>
-          <button class="tab-item qs-tab" data-qs="node" type="button" aria-pressed="false">Node</button>
-          <button class="tab-item qs-tab" data-qs="init" type="button" aria-pressed="false">doctor and gc</button>
+        <div class="choice-row" role="group" aria-label="Build system examples">
+          <button class="choice qs-tab active" data-qs="ci" type="button" aria-pressed="true">Gradle</button>
+          <button class="choice qs-tab" data-qs="xcode" type="button" aria-pressed="false">Xcode</button>
+          <button class="choice qs-tab" data-qs="swiftpm" type="button" aria-pressed="false">SwiftPM</button>
+          <button class="choice qs-tab" data-qs="rust" type="button" aria-pressed="false">Rust</button>
+          <button class="choice qs-tab" data-qs="ninja" type="button" aria-pressed="false">CMake</button>
+          <button class="choice qs-tab" data-qs="go" type="button" aria-pressed="false">Go</button>
+          <button class="choice qs-tab" data-qs="node" type="button" aria-pressed="false">Node</button>
+          <button class="choice qs-tab" data-qs="init" type="button" aria-pressed="false">doctor and gc</button>
         </div>
-
         <div class="qs-grid">
           <div class="code-panel">
             <div class="code-head">
@@ -489,79 +503,56 @@ brew install agent-build-reuse</pre>
             </div>
             <pre id="qs-code" class="code-pre"></pre>
           </div>
-
           <div class="code-panel">
             <div class="code-head">
-              <span id="term-header-file" class="mono">What a real run printed</span>
-              <div class="log-tabs" role="tablist" aria-label="Log samples">
-                <button class="log-tab" data-term="deploy" type="button" aria-pressed="false">Deploy</button>
-                <button class="log-tab" data-term="capture" type="button" aria-pressed="false">Capture</button>
-                <button class="log-tab active" data-term="restore" type="button" aria-pressed="true">Android</button>
-                <button class="log-tab" data-term="prmerge" type="button" aria-pressed="false">Pull request</button>
-                <button class="log-tab" data-term="xcode" type="button" aria-pressed="false">Xcode</button>
+              <span id="term-header-file" class="mono">Log sample</span>
+              <div class="choice-row log-tabs" role="group" aria-label="Log samples">
+                <button class="choice log-tab" data-term="deploy" type="button" aria-pressed="false">Deploy</button>
+                <button class="choice log-tab" data-term="capture" type="button" aria-pressed="false">Capture</button>
+                <button class="choice log-tab active" data-term="restore" type="button" aria-pressed="true">Android</button>
+                <button class="choice log-tab" data-term="prmerge" type="button" aria-pressed="false">Pull request</button>
+                <button class="choice log-tab" data-term="xcode" type="button" aria-pressed="false">Xcode</button>
               </div>
             </div>
-            <div id="term-body" class="log-body" aria-live="polite"></div>
+            <div id="term-body" class="log-body" aria-live="polite">
+              <p class="log-line dim">Logs from the published runs load with scripting. The reports linked above are the source.</p>
+            </div>
           </div>
         </div>
+        <p class="note">Skipping tests from a restored test record is a separate opt-in (<code>test-evidence</code>). A normal restore does not skip tests.</p>
       </div>
     </section>
 
-    <section id="guarantees" class="band">
-      <div class="wrap">
-        <div class="section-head">
-          <h2>What CI will and will not trust</h2>
-          <p class="section-intro">CI does not need the agent to be online. A checkpoint that fails a check is ignored, and the build runs normally.</p>
-        </div>
-
-        <div class="guarantee-grid">
-          <article class="guarantee">
-            <h3>Signed checkpoints</h3>
-            <p>The agent signs each upload with an Ed25519 private key. CI checks that signature and the SHA-256 of each file. The private key never goes to CI.</p>
-          </article>
-          <article class="guarantee">
-            <h3>Read-only CI login</h3>
-            <p>With the optional server, GitHub Actions proves who it is with GitHub’s own OIDC token. That token can read checkpoints. A write with it is rejected.</p>
-          </article>
-          <article class="guarantee">
-            <h3>Files stay in the repo</h3>
-            <p>Restore keeps symlinks that point inside the workspace. It refuses links that escape, refuses <code>.git</code> and secret files, and blocks Windows device-name paths.</p>
-          </article>
-          <article class="guarantee">
-            <h3>Pull requests stay incremental</h3>
-            <p>On a GitHub merge commit, restore looks at the pull request head first, then older parent commits. A follow-up push can reuse the previous checkpoint.</p>
-          </article>
-          <article class="guarantee">
-            <h3>A miss still builds</h3>
-            <p>No checkpoint, a bad signature, or a different JDK, Gradle, or compiler version falls through to a normal build. The job summary gets a short note.</p>
-          </article>
-          <article class="guarantee">
-            <h3>One binary</h3>
-            <p>The CLI and the optional server are static Go programs. They do not need a JVM, Node, or a process that stays running between builds.</p>
-          </article>
-        </div>
-
-        <div class="closing">
-          <div>
-            <h2>Install it, then open the Gradle setup.</h2>
-            <p class="mono install-again">brew install agent-build-reuse</p>
-          </div>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="#gradle-setup">Set up Gradle</a>
-            <a class="btn btn-secondary" href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/README.md">Benchmark notes</a>
-            <a class="btn btn-secondary" href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/releases/v0.6.0.md">Release guide</a>
-          </div>
-        </div>
+    <section id="guarantees" class="section">
+      <div class="wrap prose">
+        <h2>Trust and limits</h2>
+        <p>CI does not need the agent to stay online. Verification uses the public key. The private key is not part of the CI job.</p>
+        <ul>
+          <li>Ed25519 signs the manifest. CI checks that signature and the SHA-256 of each file. With the optional server, a GitHub OIDC token can be limited to reads.</li>
+          <li>Exact-commit matching is the default. Ancestor fallback, including a pull-request merge commit, runs only when that fallback is configured.</li>
+          <li>Restore refuses paths outside the workspace, escaping symlinks, <code>.git</code>, and secret-shaped files. Toolchain, OS, and architecture checks depend on the profile. Adapters do not all behave the same.</li>
+          <li>Gradle execution history is experimental and off unless <code>--allow-experimental-history</code> is set. It expects the same workspace path. The configuration cache is not what the checkpoint is for.</li>
+          <li>An incompatible, missing, or invalid checkpoint is rejected. If the job is configured to fail open, the build command still runs and the job summary says why the restore was skipped.</li>
+        </ul>
+        <p>
+          <a href="https://github.com/cdsap/agent-build-reuse/blob/main/cli/README.md">CLI reference</a>
+          ·
+          <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/release-gate-and-security.md">Release gate and security</a>
+          ·
+          <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/README.md">Benchmark hub</a>
+          ·
+          <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/releases/v0.6.0.md">v0.6.0 notes</a>
+        </p>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
     <div class="wrap footer-inner">
-      <p>agent-build-reuse · Apache-2.0</p>
+      <p>agent-build-reuse · Apache-2.0 · v0.6.0</p>
       <p class="footer-links">
         <a href="https://github.com/cdsap/agent-build-reuse">Repository</a>
-        <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.6.0">v0.6.0</a>
+        <a href="https://github.com/cdsap/agent-build-reuse/releases/tag/v0.6.0">Release</a>
         <a href="https://github.com/cdsap/agent-build-reuse/blob/main/docs/benchmarks/README.md">Benchmarks</a>
       </p>
     </div>
