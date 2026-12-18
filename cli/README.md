@@ -5,7 +5,7 @@ Pure-Go (`go 1.24`, zero external dependencies) module providing two static bina
 1. **`agent-build-reuse`** (`./cmd/agent-build-reuse`) — fast native CLI for coding agents, Git hooks, and CI restoration.
 2. **`agent-build-reuse-server`** (`./cmd/agent-build-reuse-server`) — scale-to-zero HTTP server (designed for Cloud Run) serving scoped checkpoints, batched CAS blobs, and a scoped native Gradle HTTP Build Cache backed by GCS or local disk.
 
-This is the primary product and release module. It builds independently of the root Kotlin/Gradle build. The optional [`:gradle-integration`](../gradle-integration/) settings plugin supplies Gradle task journaling and staging-cache behavior; it is not required for CLI project-state capture/restore, the Go server, or non-Gradle build systems. The Kotlin `core` reference server is used by the supporting libraries and interoperability tests, not by the deployed Go server. See the [repository layout](../README.md#architecture--repository-layout).
+This is the primary product and release module. It builds independently of the root Kotlin/Gradle build. The optional [`:gradle-integration`](../gradle-integration/) settings plugin supplies Gradle task journaling and staging-cache behavior; it is not required for CLI project-state capture/restore, the Go server, or non-Gradle build systems. The Kotlin `core` reference server is used by the supporting libraries and interoperability tests, not by the deployed Go server. The [repository README](../README.md) is the short introduction.
 
 ## Build & Test
 

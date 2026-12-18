@@ -4,7 +4,7 @@ This page is the master index of all live, reproducible benchmarks for **`agent-
 
 Every number below comes from real GitHub Actions runs (`ubuntu-latest` / `macos-latest`) or live Google Cloud Storage (`us-central1`) WAN runs, with direct links to the exact workflow file and run ID.
 
-This is the evidence set collected for [v0.6.0](../releases/v0.6.0.md). Run IDs and the CLI versions recorded in each report remain historical facts; these measurements were not all rerun with the release tag. The [README](../../README.md) summarizes the results and the [interactive site](https://cdsap.github.io/agent-build-reuse/#benchmarks) presents the comparisons. Same-VM archive timings must not be read as WAN timings, and build-only timings exclude checkpoint restore unless explicitly stated.
+This is the evidence set collected for [v0.6.0](../releases/v0.6.0.md). Run IDs and the CLI versions recorded in each report remain historical facts; these measurements were not all rerun with the release tag. The [README](../../README.md) points here for the measurements, and the [interactive site](https://cdsap.github.io/agent-build-reuse/#benchmarks) presents the comparisons. Same-VM archive timings must not be read as WAN timings, and build-only timings exclude checkpoint restore unless explicitly stated.
 
 ---
 
