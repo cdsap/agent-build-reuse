@@ -23,13 +23,7 @@ scenes:
     do:
       - click: "button.race-tab[data-race='swiftpm']"
       - pause: 4.2
-  - name: Architecture Schematic Flow
+  - name: Architecture figure
     do:
       - scroll: { to: "#architecture", duration: 0.8 }
-      - pause: 0.7
-      - click: "button.stage-col[data-stage='gcp']"
-      - pause: 1.2
-      - click: "button.stage-col[data-stage='ci']"
-      - pause: 1.2
-      - click: "button.stage-col[data-stage='pr']"
-      - pause: 1.2
+      - pause: 2.4

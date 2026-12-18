@@ -28,9 +28,9 @@
   // ---------------------------------------------------------------------------
   const RACE_DATASETS = {
     nowinandroid: {
-      meta: "Exact commit · android/nowinandroid · :app:assembleDemoDebug · 551 tasks",
-      axisMax: 150,
-      ticks: ["0s", "30s", "60s", "90s", "120s", "150s"],
+      meta: "Exact commit · android/nowinandroid · :app:assembleDemoDebug · 551 tasks · WAN",
+      axisMax: 160,
+      ticks: ["0s", "40s", "80s", "120s", "160s"],
       speedupFactor: 24,
       lanes: [
         {
@@ -172,9 +172,9 @@
       ]
     },
     swiftpm: {
-      meta: "Live macos-latest · swiftlang/swift-syntax (603.0.0) · Swift 6.3.3 · 237 compiles",
-      axisMax: 155,
-      ticks: ["0s", "30s", "60s", "90s", "120s", "150s"],
+      meta: "Fresh macos-latest VMs · swiftlang/swift-syntax (603.0.0) · Swift 6.3.3 · 237 compiles · not same-VM",
+      axisMax: 160,
+      ticks: ["0s", "40s", "80s", "120s", "160s"],
       speedupFactor: 26,
       buildVerb: "running swift build…",
       lanes: [
@@ -233,6 +233,27 @@
   let raceRaf = null;
   let currentRaceKey = "nowinandroid";
 
+  function markRaceTabs() {
+    document.querySelectorAll(".race-tab").forEach((btn) => {
+      const on = btn.dataset.race === currentRaceKey;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  function paintLane(lane, axisMax, seconds) {
+    const cur = Math.min(seconds, lane.totalSec);
+    const resCur = Math.min(cur, lane.restoreSec);
+    const mainCur = Math.max(0, cur - lane.restoreSec);
+    const resEl = document.getElementById(`tw-res-${lane.id}`);
+    const mainEl = document.getElementById(`tw-main-${lane.id}`);
+    const timeEl = document.getElementById(`tw-time-${lane.id}`);
+    if (resEl) resEl.style.width = `${((resCur / axisMax) * 100).toFixed(2)}%`;
+    if (mainEl) mainEl.style.width = `${((mainCur / axisMax) * 100).toFixed(2)}%`;
+    if (timeEl) timeEl.textContent = `${cur.toFixed(1)} s`;
+    return cur;
+  }
+
   function buildRaceMarkup(key) {
     const ds = RACE_DATASETS[key] || RACE_DATASETS.nowinandroid;
     const metaEl = document.getElementById("race-meta");
@@ -259,7 +280,7 @@
           </div>
           <div class="tw-lane-sub">
             <span>${l.sub}</span>
-            <span class="tw-lane-status" id="tw-stat-${l.id}">running…</span>
+            <span class="tw-lane-status" id="tw-stat-${l.id}"></span>
           </div>
         </div>
       `
@@ -267,60 +288,69 @@
       .join("");
   }
 
+  function showRaceFinal(key) {
+    if (raceRaf) cancelAnimationFrame(raceRaf);
+    raceRaf = null;
+    currentRaceKey = key || currentRaceKey;
+    markRaceTabs();
+    buildRaceMarkup(currentRaceKey);
+    const shell = document.querySelector(".timeline-shell");
+    shell?.classList.add("is-final");
+    const ds = RACE_DATASETS[currentRaceKey];
+    ds.lanes.forEach((lane) => {
+      paintLane(lane, ds.axisMax, lane.totalSec);
+      const statEl = document.getElementById(`tw-stat-${lane.id}`);
+      if (!statEl) return;
+      statEl.textContent = lane.finalStatus;
+      statEl.className = lane.winner ? "tw-lane-status done-win" : "tw-lane-status";
+    });
+  }
+
   function startRace(key) {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      showRaceFinal(key);
+      return;
+    }
     if (raceRaf) cancelAnimationFrame(raceRaf);
     currentRaceKey = key || currentRaceKey;
-    document.querySelectorAll(".race-tab").forEach((btn) => {
-      const on = btn.dataset.race === currentRaceKey;
-      btn.classList.toggle("active", on);
-      btn.setAttribute("aria-pressed", String(on));
-    });
+    markRaceTabs();
     buildRaceMarkup(currentRaceKey);
+    const shell = document.querySelector(".timeline-shell");
+    shell?.classList.remove("is-final");
     const ds = RACE_DATASETS[currentRaceKey];
     const startTs = performance.now();
-    const maxSec = Math.max(...ds.lanes.map((l) => l.totalSec));
-    const motionScale = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 100000 : ds.speedupFactor;
+    const maxSec = Math.max(...ds.lanes.map((lane) => lane.totalSec));
     const playhead = document.getElementById("tw-playhead");
     const playheadLabel = document.getElementById("tw-playhead-label");
 
     function tick(now) {
-      const simSec = Math.min(maxSec, ((now - startTs) / 1000) * motionScale);
+      const simSec = Math.min(maxSec, ((now - startTs) / 1000) * ds.speedupFactor);
       const headPct = Math.min(100, (simSec / ds.axisMax) * 100);
       if (playhead) playhead.style.left = `${headPct.toFixed(2)}%`;
-      document.querySelector(".timeline-shell")?.style.setProperty("--playhead", `${headPct.toFixed(2)}%`);
+      shell?.style.setProperty("--playhead", `${headPct.toFixed(2)}%`);
       if (playheadLabel) playheadLabel.textContent = `${simSec.toFixed(1)}s`;
 
-      ds.lanes.forEach((l) => {
-        const cur = Math.min(simSec, l.totalSec);
-        const resCur = Math.min(cur, l.restoreSec);
-        const mainCur = Math.max(0, cur - l.restoreSec);
-
-        const resPct = (resCur / ds.axisMax) * 100;
-        const mainPct = (mainCur / ds.axisMax) * 100;
-
-        const resEl = document.getElementById(`tw-res-${l.id}`);
-        const mainEl = document.getElementById(`tw-main-${l.id}`);
-        const timeEl = document.getElementById(`tw-time-${l.id}`);
-        const statEl = document.getElementById(`tw-stat-${l.id}`);
-
-        if (resEl) resEl.style.width = `${resPct.toFixed(2)}%`;
-        if (mainEl) mainEl.style.width = `${mainPct.toFixed(2)}%`;
-        if (timeEl) timeEl.textContent = `${cur.toFixed(1)} s`;
-
-        if (statEl) {
-          if (simSec >= l.totalSec) {
-            statEl.textContent = l.finalStatus;
-            statEl.className = l.winner ? "tw-lane-status done-win" : "tw-lane-status";
-          } else if (l.restoreSec > 0 && cur < l.restoreSec) {
-            statEl.textContent = l.id === "local" ? "restoring cache…" : "restoring shards…";
-          } else {
-            statEl.textContent = ds.buildVerb || "running Gradle…";
-          }
+      ds.lanes.forEach((lane) => {
+        const cur = paintLane(lane, ds.axisMax, simSec);
+        const statEl = document.getElementById(`tw-stat-${lane.id}`);
+        if (!statEl) return;
+        if (simSec >= lane.totalSec) {
+          statEl.textContent = lane.finalStatus;
+          statEl.className = lane.winner ? "tw-lane-status done-win" : "tw-lane-status";
+        } else if (lane.restoreSec > 0 && cur < lane.restoreSec) {
+          statEl.textContent = lane.id === "local" ? "restoring cache…" : "restoring shards…";
+          statEl.className = "tw-lane-status";
+        } else {
+          statEl.textContent = ds.buildVerb || "running Gradle…";
+          statEl.className = "tw-lane-status";
         }
       });
 
       if (simSec < maxSec) {
         raceRaf = requestAnimationFrame(tick);
+      } else {
+        raceRaf = null;
+        shell?.classList.add("is-final");
       }
     }
     raceRaf = requestAnimationFrame(tick);
@@ -625,23 +655,16 @@
                 <span class="chart-val">${b.val}</span>
               </div>
               <div class="chart-track">
-                ${restorePct > 0 ? `<div class="chart-seg c-restore" data-target="${restorePct.toFixed(1)}" style="width:0%"></div>` : ""}
-                <div class="chart-seg ${b.cls}" data-target="${gradlePct.toFixed(1)}" style="width:0%">${b.total}s</div>
+                ${restorePct > 0 ? `<div class="chart-seg c-restore" data-target="${restorePct.toFixed(1)}" style="width:${restorePct.toFixed(1)}%"></div>` : ""}
+                <div class="chart-seg ${b.cls}" data-target="${gradlePct.toFixed(1)}" style="width:${gradlePct.toFixed(1)}%"></div>
               </div>
             </div>
           `;
         })
         .join("");
-
-      requestAnimationFrame(() => {
-        barsEl.querySelectorAll(".chart-seg").forEach((seg) => {
-          seg.style.width = `${seg.dataset.target}%`;
-        });
-      });
     }
 
     if (tasksEl) {
-      const fmtPct = (p) => (p > 99 && p < 100 ? p.toFixed(1) : `${Math.round(p)}`);
       tasksEl.innerHTML = data.tasks
         .map((t) => {
           const total = t.ex + t.fc + t.utd || 1;
@@ -654,8 +677,6 @@
               : key === "xcode" || key === "rust" || key === "ninja"
                 ? `${t.utd} skipped · ${t.ex} compiled`
                 : `${t.utd} UTD · ${t.fc} FC · ${t.ex} EX`;
-          const utdLabel = key === "xcode" || key === "rust" || key === "ninja" ? "skipped" : "UTD";
-          const exLabel = key === "xcode" || key === "rust" || key === "ninja" ? "compiled" : "EX";
           return `
             <div>
               <div class="chart-row-head">
@@ -663,20 +684,14 @@
                 <span class="chart-val">${summary}</span>
               </div>
               <div class="chart-track">
-                ${utdPct > 0 ? `<div class="chart-seg c-abr" data-target="${utdPct.toFixed(1)}" style="width:0%">${utdPct > 18 ? `${fmtPct(utdPct)}% ${utdLabel}` : ""}</div>` : ""}
-                ${fcPct > 0 ? `<div class="chart-seg c-http" data-target="${fcPct.toFixed(1)}" style="width:0%">${fcPct > 18 ? `${fmtPct(fcPct)}% FC` : ""}</div>` : ""}
-                ${exPct > 0 ? `<div class="chart-seg c-clean" data-target="${exPct.toFixed(1)}" style="width:0%">${exPct > 18 ? `${fmtPct(exPct)}% ${exLabel}` : ""}</div>` : ""}
+                ${utdPct > 0 ? `<div class="chart-seg c-abr" data-target="${utdPct.toFixed(1)}" style="width:${utdPct.toFixed(1)}%"></div>` : ""}
+                ${fcPct > 0 ? `<div class="chart-seg c-http" data-target="${fcPct.toFixed(1)}" style="width:${fcPct.toFixed(1)}%"></div>` : ""}
+                ${exPct > 0 ? `<div class="chart-seg c-clean" data-target="${exPct.toFixed(1)}" style="width:${exPct.toFixed(1)}%"></div>` : ""}
               </div>
             </div>
           `;
         })
         .join("");
-
-      requestAnimationFrame(() => {
-        tasksEl.querySelectorAll(".chart-seg").forEach((seg) => {
-          seg.style.width = `${seg.dataset.target}%`;
-        });
-      });
     }
 
     if (factsEl) {
@@ -1041,12 +1056,14 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
       { cls: "dim", text: "Auto-discovered 37 build dirs (36 Android/Kotlin modules + build-logic) + 7 history roots" },
       { cls: "note", text: "Shard 000 (71.4 MiB :app/build) -> POST /upload-url -> Direct GCS V4 Signed PUT" },
       { cls: "ok", text: "Captured 23 artifact(s) files=6533 uncompressed=205.2MB compressed=85.0MB durationMs=6565" },
+      { cls: "note", text: "Historical v0.1.2 capture. This log signed with HMAC-SHA256. Current examples use Ed25519." },
       { cls: "ok", text: "Published checkpoint cp-83650553ea17c417 (HMAC-SHA256 signed)" },
       { cls: "ok", text: "Bound commit 2982e63cb691 (tree=83650553ea17) -> cp-83650553ea17c417" }
     ],
     restore: [
       { cls: "cmd", text: "$ agent-build-reuse restore --repo cdsap/agent-build-reuse --commit HEAD \\" },
       { cls: "cmd", text: "    --profile incremental-experimental --allow-experimental-history" },
+      { cls: "note", text: "Historical v0.1.2 Android log, run 49281471544. HMAC-SHA256 here is not the current Ed25519 setup." },
       { cls: "dim", text: "Authenticated via keyless GitHub Actions RS256 OIDC JWT (CI_READ only; PUT -> 403)" },
       { cls: "dim", text: "Verified X-ABR-Signature (HMAC-SHA256) & SHA-256 on 23/23 artifacts (1 direct GCS 307)" },
       { cls: "ok", text: "CI restore: restored=true checkpoint=cp-83650553ea17c417 matchMode=EXACT_COMMIT artifacts=23 durationMs=3024" },
@@ -1067,8 +1084,8 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
       { cls: "ok", text: "551 actionable tasks: 19 executed, 532 up-to-date  (96.6% UP-TO-DATE, -66.4% vs clean)" }
     ],
     xcode: [
-      { cls: "cmd", text: "$ # Live macos-26-arm64 Real-World Benchmarks (Run #49696391201 · Xcode 26.6 / Swift 6.3.3)" },
-      { cls: "dim", text: "swiftlang/swift-syntax (603.0.0) · Clean CI: 151.8 s (237 compiles) | Naive Cache: 108.3 s (240 compiles, 0% saved)" },
+      { cls: "note", text: "swift-syntax is run 49696391201 on fresh macos-latest VMs. lottie-ios and SwiftFormat same-Mac numbers are run 49761615612." },
+      { cls: "dim", text: "swift-syntax 603.0.0 · Clean CI: 151.8 s (237 compiles) | Naive Cache: 108.3 s (240 compiles, 0% saved)" },
       { cls: "ok", text: "swift-syntax ABR Exact: 35.0 s (-76.9% / 4.3×) · 3 / 237 compiles (98.7% skipped)" },
       { cls: "ok", text: "swift-syntax ABR +1 Edit: 17.5 s (-88.5% / 8.7×) · 7 / 237 compiles (97.0% skipped)" },
       { cls: "dim", text: "100-Module Swift (1,200 files) · Clean: 39.9 s (569) | Naive Cache: 34.4 s (553)" },
@@ -1091,20 +1108,16 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     });
     const body = document.getElementById("term-body");
     if (!body) return;
-    body.innerHTML = "";
-    lines.forEach((line, idx) => {
-      const tid = setTimeout(() => {
-        const div = document.createElement("div");
-        div.className = `log-line ${line.cls}`;
-        div.textContent = line.text;
-        body.appendChild(div);
-        body.scrollTop = body.scrollHeight;
-      }, idx * 210);
-      termTimers.push(tid);
+    body.replaceChildren();
+    lines.forEach((line) => {
+      const div = document.createElement("div");
+      div.className = `log-line ${line.cls}`;
+      div.textContent = line.text;
+      body.appendChild(div);
     });
   }
 
-  const SECTION_ORDER = ["top", "timeline", "architecture", "benchmarks", "results", "ecosystems", "gradle-setup", "quickstart", "guarantees"];
+  const SECTION_ORDER = ["top", "architecture", "results", "timeline", "benchmarks", "ecosystems", "gradle-setup", "quickstart", "guarantees"];
 
   function goToSlide(idx) {
     const id = SECTION_ORDER[idx];
@@ -1112,15 +1125,19 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function setTheme(theme) {
-    const next = theme === "dark" ? "dark" : "light";
-    document.documentElement.dataset.theme = next;
+  function syncThemeControl() {
+    const next = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
     const toggle = document.getElementById("toggle-theme");
     if (toggle) toggle.textContent = next === "dark" ? "Light mode" : "Dark mode";
     const themeColor = document.querySelector('meta[name="theme-color"]');
-    if (themeColor) themeColor.setAttribute("content", next === "dark" ? "#101114" : "#ffffff");
+    if (themeColor) themeColor.setAttribute("content", next === "dark" ? "#141816" : "#faf9f6");
+  }
+
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+    syncThemeControl();
     try {
-      localStorage.setItem("abr-site-theme", next);
+      localStorage.setItem("abr-site-theme", document.documentElement.dataset.theme);
     } catch (_) {}
   }
 
@@ -1130,21 +1147,23 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
   }
 
   function copyText(text, button) {
-    if (!navigator.clipboard || !text) return;
-    const previous = button.textContent;
-    navigator.clipboard.writeText(text).then(() => {
-      button.textContent = "Copied";
+    const previous = button ? button.textContent : "Copy";
+    const show = (label) => {
+      if (!button) return;
+      button.textContent = label;
       setTimeout(() => {
         button.textContent = previous;
       }, 1400);
-    });
+    };
+    if (!navigator.clipboard || !text) {
+      show("Copy failed");
+      return;
+    }
+    navigator.clipboard.writeText(text).then(() => show("Copied")).catch(() => show("Copy failed"));
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    try {
-      const saved = localStorage.getItem("abr-site-theme") || localStorage.getItem("abr-presentation-theme");
-      if (saved === "dark" || saved === "light") setTheme(saved);
-    } catch (_) {}
+    syncThemeControl();
 
     document.getElementById("toggle-theme")?.addEventListener("click", () => toggleTheme());
 
@@ -1179,7 +1198,7 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
       btn.addEventListener("click", () => setPipelineStage(btn.dataset.stage));
     });
     document.querySelectorAll(".race-tab").forEach((btn) => {
-      btn.addEventListener("click", () => startRace(btn.dataset.race));
+      btn.addEventListener("click", () => showRaceFinal(btn.dataset.race));
     });
     const replayBtn = document.getElementById("race-replay-btn");
     if (replayBtn) {
@@ -1211,7 +1230,7 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     }
 
     setPipelineStage("agent");
-    startRace("nowinandroid");
+    showRaceFinal("nowinandroid");
     renderBenchmark("nowinandroid");
     selectGradleStep("keys");
     selectQuickstartTab("ci");
@@ -1222,6 +1241,7 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
       toggleTheme,
       setPipelineStage,
       startRace,
+      showRaceFinal,
       renderBenchmark,
       selectChapter,
       selectGradleStep,
