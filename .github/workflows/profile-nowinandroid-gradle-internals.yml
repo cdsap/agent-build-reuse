@@ -11,12 +11,25 @@ on:
         description: "Gradle tasks to profile"
         required: false
         default: ":app:assembleDemoDebug"
+      mode:
+        description: "single = the published 5-scenario JFR profile; repeated = N paired Warm Local Cache vs Restored State builds"
+        required: false
+        type: choice
+        default: single
+        options:
+          - single
+          - repeated
+      iterations:
+        description: "Paired repetitions when mode=repeated (Warm Local Cache vs Restored State, ABBA)"
+        required: false
+        default: "10"
 
 permissions:
   contents: read
 
 jobs:
   profile-gradle-internals:
+    if: inputs.mode == 'single'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -254,3 +267,234 @@ jobs:
             /tmp/abr-profile/out/profile-summary.md
             /tmp/abr-profile/out/*-ops.json
             /tmp/abr-profile/out/timings.env
+
+  profile-gradle-internals-repeated:
+    if: inputs.mode == 'repeated'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache-dependency-path: cli/go.mod
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+          cache-cleanup: never
+
+      - name: Build agent-build-reuse CLI & accept Android SDK licenses
+        run: |
+          set -euo pipefail
+          (cd cli && CGO_ENABLED=0 go build -o /tmp/agent-build-reuse ./cmd/agent-build-reuse)
+          /tmp/agent-build-reuse version
+          SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$SDKMANAGER" && -x "$SDKMANAGER" ]]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+          fi
+
+      - name: Prepare pristine template, populate local Build Cache & capture ABR checkpoint
+        run: |
+          set -euo pipefail
+          NIA_REF="${{ inputs.nia_ref || '2982e63cb691ad49cd009aab43dc206fee6699c2' }}"
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          TEMPLATE="/tmp/abr-profile/clean-template"
+          WS="/tmp/abr-profile/nia"
+          STORE="/tmp/abr-profile/store"
+          rm -rf /tmp/abr-profile "$HOME/.gradle/caches/build-cache-1"
+          mkdir -p /tmp/abr-profile "$STORE"
+
+          git clone --quiet --no-checkout https://github.com/android/nowinandroid.git "$TEMPLATE"
+          cd "$TEMPLATE"
+          git fetch --quiet --depth=1 origin "$NIA_REF"
+          git checkout --quiet FETCH_HEAD
+
+          # Producer runs in a copy so the template stays a clean tree for every later iteration.
+          cp -a "$TEMPLATE" "$WS"
+          cd "$WS"
+
+          cat > /tmp/local-cache-only.init.gradle.kts <<'EOF'
+          beforeSettings {
+              buildCache {
+                  local { isEnabled = true }
+              }
+          }
+          EOF
+
+          START_MS=$(date +%s%3N)
+          ./gradlew $TASKS \
+            --build-cache \
+            --no-daemon \
+            --max-workers=3 \
+            -PwarningsAsErrors=false \
+            --init-script /tmp/local-cache-only.init.gradle.kts \
+            --console=plain | tee /tmp/producer.log
+          END_MS=$(date +%s%3N)
+          echo "PRODUCER_BUILD_MS=$((END_MS - START_MS))"
+
+          CACHE_ENTRIES=$(find "$HOME/.gradle/caches/build-cache-1" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+          CACHE_SIZE=$(du -sh "$HOME/.gradle/caches/build-cache-1" 2>/dev/null | awk '{print $1}')
+          echo "LOCAL_BUILD_CACHE_ENTRIES=${CACHE_ENTRIES} LOCAL_BUILD_CACHE_SIZE=${CACHE_SIZE}"
+          ls -lh .gradle/9.7.1/executionHistory/ .gradle/9.7.1/fileHashes/ || true
+
+          /tmp/agent-build-reuse project-state capture \
+            --repo android/nowinandroid \
+            --namespace profile \
+            --store-dir "$STORE" \
+            --transport archive \
+            --profile incremental-experimental \
+            --quiesce \
+            --auto-discover-gradle \
+            --bundle-shards 16 \
+            --java-major 21 --java-vendor Temurin \
+            --os-family linux --os-arch amd64 \
+            --publish-checkpoint \
+            --bind-commit HEAD
+
+          # Keep the producer ~/.android/debug.keystore. Run 50014207175 resolved
+          # validateSigningDemoDebug and packageDemoDebug UP-TO-DATE because that
+          # keystore already existed on the VM.
+
+      - name: Run N paired ABBA builds (BuildOperationListener only)
+        run: |
+          set -euo pipefail
+          ITERS="${{ inputs.iterations || '10' }}"
+          TASKS="${{ inputs.tasks || ':app:assembleDemoDebug' }}"
+          TEMPLATE="/tmp/abr-profile/clean-template"
+          WS="/tmp/abr-profile/nia"
+          STORE="/tmp/abr-profile/store"
+          INIT_PROF="${GITHUB_WORKSPACE}/benchmarks/scripts/profile-gradle-ops.init.gradle.kts"
+          OUT_DIR="/tmp/abr-profile/out"
+          mkdir -p "$OUT_DIR"
+          : > "$OUT_DIR/repeated-timings.env"
+          if ! [[ "$ITERS" =~ ^[0-9]+$ ]] || (( ITERS < 1 )); then
+            echo "iterations must be a positive integer, got: $ITERS" >&2
+            exit 1
+          fi
+
+          reset_workspace() {
+            cd /tmp
+            rm -rf "$WS"
+            cp -a "$TEMPLATE" "$WS"
+          }
+
+          run_gradle() {
+            local log="$1"
+            shift
+            if ! ./gradlew "$@" > "$log" 2>&1; then
+              echo "gradle failed; tail of $log" >&2
+              tail -n 120 "$log" >&2
+              exit 1
+            fi
+          }
+
+          run_local_cache_iter() {
+            local I="$1"
+            reset_workspace
+            cd "$WS"
+            local OPS_JSON="${OUT_DIR}/local_${I}-ops.json"
+            local T0 T1 WALL
+            T0=$(date +%s%3N)
+            run_gradle "${OUT_DIR}/local_${I}.log" \
+              $TASKS \
+              --build-cache \
+              --no-daemon \
+              --max-workers=3 \
+              -PwarningsAsErrors=false \
+              --init-script /tmp/local-cache-only.init.gradle.kts \
+              --init-script "$INIT_PROF" \
+              -Dabr.profile.out="$OPS_JSON" \
+              --console=plain
+            T1=$(date +%s%3N)
+            WALL=$((T1 - T0))
+            echo "LOCAL_${I}_WALL_MS=${WALL}" >> "$OUT_DIR/repeated-timings.env"
+            echo "[iter ${I}/${ITERS}] Warm Local Cache: ${WALL} ms"
+          }
+
+          run_restored_iter() {
+            local I="$1"
+            reset_workspace
+            mkdir -p "$WS/.agent-build-reuse"
+            cp -a "$STORE" "$WS/.agent-build-reuse/store"
+            cd "$WS"
+            local R0 R1 RWALL T0 T1 WALL OPS_JSON
+            R0=$(date +%s%3N)
+            if ! /tmp/agent-build-reuse restore \
+              --repo android/nowinandroid --namespace profile \
+              --commit HEAD \
+              --profile incremental-experimental --allow-experimental-history \
+              --java-major 21 --java-vendor Temurin --os-family linux --os-arch amd64 \
+              > "${OUT_DIR}/restore_${I}.log"; then
+              echo "restore failed; tail:" >&2
+              tail -n 80 "${OUT_DIR}/restore_${I}.log" >&2
+              exit 1
+            fi
+            if ! grep -q 'restored=true' "${OUT_DIR}/restore_${I}.log"; then
+              echo "restore did not report restored=true" >&2
+              tail -n 80 "${OUT_DIR}/restore_${I}.log" >&2
+              exit 1
+            fi
+            R1=$(date +%s%3N)
+            RWALL=$((R1 - R0))
+            echo "RESTORE_${I}_MS=${RWALL}" >> "$OUT_DIR/repeated-timings.env"
+
+            OPS_JSON="${OUT_DIR}/restored_${I}-ops.json"
+            T0=$(date +%s%3N)
+            run_gradle "${OUT_DIR}/restored_${I}.log" \
+              $TASKS \
+              --no-build-cache \
+              --no-daemon \
+              --max-workers=3 \
+              -PwarningsAsErrors=false \
+              --init-script /tmp/local-cache-only.init.gradle.kts \
+              --init-script "$INIT_PROF" \
+              -Dabr.profile.out="$OPS_JSON" \
+              --console=plain
+            T1=$(date +%s%3N)
+            WALL=$((T1 - T0))
+            echo "RESTORED_${I}_WALL_MS=${WALL}" >> "$OUT_DIR/repeated-timings.env"
+            echo "[iter ${I}/${ITERS}] Restored State:   ${WALL} ms (+${RWALL} ms local restore)"
+          }
+
+          # ABBA: odd pairs local-then-restored, even pairs restored-then-local.
+          for ((i = 1; i <= ITERS; i++)); do
+            if (( i % 2 == 1 )); then
+              run_local_cache_iter "$i"
+              run_restored_iter "$i"
+            else
+              run_restored_iter "$i"
+              run_local_cache_iter "$i"
+            fi
+          done
+
+      - name: Aggregate N-build statistics & publish summary
+        run: |
+          set -euo pipefail
+          ITERS="${{ inputs.iterations || '10' }}"
+          OUT_DIR="/tmp/abr-profile/out"
+          python3 benchmarks/scripts/analyze_repeated_gradle_profile.py \
+            --results-dir "$OUT_DIR" \
+            --iterations "$ITERS" \
+            --out-json "$OUT_DIR/repeated-summary.json" \
+            --out-md "$OUT_DIR/repeated-summary.md"
+          cat "$OUT_DIR/repeated-summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload N-build profiling artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          if-no-files-found: warn
+          name: nowinandroid-gradle-971-repeated-profile
+          path: |
+            /tmp/abr-profile/out/repeated-summary.json
+            /tmp/abr-profile/out/repeated-summary.md
+            /tmp/abr-profile/out/*-ops.json
+            /tmp/abr-profile/out/repeated-timings.env
+            /tmp/abr-profile/out/*.log

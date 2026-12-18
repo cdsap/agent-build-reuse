@@ -2,6 +2,8 @@
 
 This report measures the **aggregate cost of input/output snapshotting, local Build Cache unpacking, execution history operations, and non-cacheable task execution** across all tasks in Google's [`android/nowinandroid`](https://github.com/android/nowinandroid) (`2982e63cb691ad49cd009aab43dc206fee6699c2`, `:app:assembleDemoDebug`, 551 actionable tasks, 672 total task graph nodes).
 
+Sections 2–4 are one instrumented pass with a 2 ms flight recorder attached ([Run `50014207175`](https://github.com/cdsap/agent-build-reuse/actions/runs/50014207175)). Section 3.1 repeats only the exact-commit pair ten times with the `BuildOperationListener` alone ([Run `50056443398`](https://github.com/cdsap/agent-build-reuse/actions/runs/50056443398)). Cite section 3.1 for magnitudes. The flight-recorder run is the mechanism trace.
+
 ## 1. Methodology
 
 All five consumer scenarios were executed sequentially on the **exact same `ubuntu-latest` VM** ([Run `50014207175`](https://github.com/cdsap/agent-build-reuse/actions/runs/50014207175)) from a fresh `git clone` at `/tmp/abr-profile/nia` using Gradle `9.7.1`, Temurin JDK `21.0.13`, `--no-daemon`, `--max-workers=3`, and the project's native Configuration Cache + Isolated Projects settings:
@@ -64,6 +66,52 @@ Comparing **Warm Local Build Cache (`35,211 ms` aggregate worker time; `13.31 s`
    - Because `SkipUpToDateStep` precedes `BuildCacheStep` in Gradle 9.7.1's execution pipeline, enabling `--build-cache` on an exact restored workspace (`Restored + Local Cache`) never touches `build-cache-1` (`32.49 s` vs `33.08 s`, within run-to-run noise). The Build Cache only activates when a task misses `UP-TO-DATE`.
 5. **On `+1 Kotlin edit` (`SettingsViewModel.kt`), restored state accelerates KSP & Kotlin compilation incrementally (`-24,922 ms` worker time / `-12.74 s` execution wall):**
    - Beyond skipping `4,244 ms` of cache unpacking and ~230 non-cacheable tasks in untouched modules (`16` executed tasks vs `246`), having previous outputs on disk turns `:app:kspDemoDebugKotlin` incremental (**`8,783 ms` → `2,054 ms`, `4.3×` faster**) and speeds up `:feature:settings:impl:compileDemoDebugKotlin` (**`8,796 ms` → `6,621 ms`**).
+
+### 3.1 Repeated exact-commit pairs (N=10, no flight recorder)
+
+[Run `50056443398`](https://github.com/cdsap/agent-build-reuse/actions/runs/50056443398) repeated Warm Local Build Cache against Restored State ten times on one `ubuntu-latest` VM. Odd pairs ran the local-cache build first; even pairs ran the restored build first. Each consumer build used `--no-daemon --max-workers=3` and [`profile-gradle-ops.init.gradle.kts`](../../benchmarks/scripts/profile-gradle-ops.init.gradle.kts) only. The producer `~/.android/debug.keystore` stayed in place. Absolute milliseconds are lower than section 2 because the 2 ms flight recorder was not attached.
+
+The listener recorded the same task outcomes on all 10 iterations: Warm Local Cache `317 FROM-CACHE / 237 EXECUTED / 75 UP-TO-DATE`; Restored State `629 UP-TO-DATE` and `0` cache hits. `SnapshotTaskInputs` stayed at 589 operations. Local cache loads stayed at 369 hits, 8,202 tar entries, 36.8 MB.
+
+Medians below are paired. The delta column is the median of (restored − local) for that iteration, which is not the difference of the two medians. Share is the mean paired delta divided by the mean `ExecuteTask` gap.
+
+| Phase | Warm Local Cache | Restored State | Median paired delta |
+| --- | ---: | ---: | ---: |
+| **CLI wall-clock** *(excl. restore)* | **29.53 s** (IQR 28.77–30.19, min 27.13, max 36.43) | **23.23 s** (IQR 22.94–23.42, min 21.67, max 23.89) | **−6.92 s** (mean −6.85 ± 2.60 s) |
+| Local `agent-build-reuse restore` | — | **1.11 s** (IQR 1.10–1.19, min 1.01, max 2.01) | — |
+| `RunBuild` | 27.10 s (IQR 26.61–28.07) | 21.10 s (IQR 20.85–21.31) | −6.10 s |
+| `ConfigureBuild` | 11.77 s (IQR 11.49–12.09) | 11.66 s (IQR 11.37–11.84) | −0.19 s |
+| **`RunRequestedWork`** | **9.01 s** (IQR 8.81–9.37, min 8.73, max 9.68) | **3.69 s** (IQR 3.58–3.82, min 3.42, max 3.88) | **−5.47 s** (mean −5.43 ± 0.35 s) |
+| **`ExecuteTask` sum** | **23,950 ms** (IQR 23,421–24,642) | **9,698 ms** (IQR 9,562–10,073) | **−14,546 ms** |
+
+| Mechanism | Warm Local Cache | Restored State | Median paired delta | Share of mean gap |
+| --- | ---: | ---: | ---: | ---: |
+| **1. `@TaskAction`** | 4,803 ms (IQR 4,604–4,928) | 0 ms | **−4,803 ms** | **33.2%** |
+| **2. `SnapshotTaskInputs`** | 12,982 ms (IQR 12,512–13,586) | 8,464 ms (IQR 8,323–8,747) | **−4,556 ms** | **32.3%** |
+| &nbsp;&nbsp;&nbsp;&nbsp;nested `CaptureMutableStateBeforeExecution` | 11,842 ms | 7,678 ms | −4,314 ms | — |
+| &nbsp;&nbsp;&nbsp;&nbsp;immutable fingerprint + cache key | 1,086 ms | 798 ms | −276 ms | — |
+| **3. `BuildCacheLocalLoad`** | 3,080 ms (IQR 3,036–3,124) | 0 ms | **−3,080 ms** | **21.4%** |
+| &nbsp;&nbsp;&nbsp;&nbsp;nested unpack (8,202 entries, 36.8 MB) | 2,922 ms | 0 ms | −2,922 ms | — |
+| &nbsp;&nbsp;&nbsp;&nbsp;cache file lookup and open | 152 ms (IQR 140–162) | 0 ms | −152 ms | — |
+| **4. Execution history + post-exec output snap** | 3,154 ms (IQR 3,036–3,270) | 1,257 ms (IQR 1,145–1,393) | **−1,836 ms** | **13.2%** |
+| **`ExecuteTask` total** | **23,950 ms** | **9,698 ms** | **−14,546 ms** | **100%** |
+
+The four-way split still holds, and no single row is most of the gap. `@TaskAction` and snapshotting are close (33.2% and 32.3%). Restored snapshotting remains the bulk of restored worker time (8,464 / 9,698 ms) and is still cheaper than snapshotting after a cache unpack. Unpacking is 2,922 of the 3,080 ms cache-load median. Read-only history is about 2.5× cheaper than the local-cache history bucket (1,257 ms vs 3,154 ms).
+
+| Iter | Order | Local wall | Restored wall (+ restore) | Local exec wall | Restored exec wall | Local `ExecuteTask` | Restored `ExecuteTask` |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | local then restored | 36.43 s | 23.44 s (+1.11 s) | 9.37 s | 3.57 s | 24,536 ms | 9,551 ms |
+| 2 | restored then local | 31.24 s | 22.97 s (+1.10 s) | 8.73 s | 3.72 s | 23,092 ms | 9,697 ms |
+| 3 | local then restored | 30.29 s | 23.20 s (+1.19 s) | 8.81 s | 3.72 s | 23,382 ms | 9,885 ms |
+| 4 | restored then local | 29.25 s | 23.25 s (+1.19 s) | 8.78 s | 3.52 s | 23,538 ms | 9,229 ms |
+| 5 | local then restored | 29.82 s | 22.93 s (+1.10 s) | 9.19 s | 3.65 s | 24,144 ms | 9,595 ms |
+| 6 | restored then local | 28.63 s | 21.67 s (+1.84 s) | 9.68 s | 3.87 s | 25,689 ms | 10,232 ms |
+| 7 | local then restored | 27.13 s | 23.37 s (+1.08 s) | 8.83 s | 3.42 s | 23,755 ms | 9,035 ms |
+| 8 | restored then local | 29.90 s | 22.62 s (+1.10 s) | 9.55 s | 3.63 s | 25,269 ms | 9,700 ms |
+| 9 | local then restored | 29.18 s | 23.89 s (+1.01 s) | 9.37 s | 3.85 s | 24,678 ms | 10,136 ms |
+| 10 | restored then local | 27.82 s | 23.84 s (+2.01 s) | 8.80 s | 3.88 s | 23,189 ms | 10,381 ms |
+
+Iteration 1 is the slow local-cache wall-clock outlier (36.43 s). The restored execution wall stays inside 3.42–3.88 s.
 
 ---
 
