@@ -702,53 +702,7 @@
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // 4. Video Theater Chapter Switcher
-  // ---------------------------------------------------------------------------
-  const CHAPTERS = {
-    race: {
-      src: "videos/build-race-nowinandroid.webm",
-      poster: "videos/build-race-nowinandroid.png",
-      urlLabel: "shot-scraper · videos/build-race-nowinandroid.webm",
-      desc: "Now in Android drops from 150.7s to 25.8s. The clip also shows the Swift timeline and the path from agent to CI."
-    },
-    benchmarks: {
-      src: "videos/benchmark-explorer.webm",
-      poster: "videos/benchmark-explorer.png",
-      urlLabel: "shot-scraper · videos/benchmark-explorer.webm",
-      desc: "Android, large JVM builds, Xcode and Swift, Rust against sccache, C++ against ccache, and compression."
-    },
-    quickstart: {
-      src: "videos/quickstart-workflow.webm",
-      poster: "videos/quickstart-workflow.png",
-      urlLabel: "shot-scraper · videos/quickstart-workflow.webm",
-      desc: "Install, a GCS or S3 bucket, the GitHub Actions restore, and an Xcode log."
-    }
-  };
-
-  function selectChapter(key) {
-    const ch = CHAPTERS[key] || CHAPTERS.race;
-    document.querySelectorAll(".chapter-btn").forEach((btn) => {
-      const on = btn.dataset.chapter === key;
-      btn.classList.toggle("active", on);
-      btn.setAttribute("aria-pressed", String(on));
-    });
-    const video = document.getElementById("theater-video");
-    const source = document.getElementById("theater-source");
-    const urlEl = document.getElementById("theater-url");
-    const descEl = document.getElementById("theater-desc");
-    const dlEl = document.getElementById("theater-download");
-
-    if (urlEl) urlEl.textContent = ch.urlLabel;
-    if (descEl) descEl.textContent = ch.desc;
-    if (dlEl) dlEl.href = ch.src;
-    if (video && source) {
-      video.poster = ch.poster;
-      source.src = ch.src;
-      video.load();
-      video.play().catch(() => {});
-    }
-  }
+  function selectChapter() {}
 
   // ---------------------------------------------------------------------------
   // 5. Gradle Agent Setup Playbook (Slide 08) & All Build Systems (Slide 09)
@@ -1150,7 +1104,7 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     });
   }
 
-  const SECTION_ORDER = ["top", "timeline", "architecture", "benchmarks", "results", "ecosystems", "walkthroughs", "gradle-setup", "quickstart", "guarantees"];
+  const SECTION_ORDER = ["top", "timeline", "architecture", "benchmarks", "results", "ecosystems", "gradle-setup", "quickstart", "guarantees"];
 
   function goToSlide(idx) {
     const id = SECTION_ORDER[idx];
@@ -1233,9 +1187,6 @@ terraform -chdir=infra/terraform/aws init && terraform -chdir=infra/terraform/aw
     }
     document.querySelectorAll(".bench-tab").forEach((btn) => {
       btn.addEventListener("click", () => renderBenchmark(btn.dataset.bench));
-    });
-    document.querySelectorAll(".chapter-btn").forEach((btn) => {
-      btn.addEventListener("click", () => selectChapter(btn.dataset.chapter));
     });
     document.querySelectorAll(".setup-step").forEach((btn) => {
       btn.addEventListener("click", () => selectGradleStep(btn.dataset.gstep));

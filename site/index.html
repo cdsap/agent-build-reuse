@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agent-build-reuse — reuse a coding agent’s build in CI</title>
-  <meta name="description" content="Save the build a coding agent already ran and restore it on a fresh CI runner. Gradle, Xcode, Swift, Rust, CMake, Go, and TypeScript. If the saved build does not match, CI builds as usual.">
+  <title>agent-build-reuse — faster CI for remote development environments</title>
+  <meta name="description" content="For remote development environments. Save the build a coding agent already ran and restore it on CI so that job is shorter. Gradle, Xcode, Swift, Rust, CMake, Go, and TypeScript. If the saved build does not match, CI builds as usual.">
   <meta name="theme-color" content="#ffffff">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -34,15 +34,20 @@
     <section class="hero" id="top">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow">Open source · v0.6.0 · Apache-2.0</p>
-          <h1>Reuse the build your coding agent already ran.</h1>
+          <p class="eyebrow">For remote development environments</p>
+          <p class="eyebrow-meta">Open source · v0.6.0 · Apache-2.0</p>
+          <h1>Speed up<br>the CI build.</h1>
           <p class="lede">
-            A coding agent compiles your project, then that machine is gone. CI clones the repo onto a fresh runner and compiles it again.
-            This tool saves a signed copy of the agent’s build and restores it before CI starts.
+            A coding agent compiles on a machine that does not stay up. CI would clone the repo onto a fresh runner and compile that commit again.
+            This tool saves a signed copy of the remote build and restores it first, so the CI job is shorter.
           </p>
           <p class="lede lede-second">
-            It works with Gradle, Xcode, Swift, Rust, CMake, Go, and TypeScript.
-            If the copy is missing or does not match this commit, the job builds as usual.
+            Gradle, Xcode, Swift, Rust, CMake, Go, and TypeScript.
+            If the copy is missing or does not match this commit, CI builds as usual.
+          </p>
+          <p class="article-line">
+            <a class="article-link" id="human-article" aria-disabled="true">Article by a human</a>
+            <span>The write-up is in progress. The link will go here.</span>
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#gradle-setup">Set it up</a>
@@ -99,15 +104,15 @@ brew install agent-build-reuse</pre>
     <section id="architecture" class="band">
       <div class="wrap">
         <div class="section-head">
-          <h2>How a build gets from the agent to CI</h2>
-          <p class="section-intro">The agent builds the way it already does. Afterward, the CLI packs the outputs, signs them, and stores them for that git commit. CI downloads the pack, checks the signature, and then runs the normal build command.</p>
+          <h2>How the remote build reaches CI</h2>
+          <p class="section-intro">The remote environment builds the way it already does. The CLI packs the outputs, signs them, and stores them for that git commit. CI restores the pack before it compiles, which is what shortens the job.</p>
         </div>
 
         <ol class="steps">
           <li>
             <span class="step-num">1</span>
-            <h3>The agent builds</h3>
-            <p>Gradle, Xcode, Cargo, Ninja, <code>go test</code>, or your TypeScript build runs on the agent. You do not have to turn off the build cache you already use.</p>
+            <h3>The remote environment builds</h3>
+            <p>Gradle, Xcode, Cargo, Ninja, <code>go test</code>, or your TypeScript build runs where the agent is working. You do not have to turn off the build cache you already use.</p>
           </li>
           <li>
             <span class="step-num">2</span>
@@ -123,7 +128,7 @@ brew install agent-build-reuse</pre>
 
         <div class="flow" aria-label="Where each step runs">
           <article id="node-agent" class="arch-node flow-card">
-            <p class="flow-kicker">On the agent</p>
+            <p class="flow-kicker">Remote environment</p>
             <h3>Coding agent workspace</h3>
             <p>The CLI finds the build outputs, packs them, and signs the manifest with the private key.</p>
           </article>
@@ -343,7 +348,7 @@ brew install agent-build-reuse</pre>
       </div>
     </section>
 
-    <section id="ecosystems" class="band">
+    <section id="ecosystems" class="band band-alt">
       <div class="wrap">
         <div class="section-head">
           <h2>Build systems it knows</h2>
@@ -407,7 +412,7 @@ brew install agent-build-reuse</pre>
       </div>
     </section>
 
-    <section id="gradle-setup" class="band band-alt">
+    <section id="gradle-setup" class="band">
       <div class="wrap">
         <div class="section-head section-head-row">
           <div>
@@ -458,7 +463,7 @@ brew install agent-build-reuse</pre>
       </div>
     </section>
 
-    <section id="quickstart" class="band">
+    <section id="quickstart" class="band band-alt">
       <div class="wrap">
         <div class="section-head">
           <h2>The same steps for other build systems</h2>
@@ -497,46 +502,6 @@ brew install agent-build-reuse</pre>
               </div>
             </div>
             <div id="term-body" class="log-body" aria-live="polite"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="walkthroughs" class="band band-alt">
-      <div class="wrap">
-        <div class="section-head section-head-row">
-          <div>
-            <h2>Short recordings</h2>
-            <p class="section-intro">Three clips of the timing chart, the run lookup, and the setup steps. Press play, or pick another clip. They were recorded from an earlier layout of this page.</p>
-          </div>
-          <a id="theater-download" class="btn btn-secondary btn-small" href="videos/build-race-nowinandroid.webm" download>Download</a>
-        </div>
-
-        <div class="theater-grid">
-          <div>
-            <div class="theater-video-wrap">
-              <video id="theater-video" controls muted playsinline preload="metadata" poster="videos/build-race-nowinandroid.png">
-                <source id="theater-source" src="videos/build-race-nowinandroid.webm" type="video/webm">
-              </video>
-            </div>
-            <div class="theater-meta">
-              <span id="theater-desc">Now in Android and swift-syntax timings, then the path from agent to CI.</span>
-              <span id="theater-url" class="mono muted">videos/build-race-nowinandroid.webm</span>
-            </div>
-          </div>
-          <div class="chapter-rail" role="tablist" aria-label="Recordings">
-            <button class="chapter-btn active" data-chapter="race" type="button" aria-pressed="true">
-              <h3>Timings</h3>
-              <p>Now in Android and swift-syntax on one clock, then the path a checkpoint takes.</p>
-            </button>
-            <button class="chapter-btn" data-chapter="benchmarks" type="button" aria-pressed="false">
-              <h3>Run lookup</h3>
-              <p>Android, large JVM builds, Apple, Rust against sccache, C++ against ccache, and compression.</p>
-            </button>
-            <button class="chapter-btn" data-chapter="quickstart" type="button" aria-pressed="false">
-              <h3>Setup</h3>
-              <p>Install, a bucket, the GitHub Actions restore, and an Xcode log.</p>
-            </button>
           </div>
         </div>
       </div>
