@@ -31,9 +31,12 @@ That prints `AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY` for the agent and `AGENT_BUI
 agent-build-reuse project-state capture \
   --repo org/repo \
   --remote "$ABR_SERVER_URL" \
+  --path build \
   --publish-checkpoint \
   --bind-commit HEAD
 ```
+
+This example captures the `build` directory. Replace `build` with your project's output directory, repeat `--path` for multiple directories, or use a build-system discovery option from the [CLI reference](cli/README.md).
 
 On CI, restore, then run the normal build. A miss does not replace that build.
 
