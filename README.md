@@ -25,18 +25,18 @@ Generate a key once. The private key stays on the agent. CI gets only the public
 agent-build-reuse keygen
 ```
 
-That prints `AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY` for the agent and `AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY` for CI. Point `ABR_SERVER_URL` at a `gs://` or `s3://` prefix, or at the optional server. After a real build, publish a checkpoint for that commit:
+That prints `AGENT_BUILD_REUSE_SIGNING_PRIVATE_KEY` for the agent and `AGENT_BUILD_REUSE_SIGNING_PUBLIC_KEY` for CI. Point `ABR_SERVER_URL` at a `gs://` or `s3://` prefix, or at the optional server. After a real build, publish a checkpoint for that commit. This example captures outputs in `build/bin`:
 
 ```bash
 agent-build-reuse project-state capture \
   --repo org/repo \
   --remote "$ABR_SERVER_URL" \
-  --path build \
+  --path build/bin \
   --publish-checkpoint \
   --bind-commit HEAD
 ```
 
-This example captures the `build` directory. Replace `build` with your project's output directory, repeat `--path` for multiple directories, or use a build-system discovery option from the [CLI reference](cli/README.md).
+Capture requires output selection. Replace `build/bin` with an existing output directory relative to the repository root, repeat `--path` for multiple directories, or use an ecosystem discovery flag such as `--auto-discover-gradle`. See the [CLI reference](cli/README.md) for each build system.
 
 On CI, restore, then run the normal build. A miss does not replace that build.
 
