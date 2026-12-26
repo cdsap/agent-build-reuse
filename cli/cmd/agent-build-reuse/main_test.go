@@ -72,26 +72,37 @@ func TestCliRemoteCapturePublishBindAndCiRestoreEndToEnd(t *testing.T) {
 	runGit(t, prodRepo, "add", "Main.kt")
 	runGit(t, prodRepo, "commit", "-m", "agent commit")
 
-	_ = os.MkdirAll(filepath.Join(prodRepo, "app/build/libs"), 0o755)
-	_ = os.WriteFile(filepath.Join(prodRepo, "app/build/libs/app.jar"), []byte("remote-built-jar"), 0o644)
+	_ = os.MkdirAll(filepath.Join(prodRepo, "build/libs"), 0o755)
+	_ = os.WriteFile(filepath.Join(prodRepo, "build/libs/app.jar"), []byte("remote-built-jar"), 0o644)
 
-	var out, errBuf bytes.Buffer
-	code := executeCLI([]string{
-		"project-state", "capture",
-		"--repo", repoID,
-		"--profile", "outputs-only",
-		"--path", "app/build/libs",
+	// Exercise the documented command so missing required options fail this test.
+	readme, err := os.ReadFile(filepath.Join("..", "..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, command, found := strings.Cut(string(readme), "```bash\nagent-build-reuse project-state capture")
+	if !found {
+		t.Fatal("README capture command not found")
+	}
+	command, _, found = strings.Cut(command, "```")
+	if !found {
+		t.Fatal("README capture command has no closing fence")
+	}
+	// Only substitute the walkthrough placeholders; no shell or user environment.
+	command = strings.NewReplacer("\\\n", " ", "org/repo", repoID, `"$ABR_SERVER_URL"`, httpSrv.URL).Replace(command)
+	captureArgs := append([]string{"project-state", "capture"}, strings.Fields(command)...)
+	captureArgs = append(captureArgs,
 		"--gradle-version", "9.7.1",
 		"--java-major", "21",
 		"--java-vendor", "Temurin",
 		"--os-family", "linux",
 		"--os-arch", "amd64",
-		"--remote", httpSrv.URL,
 		"--token", "prod-tok",
 		"--signing-secret", secret,
-		"--publish-checkpoint",
-		"--bind-commit", "HEAD",
-	}, prodRepo, nil, &out, &errBuf)
+	)
+
+	var out, errBuf bytes.Buffer
+	code := executeCLI(captureArgs, prodRepo, nil, &out, &errBuf)
 	if code != 0 {
 		t.Fatalf("remote capture/publish failed (code=%d): stdout=%s stderr=%s", code, out.String(), errBuf.String())
 	}
@@ -122,7 +133,7 @@ func TestCliRemoteCapturePublishBindAndCiRestoreEndToEnd(t *testing.T) {
 	if code != 0 || !strings.Contains(out.String(), "restored=true") {
 		t.Fatalf("CI restore failed (code=%d): %s %s", code, out.String(), errBuf.String())
 	}
-	restoredJar, err := os.ReadFile(filepath.Join(ciRepo, "app/build/libs/app.jar"))
+	restoredJar, err := os.ReadFile(filepath.Join(ciRepo, "build/libs/app.jar"))
 	if err != nil || string(restoredJar) != "remote-built-jar" {
 		t.Fatalf("unexpected restored jar: %q (%v)", string(restoredJar), err)
 	}
